@@ -124,4 +124,75 @@ class GlTransitionPreviewResolverTest {
         assert(frame.outgoingSourceTimeMs in outgoing.sourceStartMs..outgoing.sourceEndMs)
         assert(frame.incomingSourceTimeMs in incoming.sourceStartMs..incoming.sourceEndMs)
     }
+
+    @Test
+    fun transitionDurationIsClampedToBothClipTimelineDurations() {
+        val outgoing = clip("out", 0L, duration = 300L, speed = 1f)
+        val incoming = clip("in", 300L, duration = 1_000L, speed = 1f)
+        val transition = VideoTransition(
+            leftClipId = "out",
+            rightClipId = "in",
+            durationMs = 900L,
+            glTransitionName = "Fade"
+        )
+
+        // The outgoing clip is only 300 ms long, so the transition occupies
+        // [0, 300) and cannot leak into the incoming clip's normal playback.
+        assertNotNull(GlTransitionPreviewClock.frameAt(outgoing, incoming, transition, 0L))
+        assertNotNull(GlTransitionPreviewClock.frameAt(outgoing, incoming, transition, 299L))
+        assertNull(GlTransitionPreviewClock.frameAt(outgoing, incoming, transition, 300L))
+    }
+
+    @Test
+    fun transitionProgressStartsAtZeroAndApproachesOneWithoutCrossingCut() {
+        val outgoing = clip("out", 0L)
+        val incoming = clip("in", 1_000L)
+        val transition = VideoTransition(
+            leftClipId = "out",
+            rightClipId = "in",
+            durationMs = 250L,
+            glTransitionName = "Fade"
+        )
+
+        val first = GlTransitionPreviewClock.frameAt(
+            outgoing, incoming, transition, 750L
+        )
+        val last = GlTransitionPreviewClock.frameAt(
+            outgoing, incoming, transition, 999L
+        )
+
+        assertNotNull(first)
+        assertNotNull(last)
+        assertEquals(0f, first!!.progress, 0.0001f)
+        assertEquals(0.996f, last!!.progress, 0.0001f)
+        assertEquals(750L, first.presentationTimeMs)
+        assertEquals(999L, last.presentationTimeMs)
+    }
+
+    @Test
+    fun transitionSourceTimestampsRespectNonUnitSpeedAtBothEnds() {
+        val outgoing = clip("out", 0L, sourceStart = 100L, duration = 1_000L, speed = 2f)
+        val incoming = clip("in", 500L, sourceStart = 300L, duration = 1_000L, speed = 0.5f)
+        val transition = VideoTransition(
+            leftClipId = "out",
+            rightClipId = "in",
+            durationMs = 200L,
+            glTransitionName = "Fade"
+        )
+
+        val first = GlTransitionPreviewClock.frameAt(
+            outgoing, incoming, transition, 300L
+        )
+        val last = GlTransitionPreviewClock.frameAt(
+            outgoing, incoming, transition, 499L
+        )
+
+        assertNotNull(first)
+        assertNotNull(last)
+        assertEquals(700L, first!!.outgoingSourceTimeMs)
+        assertEquals(300L, first.incomingSourceTimeMs)
+        assertEquals(1_098L, last!!.outgoingSourceTimeMs)
+        assertEquals(399L, last.incomingSourceTimeMs)
+    }
+
 }
