@@ -8,6 +8,9 @@ package com.kanzz.editor
 data class GlTransitionExportPlan(
     val transitionName: String,
     val durationMs: Long,
+    /** Absolute project-timeline window; transition ends exactly at the outgoing clip cut. */
+    val timelineStartMs: Long,
+    val timelineEndMs: Long,
     val outgoingSourceStartMs: Long,
     val outgoingSourceDurationMs: Long,
     val incomingSourceStartMs: Long,
@@ -54,6 +57,8 @@ object GlTransitionExportPlanner {
         return GlTransitionExportPlan(
             transitionName = transition.glTransitionName,
             durationMs = durationMs,
+            timelineStartMs = outgoing.timelineEndMs - durationMs,
+            timelineEndMs = outgoing.timelineEndMs,
             outgoingSourceStartMs = outgoingSourceStartMs,
             outgoingSourceDurationMs = outgoingSourceDurationMs,
             incomingSourceStartMs = incoming.sourceStartMs,
