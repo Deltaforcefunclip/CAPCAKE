@@ -14,6 +14,8 @@ import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
+import androidx.media3.transformer.VideoFrameAggregationParameters
+import android.util.Rational
 
 /**
  * Isolated Media3 proof-of-concept for a two-source GL transition.
@@ -36,12 +38,16 @@ object GlTransitionFadeComposition {
         outputHeight: Int,
         transitionDurationUs: Long,
         outgoingSpeed: Float = 1f,
-        incomingSpeed: Float = 1f
+        incomingSpeed: Float = 1f,
+        targetFps: Int? = null
     ): Composition {
         require(outputWidth >= 2 && outputHeight >= 2 &&
             outputWidth <= Int.MAX_VALUE / 2
         ) {
             "Transition output dimensions are outside the supported range"
+        }
+        require(targetFps == null || targetFps in 1..120) {
+            "Target FPS must be between 1 and 120"
         }
         require(transitionDurationUs > 0L) {
             "Transition duration must be positive"
@@ -87,7 +93,7 @@ object GlTransitionFadeComposition {
             setOf(C.TRACK_TYPE_VIDEO)
         ).addItem(incomingItem).build()
 
-        return Composition.Builder(listOf(outgoingSequence, incomingSequence))
+        val compositionBuilder = Composition.Builder(listOf(outgoingSequence, incomingSequence))
             .setVideoCompositorSettings(
                 GlTransitionPackedFrameCompositorSettings(outputWidth, outputHeight)
             )
@@ -97,7 +103,14 @@ object GlTransitionFadeComposition {
                     listOf(GlTransitionFadeEffect(0L, transitionDurationUs))
                 )
             )
-            .build()
+        if (targetFps != null) {
+            compositionBuilder.setVideoFrameAggregationParameters(
+                VideoFrameAggregationParameters.Builder()
+                    .setFrameRate(Rational(targetFps, 1))
+                    .build()
+            )
+        }
+        return compositionBuilder.build()
     }
 
     /**
@@ -110,7 +123,8 @@ object GlTransitionFadeComposition {
         incoming: VideoClip,
         outputWidth: Int,
         outputHeight: Int,
-        requestedDurationMs: Long
+        requestedDurationMs: Long,
+        targetFps: Int? = null
     ): Composition {
         val transition = VideoTransition(
             leftClipId = outgoing.id,
@@ -146,7 +160,8 @@ object GlTransitionFadeComposition {
             outputHeight = outputHeight,
             transitionDurationUs = plan.durationMs * 1_000L,
             outgoingSpeed = plan.outgoingSpeed,
-            incomingSpeed = plan.incomingSpeed
+            incomingSpeed = plan.incomingSpeed,
+            targetFps = targetFps
         )
     }
 }
