@@ -1,6 +1,11 @@
 package com.kanzz.editor
 
 import android.content.ContentValues
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.net.Uri
 import android.media.MediaMetadataRetriever
 import android.os.Bundle
@@ -16,6 +21,11 @@ import androidx.media3.common.MediaItem
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.Effects
+import androidx.media3.common.C
 import java.io.File
 
 /**
@@ -64,6 +74,7 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
         root.addView(actionButton("Render GL Fade (rasio video keluar)") { startRender() })
         root.addView(actionButton("Uji timeline utuh: sebelum + transisi + sesudah") { startFullTimelineRender(false) })
         root.addView(actionButton("Uji timeline utuh + audio asli") { startFullTimelineRender(true) })
+        root.addView(actionButton("Uji transisi + overlay + teks") { startTimelineWithVisualLayers() })
         root.addView(actionButton("Batalkan render") {
             transformer?.cancel()
             transformer = null
@@ -207,6 +218,113 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
                 }
             }
         } catch (e: Exception) { transformer = null; status.text = "Gagal memulai: " + e.message }
+    }
+
+    /**
+     * End-to-end diagnostic: render the proven three-part GL timeline first,
+     * then composite a transparent PNG (graphic + text) above that video.
+     * This is deliberately debug-only and does not touch production export.
+     */
+    private fun startTimelineWithVisualLayers() {
+        val from = outgoingUri
+        val to = incomingUri
+        if (from == null || to == null) { status.text = "Pilih kedua video terlebih dahulu."; return }
+        if (transformer != null) { status.text = "Render sedang berjalan."; return }
+        val transitionFile = File(cacheDir, "cupcake_gl_layers_transition.mp4")
+        val timelineFile = File(cacheDir, "cupcake_gl_layers_timeline.mp4")
+        val overlayFile = File(cacheDir, "cupcake_gl_layers_overlay.png")
+        val finalFile = File(cacheDir, "cupcake_gl_layers_final.mp4")
+        listOf(transitionFile, timelineFile, overlayFile, finalFile).forEach { it.delete() }
+        try {
+            val fromDuration = readDurationMs(from)
+            val toDuration = readDurationMs(to)
+            val clipDuration = minOf(fromDuration, toDuration, 3000L)
+            if (clipDuration < 1100L) { status.text = "Kedua video minimal 1,1 detik."; return }
+            val outgoing = VideoClip(sourceUri = from.toString(), sourceStartMs = 0L, durationMs = clipDuration, sourceDurationMs = fromDuration)
+            val incoming = VideoClip(sourceUri = to.toString(), sourceStartMs = 0L, durationMs = clipDuration, sourceDurationMs = toDuration, timelineStartMs = outgoing.timelineEndMs)
+            val transition = VideoTransition(leftClipId = outgoing.id, rightClipId = incoming.id, durationMs = 1000L, glTransitionName = "Fade")
+            val plan = requireNotNull(GlTransitionExportPlanner.plan(outgoing, incoming, transition))
+            val segments = requireNotNull(GlTransitionRenderSegmentPlanner.plan(outgoing, incoming, plan))
+            val size = resolveOutputSize(from)
+            val first = GlTransitionFadeComposition.buildForAdjacentClips(outgoing, incoming, size.first, size.second, plan.durationMs)
+            val second = GlTransitionThreeSegmentComposition.build(outgoing, incoming, plan, segments, Uri.fromFile(transitionFile), size.first, size.second, false)
+
+            fun render(comp: Composition, file: File, label: String, done: () -> Unit) {
+                val listener = object : Transformer.Listener {
+                    override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                        transformer = null
+                        done()
+                    }
+                    override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                        transformer = null
+                        listOf(transitionFile, timelineFile, overlayFile, finalFile).forEach { it.delete() }
+                        status.text = "$label gagal: ${exportException.message}"
+                    }
+                }
+                transformer = Transformer.Builder(this).addListener(listener).build()
+                transformer?.start(comp, file.absolutePath)
+            }
+
+            status.text = "Tahap 1/3: render transisi GL…"
+            render(first, transitionFile, "Render transisi") {
+                status.text = "Tahap 2/3: susun timeline…"
+                render(second, timelineFile, "Susun timeline") {
+                    try {
+                        val bitmap = Bitmap.createBitmap(size.first, size.second, Bitmap.Config.ARGB_8888)
+                        val canvas = Canvas(bitmap)
+                        val badge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.argb(220, 20, 150, 80)
+                        }
+                        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.WHITE
+                            textSize = (size.second * 0.055f).coerceIn(24f, 64f)
+                            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                            setShadowLayer(4f, 2f, 2f, Color.BLACK)
+                        }
+                        val left = size.first * 0.06f
+                        val top = size.second * 0.08f
+                        val right = size.first * 0.94f
+                        val bottom = top + size.second * 0.17f
+                        canvas.drawRoundRect(left, top, right, bottom, 24f, 24f, badge)
+                        canvas.drawText("CUPCAKE GL OVERLAY", left + 24f, top + size.second * 0.065f, textPaint)
+                        canvas.drawText("TEKS DI ATAS TRANSISI", left + 24f, top + size.second * 0.125f, textPaint)
+                        java.io.FileOutputStream(overlayFile).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                        bitmap.recycle()
+
+                        val durationMs = segments.totalDurationMs.coerceAtLeast(1L)
+                        val image = MediaItem.Builder().setUri(Uri.fromFile(overlayFile)).setImageDurationMs(durationMs).build()
+                        val overlayEdited = EditedMediaItem.Builder(image).setFrameRate(30).setRemoveAudio(true).build()
+                        val overlaySequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO)).addItem(overlayEdited).build()
+                        val backgroundItem = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(timelineFile))).setRemoveAudio(true).build()
+                        val backgroundSequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO)).addItem(backgroundItem).build()
+                        val layer = OverlayCompositorLayer(
+                            scaleX = 1f, scaleY = 1f, rotationDegrees = 0f,
+                            backgroundAnchorX = 0f, backgroundAnchorY = 0f,
+                            activeStartTimeUs = 0L, activeEndTimeUs = durationMs * 1000L,
+                            opacity = 1f
+                        )
+                        val composed = Composition.Builder(listOf(overlaySequence, backgroundSequence))
+                            .setVideoCompositorSettings(CapcakeVideoCompositorSettings(size.first, size.second, listOf(layer)))
+                            .build()
+                        status.text = "Tahap 3/3: gabungkan overlay + teks di atas video…"
+                        render(composed, finalFile, "Gabungkan overlay/teks") {
+                            try {
+                                val saved = publishToMovies(finalFile, "CUPCAKE_GL_Transition_Overlay_Text_Test.mp4")
+                                listOf(transitionFile, timelineFile, overlayFile, finalFile).forEach { it.delete() }
+                                status.text = "UJI TRANSISI + OVERLAY + TEKS BERHASIL\nTersimpan: $saved\nPeriksa apakah badge dan teks tetap terlihat di atas kedua klip."
+                            } catch (e: Exception) {
+                                status.text = "Render selesai, gagal menyimpan: ${e.message}"
+                            }
+                        }
+                    } catch (e: Exception) {
+                        status.text = "Gagal menyiapkan layer visual: ${e.message}"
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            transformer = null
+            status.text = "Gagal memulai pengujian layer visual: ${e.message}"
+        }
     }
 
     private fun readDurationMs(uri: Uri): Long {
