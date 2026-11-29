@@ -62,6 +62,7 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
         root.addView(actionButton("Pilih video keluar") { outgoingPicker.launch(arrayOf("video/*")) })
         root.addView(actionButton("Pilih video masuk") { incomingPicker.launch(arrayOf("video/*")) })
         root.addView(actionButton("Render GL Fade (rasio video keluar)") { startRender() })
+        root.addView(actionButton("Uji timeline utuh: sebelum + transisi + sesudah") { startFullTimelineRender() })
         root.addView(actionButton("Batalkan render") {
             transformer?.cancel()
             transformer = null
@@ -163,6 +164,57 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
      * This avoids forcing 3:4, 4:3, or landscape sources into a 9:16 output.
      * The longest output edge is capped at 1280 and both dimensions are even.
      */
+    private fun startFullTimelineRender() {
+        val from = outgoingUri
+        val to = incomingUri
+        if (from == null || to == null) { status.text = "Pilih kedua video terlebih dahulu."; return }
+        if (transformer != null) { status.text = "Render sedang berjalan."; return }
+        val transitionFile = File(cacheDir, "cupcake_gl_timeline_transition.mp4")
+        val finalFile = File(cacheDir, "cupcake_gl_timeline_full.mp4")
+        transitionFile.delete(); finalFile.delete()
+        try {
+            val fromDuration = readDurationMs(from)
+            val toDuration = readDurationMs(to)
+            val clipDuration = minOf(fromDuration, toDuration, 3000L)
+            if (clipDuration < 1100L) { status.text = "Kedua video minimal 1,1 detik."; return }
+            val outgoing = VideoClip(sourceUri = from.toString(), sourceStartMs = 0L, durationMs = clipDuration, sourceDurationMs = fromDuration)
+            val incoming = VideoClip(sourceUri = to.toString(), sourceStartMs = 0L, durationMs = clipDuration, sourceDurationMs = toDuration, timelineStartMs = outgoing.timelineEndMs)
+            val transition = VideoTransition(leftClipId = outgoing.id, rightClipId = incoming.id, durationMs = 1000L, glTransitionName = "Fade")
+            val plan = requireNotNull(GlTransitionExportPlanner.plan(outgoing, incoming, transition))
+            val segments = requireNotNull(GlTransitionRenderSegmentPlanner.plan(outgoing, incoming, plan))
+            val size = resolveOutputSize(from)
+            val first = GlTransitionFadeComposition.buildForAdjacentClips(outgoing, incoming, size.first, size.second, plan.durationMs)
+            val second = GlTransitionThreeSegmentComposition.build(outgoing, incoming, plan, segments, Uri.fromFile(transitionFile), size.first, size.second)
+            fun launchStage(comp: androidx.media3.transformer.Composition, file: File, label: String, next: () -> Unit) {
+                val listener = object : Transformer.Listener {
+                    override fun onCompleted(composition: androidx.media3.transformer.Composition, exportResult: ExportResult) { transformer = null; next() }
+                    override fun onError(composition: androidx.media3.transformer.Composition, exportResult: ExportResult, exportException: ExportException) { transformer = null; transitionFile.delete(); finalFile.delete(); status.text = label + " gagal: " + exportException.message }
+                }
+                transformer = Transformer.Builder(this).addListener(listener).build()
+                transformer?.start(comp, file.absolutePath)
+            }
+            status.text = "Tahap 1/2: render transisi GL…"
+            launchStage(first, transitionFile, "Render transisi") {
+                status.text = "Tahap 2/2: susun timeline utuh…"
+                launchStage(second, finalFile, "Susun timeline") {
+                    try {
+                        val saved = publishToMovies(finalFile, "CUPCAKE_GL_Timeline_Full_Test.mp4")
+                        transitionFile.delete()
+                        status.text = "UJI TIMELINE BERHASIL\nTersimpan: " + saved + "\nDurasi target: " + segments.totalDurationMs + " ms."
+                    } catch (e: Exception) { status.text = "Gagal menyimpan: " + e.message }
+                }
+            }
+        } catch (e: Exception) { transformer = null; status.text = "Gagal memulai: " + e.message }
+    }
+
+    private fun readDurationMs(uri: Uri): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(this, uri)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } finally { retriever.release() }
+    }
+
     private fun resolveOutputSize(uri: Uri): Pair<Int, Int> {
         val retriever = MediaMetadataRetriever()
         try {
@@ -193,9 +245,9 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
     private fun evenDimension(value: Float): Int =
         (value.toInt().coerceAtLeast(2) / 2) * 2
 
-    private fun publishToMovies(source: File): Uri {
+    private fun publishToMovies(source: File, displayName: String = "CUPCAKE_GL_Fade_Test.mp4"): Uri {
         val values = ContentValues().apply {
-            put(MediaStore.Video.Media.DISPLAY_NAME, "CUPCAKE_GL_Fade_Test.mp4")
+            put(MediaStore.Video.Media.DISPLAY_NAME, displayName)
             put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
             put(MediaStore.Video.Media.RELATIVE_PATH,
                 Environment.DIRECTORY_MOVIES + "/CUPCAKE GL Test")
