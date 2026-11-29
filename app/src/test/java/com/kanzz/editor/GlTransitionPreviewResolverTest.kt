@@ -1,0 +1,127 @@
+package com.kanzz.editor
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
+import org.junit.Test
+
+class GlTransitionPreviewResolverTest {
+
+    private fun clip(
+        id: String,
+        start: Long,
+        sourceStart: Long = 0L,
+        duration: Long = 1_000L,
+        speed: Float = 1f
+    ) = VideoClip(
+        id = id,
+        sourceUri = "file:///$id.mp4",
+        sourceStartMs = sourceStart,
+        durationMs = duration,
+        sourceDurationMs = sourceStart + duration,
+        timelineStartMs = start,
+        speed = speed
+    )
+
+    @Test
+    fun resolvesOnlyInsideTransitionWindow() {
+        val outgoing = clip("out", 0L)
+        val incoming = clip("in", 1_000L)
+        val transition = VideoTransition(
+            leftClipId = "out",
+            rightClipId = "in",
+            durationMs = 400L,
+            glTransitionName = "Fade"
+        )
+
+        assertNull(GlTransitionPreviewClock.frameAt(outgoing, incoming, transition, 599L))
+        assertNotNull(GlTransitionPreviewClock.frameAt(outgoing, incoming, transition, 600L))
+        assertNotNull(GlTransitionPreviewClock.frameAt(outgoing, incoming, transition, 999L))
+        assertNull(GlTransitionPreviewClock.frameAt(outgoing, incoming, transition, 1_000L))
+    }
+
+    @Test
+    fun mapsTimelineProgressToBothSourceClocks() {
+        val outgoing = clip("out", 0L, sourceStart = 200L, duration = 1_000L)
+        val incoming = clip("in", 1_000L, sourceStart = 50L, duration = 1_000L)
+        val transition = VideoTransition(
+            leftClipId = "out",
+            rightClipId = "in",
+            durationMs = 400L,
+            glTransitionName = "Fade"
+        )
+
+        val frame = GlTransitionPreviewClock.frameAt(
+            outgoing, incoming, transition, 700L
+        )
+
+        assertNotNull(frame)
+        assertEquals(0.25f, frame!!.progress, 0.0001f)
+        assertEquals(700L, frame.presentationTimeMs)
+        assertEquals(700L, frame.outgoingSourceTimeMs)
+        assertEquals(150L, frame.incomingSourceTimeMs)
+    }
+
+    @Test
+    fun resolverRejectsStaleOrNonAdjacentTransitionLinks() {
+        val first = clip("first", 0L)
+        val second = clip("second", 1_000L)
+        val third = clip("third", 2_000L)
+        val stale = VideoTransition(
+            leftClipId = "first",
+            rightClipId = "third",
+            durationMs = 300L,
+            glTransitionName = "Fade"
+        )
+
+        assertNull(
+            GlTransitionPreviewResolver.resolveAt(
+                listOf(first, second, third), listOf(stale), 800L
+            )
+        )
+    }
+
+    @Test
+    fun resolverReturnsMatchingAdjacentGlTransition() {
+        val first = clip("first", 0L)
+        val second = clip("second", 1_000L)
+        val transition = VideoTransition(
+            leftClipId = "first",
+            rightClipId = "second",
+            durationMs = 300L,
+            glTransitionName = "CrossZoom"
+        )
+
+        val frame = GlTransitionPreviewResolver.resolveAt(
+            listOf(first, second), listOf(transition), 800L
+        )
+
+        assertNotNull(frame)
+        assertEquals("CrossZoom", frame!!.transitionName)
+        assertEquals("first", frame.outgoingClipId)
+        assertEquals("second", frame.incomingClipId)
+    }
+
+    @Test
+    fun clipsWithPlaybackSpeedRemainBoundedToSourceRanges() {
+        val outgoing = clip("out", 0L, sourceStart = 100L, duration = 1_000L, speed = 2f)
+        val incoming = clip("in", 500L, sourceStart = 300L, duration = 1_000L, speed = 0.5f)
+        val transition = VideoTransition(
+            leftClipId = "out",
+            rightClipId = "in",
+            durationMs = 200L,
+            glTransitionName = "Fade"
+        )
+
+        val frame = GlTransitionPreviewClock.frameAt(
+            outgoing, incoming, transition, 400L
+        )
+
+        assertNotNull(frame)
+        assertEquals(0L, frame!!.progress, 0.0001f)
+        assertEquals(700L, frame.outgoingSourceTimeMs)
+        assertEquals(300L, frame.incomingSourceTimeMs)
+        assert(frame.outgoingSourceTimeMs in outgoing.sourceStartMs..outgoing.sourceEndMs)
+        assert(frame.incomingSourceTimeMs in incoming.sourceStartMs..incoming.sourceEndMs)
+    }
+}
