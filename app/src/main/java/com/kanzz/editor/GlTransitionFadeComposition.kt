@@ -37,8 +37,10 @@ object GlTransitionFadeComposition {
         outgoingSpeed: Float = 1f,
         incomingSpeed: Float = 1f
     ): Composition {
-        require(outputWidth >= 2 && outputHeight >= 2) {
-            "Transition output dimensions must be at least 2x2"
+        require(outputWidth >= 2 && outputHeight >= 2 &&
+            outputWidth <= Int.MAX_VALUE / 2
+        ) {
+            "Transition output dimensions are outside the supported range"
         }
         require(transitionDurationUs > 0L) {
             "Transition duration must be positive"
@@ -105,9 +107,12 @@ object GlTransitionFadeComposition {
         }
         require(
             outgoing.durationMs > 0L && incoming.durationMs > 0L &&
-                outgoing.sourceStartMs >= 0L && incoming.sourceStartMs >= 0L
+                outgoing.sourceStartMs >= 0L && incoming.sourceStartMs >= 0L &&
+                outgoing.sourceDurationMs > 0L && incoming.sourceDurationMs > 0L &&
+                outgoing.sourceStartMs <= outgoing.sourceDurationMs - outgoing.durationMs &&
+                incoming.sourceStartMs <= incoming.sourceDurationMs - incoming.durationMs
         ) {
-            "Transition clips must have valid source ranges"
+            "Transition clips must have valid source ranges within their media duration"
         }
         require(outgoing.speed.isFinite() && incoming.speed.isFinite()) {
             "Transition clip speeds must be finite"
