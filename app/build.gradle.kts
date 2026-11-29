@@ -37,4 +37,6 @@ dependencies {
     implementation("androidx.media3:media3-transformer:1.12.0-beta01")
     implementation("androidx.media3:media3-effect:1.12.0-beta01")
     implementation("org.tensorflow:tensorflow-lite:2.17.0")
+
+    testImplementation("junit:junit:4.13.2")
 }
