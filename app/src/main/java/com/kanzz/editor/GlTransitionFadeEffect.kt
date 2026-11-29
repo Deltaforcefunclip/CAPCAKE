@@ -1,0 +1,101 @@
+package com.kanzz.editor
+
+import android.content.Context
+import android.opengl.GLES20
+import androidx.media3.common.VideoFrameProcessingException
+import androidx.media3.common.util.GlProgram
+import androidx.media3.common.util.GlUtil
+import androidx.media3.common.util.Size
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.BaseGlShaderProgram
+import androidx.media3.effect.GlEffect
+import androidx.media3.effect.GlShaderProgram
+
+/**
+ * First GL Transitions renderer adapter.
+ *
+ * Input contract: a side-by-side packed frame, outgoing clip in the left half
+ * and incoming clip in the right half. A dedicated composition stage must
+ * create this packed frame before attaching the effect.
+ *
+ * Not connected to the current single-clip pipeline yet.
+ */
+@UnstableApi
+class GlTransitionFadeEffect(
+    private val transitionStartUs: Long,
+    private val transitionEndUs: Long
+) : GlEffect {
+
+    override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean =
+        transitionEndUs <= transitionStartUs || inputWidth < 2 || inputHeight < 1
+
+    override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
+        require(transitionEndUs > transitionStartUs) {
+            "GL transition end must be after start"
+        }
+        return GlTransitionFadeShaderProgram(
+            context, useHdr, transitionStartUs, transitionEndUs
+        )
+    }
+}
+
+@UnstableApi
+private class GlTransitionFadeShaderProgram(
+    context: Context,
+    useHdr: Boolean,
+    private val transitionStartUs: Long,
+    private val transitionEndUs: Long
+) : BaseGlShaderProgram(useHdr, 3) {
+
+    private val program = GlProgram(
+        context,
+        "shaders/vertex_shader.glsl",
+        "transitions/gl_transition_fade.glsl"
+    )
+
+    init {
+        program.setBufferAttribute(
+            "aPosition",
+            floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f),
+            2
+        )
+        program.setBufferAttribute(
+            "aTexSamplingCoord",
+            floatArrayOf(0f, 0f, 1f, 0f, 0f, 1f, 1f, 1f),
+            2
+        )
+        program.setFloatsUniform("uTexTransformationMatrix", GlUtil.create4x4IdentityMatrix())
+    }
+
+    // Packed input is 2x the intended output width.
+    override fun configure(inputWidth: Int, inputHeight: Int): Size =
+        Size((inputWidth / 2).coerceAtLeast(1), inputHeight.coerceAtLeast(1))
+
+    override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
+        try {
+            val progress = (
+                (presentationTimeUs - transitionStartUs).toDouble() /
+                    (transitionEndUs - transitionStartUs).toDouble()
+                ).toFloat().coerceIn(0f, 1f)
+
+            program.use()
+            program.setSamplerTexIdUniform("sTexture", inputTexId, 0)
+            program.setFloatUniform("uProgress", progress)
+            program.bindAttributesAndUniforms()
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        } catch (e: VideoFrameProcessingException) {
+            throw e
+        } catch (e: Exception) {
+            throw VideoFrameProcessingException(e, presentationTimeUs)
+        }
+    }
+
+    override fun release() {
+        try {
+            super.release()
+            program.delete()
+        } catch (e: Exception) {
+            throw VideoFrameProcessingException(e)
+        }
+    }
+}
