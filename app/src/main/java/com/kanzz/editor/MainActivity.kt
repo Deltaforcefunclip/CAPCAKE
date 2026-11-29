@@ -10725,12 +10725,20 @@ class MainActivity : AppCompatActivity() {
                     )
                 }
 
-                val compositorLayers = if (textSequence != null && textAboveOverlay) {
-                    listOf(textCompositorLayer) + overlayCompositorLayers
-                } else if (textSequence != null) {
-                    overlayCompositorLayers + textCompositorLayer
-                } else {
-                    overlayCompositorLayers
+                // Keep the visual input order identical to the sequence order:
+                // input 0 is topmost and the main/transition background is appended last.
+                val visualLayerPlan = GlTransitionVisualLayerPlan.create(
+                    hasText = textSequence != null,
+                    overlayCount = overlayCompositorLayers.size,
+                    textAboveOverlay = textAboveOverlay
+                )
+                var overlayLayerIndex = 0
+                val compositorLayers = visualLayerPlan.compositorLayers.map { layer ->
+                    when (layer) {
+                        GlTransitionVisualLayerPlan.Layer.TEXT -> textCompositorLayer
+                        GlTransitionVisualLayerPlan.Layer.OVERLAY ->
+                            overlayCompositorLayers[overlayLayerIndex++]
+                    }
                 }
                 compositionBuilder.setVideoCompositorSettings(
                     CapcakeVideoCompositorSettings(
