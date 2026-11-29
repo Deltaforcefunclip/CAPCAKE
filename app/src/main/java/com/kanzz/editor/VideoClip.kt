@@ -134,7 +134,11 @@ data class VideoTransition(
     val leftClipId: String,
     val rightClipId: String,
     var type: Type = Type.NONE,
-    var durationMs: Long = 500L
+    var durationMs: Long = 500L,
+    /** GL Transitions catalog identifier; empty keeps legacy transition behavior. */
+    var glTransitionName: String = "",
+    /** JSON object containing shader parameter values for this transition. */
+    var parametersJson: String = "{}"
 ) {
     enum class Type {
         NONE, FADE, DISSOLVE, WIPE_LEFT, WIPE_RIGHT, PULL_IN
@@ -304,6 +308,35 @@ class VideoClipManager {
                     durationMs = durationMs.coerceIn(0L, 3000L)
                 )
             )
+        }
+        return true
+    }
+
+    fun setGlTransition(
+        leftClipId: String,
+        rightClipId: String,
+        transitionName: String,
+        durationMs: Long = 500L,
+        parametersJson: String = "{}"
+    ): Boolean {
+        val leftIndex = clips.indexOfFirst { it.id == leftClipId }
+        val rightIndex = clips.indexOfFirst { it.id == rightClipId }
+        if (leftIndex < 0 || rightIndex != leftIndex + 1 || transitionName.isBlank()) return false
+        val existing = transitionBetween(leftClipId, rightClipId)
+        if (existing != null) {
+            existing.type = VideoTransition.Type.NONE
+            existing.glTransitionName = transitionName
+            existing.durationMs = durationMs.coerceIn(0L, 3000L)
+            existing.parametersJson = parametersJson
+        } else {
+            transitions.add(VideoTransition(
+                leftClipId = leftClipId,
+                rightClipId = rightClipId,
+                type = VideoTransition.Type.NONE,
+                durationMs = durationMs.coerceIn(0L, 3000L),
+                glTransitionName = transitionName,
+                parametersJson = parametersJson
+            ))
         }
         return true
     }
