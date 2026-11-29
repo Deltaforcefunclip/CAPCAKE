@@ -208,7 +208,11 @@ private class GlTransitionPackedFrameCompositorSettings(
 
         return StaticOverlaySettings.Builder()
             .setAlphaScale(1f)
-            .setScale(0.5f, 1f)
+            // Each normalized input already has frameWidth x frameHeight,
+            // while the packed compositor output is 2 * frameWidth x frameHeight.
+            // A 1:1 overlay scale therefore occupies exactly one half of the
+            // packed canvas. Scaling X by 0.5 here would squeeze the video again.
+            .setScale(1f, 1f)
             .setBackgroundFrameAnchor(anchorX, 0f)
             .setOverlayFrameAnchor(0f, 0f)
             .build()
