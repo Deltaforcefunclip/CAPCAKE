@@ -32,7 +32,8 @@ object GlTransitionThreeSegmentComposition {
         segments: GlTransitionRenderSegments,
         transitionUri: Uri,
         outputWidth: Int,
-        outputHeight: Int
+        outputHeight: Int,
+        preserveAudio: Boolean = false
     ): Composition {
         require(outputWidth >= 2 && outputHeight >= 2) {
             "Output dimensions must be at least 2x2"
@@ -107,7 +108,67 @@ object GlTransitionThreeSegmentComposition {
             )
         }
 
-        return Composition.Builder(listOf(sequence.build())).build()
+        val videoSequence = sequence.build()
+        if (!preserveAudio) {
+            return Composition.Builder(listOf(videoSequence)).build()
+        }
+
+        // Keep source audio continuous across the overlap without changing its
+        // timeline length: outgoing audio runs through the transition window,
+        // then incoming audio starts at the exact transition end. This first
+        // diagnostic intentionally avoids an audio crossfade so sync can be
+        // measured independently from gain automation.
+        val audioSequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+
+        fun audioItem(uri: Uri, sourceStartMs: Long, sourceDurationMs: Long, speed: Float): EditedMediaItem {
+            require(sourceStartMs >= 0L && sourceDurationMs > 0L) {
+                "Invalid source range for GL transition audio"
+            }
+            val item = MediaItem.Builder()
+                .setUri(uri)
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(sourceStartMs)
+                        .setEndPositionMs(sourceStartMs + sourceDurationMs)
+                        .build()
+                )
+                .build()
+            return EditedMediaItem.Builder(item)
+                .setRemoveVideo(true)
+                .setSpeed(speedProvider(speed))
+                .build()
+        }
+
+        segments.before?.let { segment ->
+            audioSequence.addItem(
+                audioItem(
+                    Uri.parse(outgoing.sourceUri),
+                    requireNotNull(segment.outgoingSourceStartMs),
+                    requireNotNull(segment.outgoingSourceDurationMs),
+                    requireNotNull(segment.outgoingSpeed)
+                )
+            )
+        }
+        audioSequence.addItem(
+            audioItem(
+                Uri.parse(outgoing.sourceUri),
+                requireNotNull(segments.transition.outgoingSourceStartMs),
+                requireNotNull(segments.transition.outgoingSourceDurationMs),
+                requireNotNull(segments.transition.outgoingSpeed)
+            )
+        )
+        segments.after?.let { segment ->
+            audioSequence.addItem(
+                audioItem(
+                    Uri.parse(incoming.sourceUri),
+                    requireNotNull(segment.incomingSourceStartMs),
+                    requireNotNull(segment.incomingSourceDurationMs),
+                    requireNotNull(segment.incomingSpeed)
+                )
+            )
+        }
+
+        return Composition.Builder(listOf(videoSequence, audioSequence.build())).build()
     }
 
     private fun normalizeEffects(width: Int, height: Int) = Effects(
