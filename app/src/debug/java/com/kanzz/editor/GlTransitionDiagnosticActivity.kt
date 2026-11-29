@@ -8,6 +8,16 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
 import android.media.MediaMetadataRetriever
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.metrics.LogSessionId
+import android.util.Rational
+import androidx.media3.common.Format
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.DefaultGlFrameProcessor
+import androidx.media3.transformer.Codec
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.VideoFrameAggregationParameters
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
@@ -75,6 +85,7 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
         root.addView(actionButton("Uji timeline utuh: sebelum + transisi + sesudah") { startFullTimelineRender(false) })
         root.addView(actionButton("Uji timeline utuh + audio asli") { startFullTimelineRender(true) })
         root.addView(actionButton("Uji transisi + overlay + teks") { startTimelineWithVisualLayers() })
+        root.addView(actionButton("Uji FPS ekspor 60 FPS") { startFullTimelineRender(true, 60) })
         root.addView(actionButton("Batalkan render") {
             transformer?.cancel()
             transformer = null
@@ -176,7 +187,7 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
      * This avoids forcing 3:4, 4:3, or landscape sources into a 9:16 output.
      * The longest output edge is capped at 1280 and both dimensions are even.
      */
-    private fun startFullTimelineRender(preserveAudio: Boolean) {
+    private fun startFullTimelineRender(preserveAudio: Boolean, targetFps: Int? = null) {
         val from = outgoingUri
         val to = incomingUri
         if (from == null || to == null) { status.text = "Pilih kedua video terlebih dahulu."; return }
@@ -196,13 +207,13 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
             val segments = requireNotNull(GlTransitionRenderSegmentPlanner.plan(outgoing, incoming, plan))
             val size = resolveOutputSize(from)
             val first = GlTransitionFadeComposition.buildForAdjacentClips(outgoing, incoming, size.first, size.second, plan.durationMs)
-            val second = GlTransitionThreeSegmentComposition.build(outgoing, incoming, plan, segments, Uri.fromFile(transitionFile), size.first, size.second, preserveAudio)
+            val second = GlTransitionThreeSegmentComposition.build(outgoing, incoming, plan, segments, Uri.fromFile(transitionFile), size.first, size.second, preserveAudio, targetFps)
             fun launchStage(comp: androidx.media3.transformer.Composition, file: File, label: String, next: () -> Unit) {
                 val listener = object : Transformer.Listener {
                     override fun onCompleted(composition: androidx.media3.transformer.Composition, exportResult: ExportResult) { transformer = null; next() }
                     override fun onError(composition: androidx.media3.transformer.Composition, exportResult: ExportResult, exportException: ExportException) { transformer = null; transitionFile.delete(); finalFile.delete(); status.text = label + " gagal: " + exportException.message }
                 }
-                transformer = Transformer.Builder(this).addListener(listener).build()
+                transformer = if (targetFps != null) buildFpsDiagnosticTransformer(targetFps, listener) else Transformer.Builder(this).addListener(listener).build()
                 transformer?.start(comp, file.absolutePath)
             }
             status.text = "Tahap 1/2: render transisi GL…"
@@ -210,14 +221,72 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
                 status.text = "Tahap 2/2: susun timeline utuh…"
                 launchStage(second, finalFile, "Susun timeline") {
                     try {
-                        val outputName = if (preserveAudio) "CUPCAKE_GL_Timeline_Audio_Test.mp4" else "CUPCAKE_GL_Timeline_Full_Test.mp4"
+                        val outputName = if (targetFps != null) "CUPCAKE_GL_Timeline_60FPS_Test.mp4" else if (preserveAudio) "CUPCAKE_GL_Timeline_Audio_Test.mp4" else "CUPCAKE_GL_Timeline_Full_Test.mp4"
+                        val measuredFps = if (targetFps != null) measureVideoFrameRate(finalFile) else null
                         val saved = publishToMovies(finalFile, outputName)
                         transitionFile.delete()
-                        status.text = (if (preserveAudio) "UJI TIMELINE + AUDIO BERHASIL" else "UJI TIMELINE BERHASIL") + "\nTersimpan: " + saved + "\nDurasi target: " + segments.totalDurationMs + " ms."
+                        status.text = (if (targetFps != null) "UJI FPS SELESAI" else if (preserveAudio) "UJI TIMELINE + AUDIO BERHASIL" else "UJI TIMELINE BERHASIL") + "\nTersimpan: " + saved + "\nDurasi target: " + segments.totalDurationMs + " ms." + if (targetFps != null) "\nFPS target: $targetFps\nFPS terukur: ${measuredFps?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "tidak terbaca"}" else ""
                     } catch (e: Exception) { status.text = "Gagal menyimpan: " + e.message }
                 }
             }
         } catch (e: Exception) { transformer = null; status.text = "Gagal memulai: " + e.message }
+    }
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    private fun buildFpsDiagnosticTransformer(
+        targetFps: Int,
+        listener: Transformer.Listener
+    ): Transformer {
+        require(targetFps in 1..120)
+        val defaultFactory = DefaultEncoderFactory.Builder(this)
+            .setEnableFallback(true)
+            .build()
+        val encoderFactory = object : Codec.EncoderFactory {
+            override fun createForAudioEncoding(format: Format, logSessionId: LogSessionId?): Codec =
+                defaultFactory.createForAudioEncoding(format, logSessionId)
+
+            override fun createForVideoEncoding(format: Format, logSessionId: LogSessionId?): Codec {
+                val requested = format.buildUpon().setFrameRate(targetFps.toFloat()).build()
+                return defaultFactory.createForVideoEncoding(requested, logSessionId)
+            }
+
+            override fun audioNeedsEncoding(): Boolean = defaultFactory.audioNeedsEncoding()
+            override fun videoNeedsEncoding(): Boolean = defaultFactory.videoNeedsEncoding()
+        }
+        return Transformer.Builder(this)
+            .setEncoderFactory(encoderFactory)
+            .setVideoMimeType("video/avc")
+            .setFrameProcessorFactory(DefaultGlFrameProcessor.Factory.Builder(this).build())
+            .addListener(listener)
+            .build()
+    }
+
+    private fun measureVideoFrameRate(file: File): Double? {
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            val track = (0 until extractor.trackCount).firstOrNull { index ->
+                extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
+            } ?: return null
+            extractor.selectTrack(track)
+            var count = 0L
+            var firstUs = -1L
+            var lastUs = -1L
+            while (true) {
+                val timeUs = extractor.sampleTime
+                if (timeUs < 0L) break
+                if (firstUs < 0L) firstUs = timeUs
+                lastUs = timeUs
+                count++
+                if (!extractor.advance()) break
+            }
+            if (count < 2L || lastUs <= firstUs) return null
+            return (count - 1L).toDouble() * 1_000_000.0 / (lastUs - firstUs).toDouble()
+        } catch (_: Exception) {
+            return null
+        } finally {
+            extractor.release()
+        }
     }
 
     /**
