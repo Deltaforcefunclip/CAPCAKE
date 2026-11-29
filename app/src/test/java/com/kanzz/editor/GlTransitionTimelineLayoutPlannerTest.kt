@@ -35,7 +35,7 @@ class GlTransitionTimelineLayoutPlannerTest {
         assertEquals(600L, layout.outgoing.leadingGapMs)
         assertEquals(800L, layout.outgoing.sourceStartMs)
         assertEquals(400L, layout.outgoing.activeTimelineDurationMs)
-        assertEquals(100L, layout.outgoing.trailingGapMs)
+        assertEquals(500L, layout.outgoing.trailingGapMs)
         assertEquals(100L, layout.incoming.sourceStartMs)
         assertEquals(1_500L, layout.outgoing.totalTimelineDurationMs)
         assertEquals(1_500L, layout.incoming.totalTimelineDurationMs)
