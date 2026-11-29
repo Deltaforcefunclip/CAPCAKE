@@ -30,19 +30,24 @@ class GlTransitionRenderSegmentPlannerTest {
         assertEquals(100L, result.before.outgoingSourceStartMs)
         assertEquals(GlTransitionFrameMode.PACKED_TRANSITION, result.transition.mode)
         assertEquals(300L, result.transition.durationMs)
-        assertEquals(1_200L, result.after!!.incomingSourceStartMs)
-        assertEquals(1_200L, result.after.durationMs)
+        assertEquals(500L, result.after!!.incomingSourceStartMs)
+        assertEquals(900L, result.after.durationMs)
         assertEquals(2_200L, result.totalDurationMs)
         assertEquals(true, result.isContiguous)
     }
 
     @Test fun omitsEmptyLeadingOrTrailingSegments() {
-        val startPlan = exportPlan.copy(timelineStartMs = 0L, timelineEndMs = 300L)
+        val shortOutgoing = outgoing.copy(durationMs = 300L)
+        val atStartPlan = exportPlan.copy(
+            durationMs = 300L, timelineStartMs = 0L, timelineEndMs = 300L,
+            outgoingSourceStartMs = 100L, outgoingSourceDurationMs = 300L
+        )
         val atStart = GlTransitionRenderSegmentPlanner.plan(
-            outgoing, incoming.copy(timelineStartMs = 1_000L), startPlan
+            shortOutgoing, incoming, atStartPlan
         )
         assertNotNull(atStart)
         assertNull(atStart!!.before)
+        assertNotNull(atStart.after)
     }
 
     @Test fun rejectsTransitionNotEndingAtClipCut() {
