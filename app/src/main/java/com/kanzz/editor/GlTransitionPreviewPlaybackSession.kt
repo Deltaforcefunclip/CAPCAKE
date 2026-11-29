@@ -78,7 +78,7 @@ internal class GlTransitionPreviewPlaybackSession(
         ensureSource(incomingPlayer, incoming, isOutgoing = false)
         synchronize(outgoingPlayer, frame.outgoingSourceTimeMs, outgoing.speed, masterIsPlaying, true)
         synchronize(incomingPlayer, frame.incomingSourceTimeMs, incoming.speed, masterIsPlaying, false)
-        view.setTransitionName(frame.transitionName)
+        view.setGlTransitionName(frame.transitionName)
         view.setTransitionProgress(frame.progress)
     }
 
