@@ -5620,8 +5620,20 @@ class MainActivity : AppCompatActivity() {
             "Tanpa transisi", "Fade", "Dissolve",
             "Wipe ke kiri", "Wipe ke kanan", "Zoom In + Fade"
         )
-        var selectedType = transition.type.takeIf { it in types }
-            ?: VideoTransition.Type.NONE
+        // Hanya mode GL yang sudah memiliki renderer preview native yang ditampilkan.
+        val glTransitions = linkedMapOf(
+            "Fade" to "Fade (GL)",
+            "DirectionalWipe" to "Directional Wipe (GL)",
+            "Pixelize" to "Pixelize (GL)",
+            "CrossZoom" to "Cross Zoom (GL)"
+        )
+        var selectedGlTransition = transition.glTransitionName
+            .takeIf { it in glTransitions.keys } ?: ""
+        var selectedType = if (selectedGlTransition.isNotBlank()) {
+            VideoTransition.Type.NONE
+        } else {
+            transition.type.takeIf { it in types } ?: VideoTransition.Type.NONE
+        }
         var durationMs = transition.durationMs.coerceIn(100L, 3000L)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -5635,12 +5647,32 @@ class MainActivity : AppCompatActivity() {
                 textSize = 14f
                 setTextColor(Color.WHITE)
                 buttonTintList = android.content.res.ColorStateList.valueOf(green)
-                isChecked = type == selectedType
+                isChecked = selectedGlTransition.isBlank() && type == selectedType
                 setPadding(dp(4), dp(5), dp(4), dp(5))
             }
             choices.addView(radio)
-            if (type == selectedType) choices.check(radio.id)
-            radio.setOnClickListener { selectedType = type }
+            if (selectedGlTransition.isBlank() && type == selectedType) choices.check(radio.id)
+            radio.setOnClickListener {
+                selectedType = type
+                selectedGlTransition = ""
+            }
+        }
+        glTransitions.forEach { (name, label) ->
+            val radio = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = label
+                textSize = 14f
+                setTextColor(Color.WHITE)
+                buttonTintList = android.content.res.ColorStateList.valueOf(green)
+                isChecked = name == selectedGlTransition
+                setPadding(dp(4), dp(5), dp(4), dp(5))
+            }
+            choices.addView(radio)
+            if (name == selectedGlTransition) choices.check(radio.id)
+            radio.setOnClickListener {
+                selectedGlTransition = name
+                selectedType = VideoTransition.Type.NONE
+            }
         }
         content.addView(choices)
         val durationTitle = TextView(this).apply {
@@ -5682,7 +5714,12 @@ class MainActivity : AppCompatActivity() {
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val leftId = transition.leftClipId
                 val rightId = transition.rightClipId
-                if (videoClipManager.setTransition(leftId, rightId, selectedType, durationMs)) {
+                val applied = if (selectedGlTransition.isNotBlank()) {
+                    videoClipManager.setGlTransition(leftId, rightId, selectedGlTransition, durationMs)
+                } else {
+                    videoClipManager.setTransition(leftId, rightId, selectedType, durationMs)
+                }
+                if (applied) {
                     timeline.invalidate()
                     saveCurrentProject()
                 } else {
