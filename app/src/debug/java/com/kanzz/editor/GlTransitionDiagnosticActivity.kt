@@ -232,7 +232,7 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
         } catch (e: Exception) { transformer = null; status.text = "Gagal memulai: " + e.message }
     }
 
-    @androidx.annotation.OptIn(UnstableApi::class)
+    @OptIn(UnstableApi::class)
     private fun buildFpsDiagnosticTransformer(
         targetFps: Int,
         listener: Transformer.Listener
