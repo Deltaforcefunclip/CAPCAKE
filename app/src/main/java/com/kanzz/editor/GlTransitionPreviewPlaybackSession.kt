@@ -42,9 +42,6 @@ internal class GlTransitionPreviewPlaybackSession(
                 updateVideoSizes()
             }
             override fun onRenderedFirstFrame() {
-                incomingFrameReady = true
-            }
-            override fun onRenderedFirstFrame() {
                 outgoingFrameReady = true
             }
         })
@@ -56,6 +53,9 @@ internal class GlTransitionPreviewPlaybackSession(
         addListener(object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 updateVideoSizes()
+            }
+            override fun onRenderedFirstFrame() {
+                incomingFrameReady = true
             }
         })
     }
