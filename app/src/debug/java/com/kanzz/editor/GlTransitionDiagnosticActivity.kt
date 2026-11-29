@@ -2,6 +2,7 @@ package com.kanzz.editor
 
 import android.content.ContentValues
 import android.net.Uri
+import android.media.MediaMetadataRetriever
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
@@ -60,7 +61,7 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
         ))
         root.addView(actionButton("Pilih video keluar") { outgoingPicker.launch(arrayOf("video/*")) })
         root.addView(actionButton("Pilih video masuk") { incomingPicker.launch(arrayOf("video/*")) })
-        root.addView(actionButton("Render GL Fade 720 × 1280") { startRender() })
+        root.addView(actionButton("Render GL Fade (rasio video keluar)") { startRender() })
         root.addView(actionButton("Batalkan render") {
             transformer?.cancel()
             transformer = null
@@ -107,6 +108,7 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
         val temp = File(cacheDir, "cupcake_gl_fade_test.mp4")
         temp.delete()
         try {
+            val (outputWidth, outputHeight) = resolveOutputSize(from)
             val composition = GlTransitionFadeComposition.build(
                 outgoing = MediaItem.fromUri(from).buildUpon()
                     .setClippingConfiguration(
@@ -118,8 +120,8 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
                         MediaItem.ClippingConfiguration.Builder()
                             .setStartPositionMs(0).setEndPositionMs(1_000).build()
                     ).build(),
-                outputWidth = 720,
-                outputHeight = 1280,
+                outputWidth = outputWidth,
+                outputHeight = outputHeight,
                 transitionDurationUs = 1_000_000L
             )
             val listener = object : Transformer.Listener {
@@ -146,7 +148,7 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
                 }
             }
             transformer = Transformer.Builder(this).addListener(listener).build()
-            status.text = "Render GL Fade sedang berjalan…"
+            status.text = "Render GL Fade ${outputWidth} × ${outputHeight} sedang berjalan…"
             transformer?.start(composition, temp.absolutePath)
         } catch (e: Exception) {
             transformer = null
@@ -154,6 +156,42 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
             temp.delete()
         }
     }
+
+
+    /**
+     * Uses the outgoing clip's display aspect ratio for the diagnostic canvas.
+     * This avoids forcing 3:4, 4:3, or landscape sources into a 9:16 output.
+     * The longest output edge is capped at 1280 and both dimensions are even.
+     */
+    private fun resolveOutputSize(uri: Uri): Pair<Int, Int> {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(this, uri)
+            val rawWidth = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
+            )?.toIntOrNull() ?: 720
+            val rawHeight = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
+            )?.toIntOrNull() ?: 960
+            val rotation = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION
+            )?.toIntOrNull() ?: 0
+
+            val displayWidth = if (rotation % 180 != 0) rawHeight else rawWidth
+            val displayHeight = if (rotation % 180 != 0) rawWidth else rawHeight
+            val safeWidth = displayWidth.coerceAtLeast(2)
+            val safeHeight = displayHeight.coerceAtLeast(2)
+            val scale = 1280f / maxOf(safeWidth, safeHeight)
+            val width = evenDimension(safeWidth * scale)
+            val height = evenDimension(safeHeight * scale)
+            return width to height
+        } finally {
+            retriever.release()
+        }
+    }
+
+    private fun evenDimension(value: Float): Int =
+        (value.toInt().coerceAtLeast(2) / 2) * 2
 
     private fun publishToMovies(source: File): Uri {
         val values = ContentValues().apply {
