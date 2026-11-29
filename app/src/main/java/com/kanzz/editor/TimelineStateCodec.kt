@@ -77,6 +77,8 @@ object TimelineStateCodec {
                 put("rightClipId", transition.rightClipId)
                 put("type", transition.type.name)
                 put("durationMs", transition.durationMs)
+                put("glTransitionName", transition.glTransitionName)
+                put("parametersJson", transition.parametersJson)
             })
         }
         root.put("clips", clips)
@@ -172,7 +174,9 @@ object TimelineStateCodec {
                     leftClipId = item.getString("leftClipId"),
                     rightClipId = item.getString("rightClipId"),
                     type = type,
-                    durationMs = item.optLong("durationMs", 500L)
+                    durationMs = item.optLong("durationMs", 500L),
+                    glTransitionName = item.optString("glTransitionName", ""),
+                    parametersJson = item.optString("parametersJson", "{}")
                 ))
             }
             manager.recalculateTimeline()
