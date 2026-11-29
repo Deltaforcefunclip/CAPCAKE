@@ -5,6 +5,8 @@ import android.graphics.SurfaceTexture
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
+import android.os.Handler
+import android.os.Looper
 import android.view.Surface
 import androidx.media3.common.VideoSize
 import java.nio.ByteBuffer
@@ -48,6 +50,7 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
     @Volatile private var incomingAspect = 16f / 9f
     @Volatile private var outputAspect = 16f / 9f
     @Volatile private var surfacesListener: ((SourceSurfaces) -> Unit)? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var program = 0
     private var positionHandle = 0
@@ -81,7 +84,7 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
         queueEvent {
             val out = outgoingSurface
             val into = incomingSurface
-            if (out != null && into != null) listener?.invoke(SourceSurfaces(out, into))
+            if (out != null && into != null) dispatchSurfacesReady(listener, SourceSurfaces(out, into))
         }
     }
 
@@ -127,10 +130,31 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
         }
         outgoingSurface = Surface(outgoingTextureSurface)
         incomingSurface = Surface(incomingTextureSurface)
-        surfacesListener?.invoke(
+        dispatchSurfacesReady(
+            surfacesListener,
             SourceSurfaces(outgoingSurface!!, incomingSurface!!)
         )
         GLES20.glClearColor(0f, 0f, 0f, 1f)
+    }
+
+    /**
+     * ExoPlayer instances are owned by the Activity and must only be touched on
+     * their application thread. SurfaceTexture callbacks originate on the GL
+     * thread, therefore surface hand-off is always marshalled to the main thread.
+     */
+    private fun dispatchSurfacesReady(
+        listener: ((SourceSurfaces) -> Unit)?,
+        surfaces: SourceSurfaces
+    ) {
+        if (listener == null) return
+        mainHandler.post {
+            if (surfacesListener === listener &&
+                outgoingSurface === surfaces.outgoing &&
+                incomingSurface === surfaces.incoming
+            ) {
+                listener.invoke(surfaces)
+            }
+        }
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
