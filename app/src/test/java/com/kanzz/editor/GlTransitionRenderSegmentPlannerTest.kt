@@ -67,10 +67,10 @@ class GlTransitionRenderSegmentPlannerTest {
         val fastIncoming = incoming.copy(speed = 2f)
         val plan = exportPlan.copy(
             durationMs = 300L,
-            timelineStartMs = 1_400L,
+            timelineStartMs = 1_700L,
             timelineEndMs = 2_000L,
-            outgoingSourceStartMs = 800L,
-            outgoingSourceDurationMs = 300L,
+            outgoingSourceStartMs = 950L,
+            outgoingSourceDurationMs = 150L,
             incomingSourceStartMs = 200L,
             incomingSourceDurationMs = 600L,
             outgoingSpeed = 0.5f,
@@ -81,8 +81,8 @@ class GlTransitionRenderSegmentPlannerTest {
         )
         assertNotNull(result)
         result!!
-        assertEquals(1_400L, result.before!!.durationMs)
-        assertEquals(700L, result.before.outgoingSourceDurationMs)
+        assertEquals(1_700L, result.before!!.durationMs)
+        assertEquals(850L, result.before.outgoingSourceDurationMs)
         assertEquals(300L, result.transition.durationMs)
         assertEquals(600L, result.transition.incomingSourceDurationMs)
         assertEquals(300L, result.after!!.durationMs)
