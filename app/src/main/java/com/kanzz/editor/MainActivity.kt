@@ -131,6 +131,10 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var player: ExoPlayer
     private lateinit var playerView: PlayerView
+    // GL preview is isolated; the main player remains master clock/audio.
+    private var glTransitionPreviewView: GlTransitionPreviewView? = null
+    private var glTransitionPreviewSession: GlTransitionPreviewPlaybackSession? = null
+    private var glTransitionPreviewShowing = false
     private data class OverlayPreviewSession(
         val player: ExoPlayer,
         val view: PlayerView,
@@ -527,6 +531,7 @@ class MainActivity : AppCompatActivity() {
             viewInvalidateOverlayTracks()
             overlaySelectionOverlay?.postInvalidateOnAnimation()
             if (isTimelineScrubbing) syncOverlayVideoPreview()
+            updateGlTransitionPreview()
             handler.postDelayed(this, 33L)
         }
     }
@@ -1721,6 +1726,15 @@ class MainActivity : AppCompatActivity() {
             playerView,
             FrameLayout.LayoutParams(-1, -1)
         )
+        // Dedicated GL surface above the main video; editor overlays are added later.
+        glTransitionPreviewView = GlTransitionPreviewView(this).apply {
+            setZOrderMediaOverlay(true)
+            visibility = View.GONE
+        }
+        previewFrame.addView(glTransitionPreviewView, FrameLayout.LayoutParams(-1, -1))
+        glTransitionPreviewSession = glTransitionPreviewView?.let {
+            GlTransitionPreviewPlaybackSession(this, it)
+        }
         dreamyPreviewOverlay = View(this).apply {
             isClickable = false
             isFocusable = false
@@ -5497,6 +5511,52 @@ class MainActivity : AppCompatActivity() {
                 else -> true
             }
         }
+    }
+
+    /**
+     * Routes active GL transition windows to the isolated two-decoder preview.
+     * Main ExoPlayer remains the master timeline clock and audio source.
+     */
+    private fun updateGlTransitionPreview() {
+        val session = glTransitionPreviewSession ?: return
+        if (isLayerTailPlaying || videoClipManager.clips.size < 2) {
+            session.suspend()
+            setGlTransitionPreviewVisibility(false)
+            return
+        }
+        val positionMs = when {
+            isTimelineScrubbing -> timelineController.positionMs
+            player.isPlaying -> currentTimelinePosition()
+            else -> timelineController.positionMs
+        }.coerceAtLeast(0L)
+        val frame = GlTransitionPreviewResolver.resolveAt(videoClipManager, positionMs)
+        if (frame == null) {
+            if (glTransitionPreviewShowing) {
+                session.suspend()
+                setGlTransitionPreviewVisibility(false)
+            }
+            return
+        }
+        val outgoing = videoClipManager.find(frame.outgoingClipId)
+        val incoming = videoClipManager.find(frame.incomingClipId)
+        if (outgoing == null || incoming == null) {
+            session.suspend()
+            setGlTransitionPreviewVisibility(false)
+            return
+        }
+        setGlTransitionPreviewVisibility(true)
+        session.render(frame, outgoing, incoming, player.isPlaying && !isTimelineScrubbing)
+    }
+
+    private fun setGlTransitionPreviewVisibility(visible: Boolean) {
+        val view = glTransitionPreviewView ?: return
+        if (glTransitionPreviewShowing == visible && view.visibility == if (visible) View.VISIBLE else View.GONE) return
+        glTransitionPreviewShowing = visible
+        view.visibility = if (visible) View.VISIBLE else View.GONE
+        val content = if (::playerView.isInitialized) {
+            playerView.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame)
+        } else null
+        content?.alpha = if (visible) 0f else 1f
     }
 
     private fun applyPreviewTransform() {
@@ -9287,6 +9347,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
 
+        glTransitionPreviewSession?.suspend()
+        glTransitionPreviewView?.onPause()
+        setGlTransitionPreviewVisibility(false)
         recordPlaybackDiagnostic("APP_ON_PAUSE isPlaying=${player.isPlaying} state=${player.playbackState} position=${player.currentPosition}ms")
         overlayPreviewSessions.values.forEach { it.player.pause() }
         saveCurrentProject()
@@ -9296,6 +9359,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        glTransitionPreviewView?.onResume()
         if (::player.isInitialized) {
             recordPlaybackDiagnostic("APP_ON_RESUME isPlaying=${player.isPlaying} state=${player.playbackState} position=${player.currentPosition}ms")
         }
@@ -10980,6 +11044,9 @@ class MainActivity : AppCompatActivity() {
         audioPlayers.values.forEach { it.release() }
         audioPlayers.clear()
         clearOverlayPreviewSessions()
+        glTransitionPreviewSession?.release()
+        glTransitionPreviewSession = null
+        glTransitionPreviewView = null
         player.release()
 
         super.onDestroy()
