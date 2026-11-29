@@ -5547,6 +5547,9 @@ class MainActivity : AppCompatActivity() {
         // Keep the normal preview visible until both GL decoders have produced
         // a frame for the current transition. This avoids a black flash while
         // either source is preparing or an EGL surface is being recreated.
+        // GLSurfaceView must be attached and visible to create its EGL surface.
+        // Keep it transparent during warm-up so the normal PlayerView remains visible.
+        setGlTransitionPreviewLoading()
         val glFrameReady = session.render(
             frame,
             outgoing,
@@ -5556,11 +5559,28 @@ class MainActivity : AppCompatActivity() {
         setGlTransitionPreviewVisibility(glFrameReady)
     }
 
+    private fun setGlTransitionPreviewLoading() {
+        val view = glTransitionPreviewView ?: return
+        view.visibility = View.VISIBLE
+        view.alpha = 0f
+        glTransitionPreviewShowing = false
+        val content = if (::playerView.isInitialized) {
+            playerView.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame)
+        } else null
+        content?.alpha = 1f
+    }
+
     private fun setGlTransitionPreviewVisibility(visible: Boolean) {
         val view = glTransitionPreviewView ?: return
-        if (glTransitionPreviewShowing == visible && view.visibility == if (visible) View.VISIBLE else View.GONE) return
-        glTransitionPreviewShowing = visible
-        view.visibility = if (visible) View.VISIBLE else View.GONE
+        if (!visible) {
+            glTransitionPreviewShowing = false
+            view.alpha = 0f
+            view.visibility = View.GONE
+        } else {
+            glTransitionPreviewShowing = true
+            view.visibility = View.VISIBLE
+            view.alpha = 1f
+        }
         val content = if (::playerView.isInitialized) {
             playerView.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame)
         } else null
