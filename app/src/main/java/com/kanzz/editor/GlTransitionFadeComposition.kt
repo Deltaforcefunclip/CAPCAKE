@@ -1,7 +1,9 @@
 package com.kanzz.editor
 
 import androidx.media3.common.C
+import android.net.Uri
 import androidx.media3.common.MediaItem
+import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.OverlaySettings
 import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.util.Size
@@ -31,7 +33,9 @@ object GlTransitionFadeComposition {
         incoming: MediaItem,
         outputWidth: Int,
         outputHeight: Int,
-        transitionDurationUs: Long
+        transitionDurationUs: Long,
+        outgoingSpeed: Float = 1f,
+        incomingSpeed: Float = 1f
     ): Composition {
         require(outputWidth >= 2 && outputHeight >= 2) {
             "Transition output dimensions must be at least 2x2"
@@ -40,11 +44,19 @@ object GlTransitionFadeComposition {
             "Transition duration must be positive"
         }
 
+        fun speedProvider(speed: Float) = object : SpeedProvider {
+            private val safeSpeed = speed.coerceIn(0.25f, 4f)
+            override fun getSpeed(timeUs: Long): Float = safeSpeed
+            override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+        }
+
         val outgoingItem = EditedMediaItem.Builder(outgoing)
             .setRemoveAudio(true)
+            .setSpeed(speedProvider(outgoingSpeed))
             .build()
         val incomingItem = EditedMediaItem.Builder(incoming)
             .setRemoveAudio(true)
+            .setSpeed(speedProvider(incomingSpeed))
             .build()
 
         val outgoingSequence = EditedMediaItemSequence.Builder(
@@ -65,6 +77,59 @@ object GlTransitionFadeComposition {
                 )
             )
             .build()
+    }
+
+    /**
+     * Creates a transition-only composition from two adjacent main-track clips.
+     * The outgoing tail and incoming head are clipped from their original sources;
+     * clip speed is preserved and audio remains in the normal export audio path.
+     */
+    fun buildForAdjacentClips(
+        outgoing: VideoClip,
+        incoming: VideoClip,
+        outputWidth: Int,
+        outputHeight: Int,
+        requestedDurationMs: Long
+    ): Composition {
+        require(incoming.timelineStartMs == outgoing.timelineEndMs) {
+            "GL transition clips must be adjacent on the main track"
+        }
+        val durationMs = requestedDurationMs.coerceAtLeast(1L)
+            .coerceAtMost(outgoing.timelineDurationMs)
+            .coerceAtMost(incoming.timelineDurationMs)
+
+        val outgoingSpeed = outgoing.speed.coerceIn(0.25f, 4f)
+        val incomingSpeed = incoming.speed.coerceIn(0.25f, 4f)
+        val outgoingSourceDurationMs = (durationMs * outgoingSpeed)
+            .toLong().coerceIn(1L, outgoing.durationMs)
+        val incomingSourceDurationMs = (durationMs * incomingSpeed)
+            .toLong().coerceIn(1L, incoming.durationMs)
+
+        val outgoingSourceStartMs = (
+            outgoing.sourceStartMs + outgoing.durationMs - outgoingSourceDurationMs
+        ).coerceAtLeast(outgoing.sourceStartMs)
+        val incomingSourceStartMs = incoming.sourceStartMs
+
+        fun clippedItem(clip: VideoClip, startMs: Long, durationMs: Long): MediaItem =
+            MediaItem.Builder()
+                .setUri(Uri.parse(clip.sourceUri))
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(startMs)
+                        .setEndPositionMs(startMs + durationMs)
+                        .build()
+                )
+                .build()
+
+        return build(
+            outgoing = clippedItem(outgoing, outgoingSourceStartMs, outgoingSourceDurationMs),
+            incoming = clippedItem(incoming, incomingSourceStartMs, incomingSourceDurationMs),
+            outputWidth = outputWidth,
+            outputHeight = outputHeight,
+            transitionDurationUs = durationMs * 1_000L,
+            outgoingSpeed = outgoingSpeed,
+            incomingSpeed = incomingSpeed
+        )
     }
 }
 
