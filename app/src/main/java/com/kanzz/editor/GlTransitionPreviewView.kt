@@ -1,0 +1,303 @@
+package com.kanzz.editor
+
+import android.content.Context
+import android.graphics.SurfaceTexture
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.view.Surface
+import androidx.media3.common.VideoSize
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.max
+
+/**
+ * Two-input GL transition preview surface.
+ *
+ * Each source is decoded independently by an ExoPlayer connected to one of the
+ * returned Surface instances. This view only owns the GL composition stage; it
+ * does not create players, seek media, or alter the production export pipeline.
+ *
+ * Both inputs are fitted (never stretched) into the view and blended on the GPU.
+ * Source surfaces are recreated when Android recreates the EGL context, so the
+ * owner must reconnect its players from [setOnSurfacesReadyListener].
+ */
+class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurfaceView.Renderer {
+
+    data class SourceSurfaces(
+        val outgoing: Surface,
+        val incoming: Surface
+    )
+
+    private val quad: FloatBuffer = ByteBuffer.allocateDirect(16 * 4)
+        .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+            put(floatArrayOf(
+                -1f, -1f, 0f, 0f,
+                 1f, -1f, 1f, 0f,
+                -1f,  1f, 0f, 1f,
+                 1f,  1f, 1f, 1f
+            ))
+            position(0)
+        }
+
+    @Volatile private var progress = 0f
+    @Volatile private var outgoingAspect = 16f / 9f
+    @Volatile private var incomingAspect = 16f / 9f
+    @Volatile private var outputAspect = 16f / 9f
+    @Volatile private var surfacesListener: ((SourceSurfaces) -> Unit)? = null
+
+    private var program = 0
+    private var positionHandle = 0
+    private var texCoordHandle = 0
+    private var outgoingSampler = 0
+    private var incomingSampler = 0
+    private var progressHandle = 0
+    private var outgoingAspectHandle = 0
+    private var incomingAspectHandle = 0
+    private var outputAspectHandle = 0
+    private var outgoingMatrixHandle = 0
+    private var incomingMatrixHandle = 0
+    private val outgoingMatrix = FloatArray(16)
+    private val incomingMatrix = FloatArray(16)
+    private var outgoingTexture = 0
+    private var incomingTexture = 0
+    private var outgoingTextureSurface: SurfaceTexture? = null
+    private var incomingTextureSurface: SurfaceTexture? = null
+    private var outgoingSurface: Surface? = null
+    private var incomingSurface: Surface? = null
+
+    init {
+        setEGLContextClientVersion(2)
+        setRenderer(this)
+        renderMode = RENDERMODE_WHEN_DIRTY
+        preserveEGLContextOnPause = false
+    }
+
+    fun setOnSurfacesReadyListener(listener: ((SourceSurfaces) -> Unit)?) {
+        surfacesListener = listener
+        queueEvent {
+            val out = outgoingSurface
+            val into = incomingSurface
+            if (out != null && into != null) listener?.invoke(SourceSurfaces(out, into))
+        }
+    }
+
+    fun setTransitionProgress(value: Float) {
+        progress = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
+        requestRender()
+    }
+
+    fun setSourceVideoSizes(outgoing: VideoSize, incoming: VideoSize) {
+        outgoingAspect = aspectOf(outgoing)
+        incomingAspect = aspectOf(incoming)
+        requestRender()
+    }
+
+    private fun aspectOf(size: VideoSize): Float {
+        val width = size.width.coerceAtLeast(1)
+        val height = size.height.coerceAtLeast(1)
+        val ratio = size.pixelWidthHeightRatio.takeIf { it.isFinite() && it > 0f } ?: 1f
+        return (width.toFloat() * ratio / height.toFloat()).coerceAtLeast(0.01f)
+    }
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        releaseInputSurfaces()
+        program = createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+        positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
+        texCoordHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
+        outgoingSampler = GLES20.glGetUniformLocation(program, "sOutgoing")
+        incomingSampler = GLES20.glGetUniformLocation(program, "sIncoming")
+        progressHandle = GLES20.glGetUniformLocation(program, "uProgress")
+        outgoingAspectHandle = GLES20.glGetUniformLocation(program, "uOutgoingAspect")
+        incomingAspectHandle = GLES20.glGetUniformLocation(program, "uIncomingAspect")
+        outputAspectHandle = GLES20.glGetUniformLocation(program, "uOutputAspect")
+        outgoingMatrixHandle = GLES20.glGetUniformLocation(program, "uOutgoingMatrix")
+        incomingMatrixHandle = GLES20.glGetUniformLocation(program, "uIncomingMatrix")
+
+        outgoingTexture = createExternalTexture()
+        incomingTexture = createExternalTexture()
+        outgoingTextureSurface = SurfaceTexture(outgoingTexture).apply {
+            setOnFrameAvailableListener { requestRender() }
+        }
+        incomingTextureSurface = SurfaceTexture(incomingTexture).apply {
+            setOnFrameAvailableListener { requestRender() }
+        }
+        outgoingSurface = Surface(outgoingTextureSurface)
+        incomingSurface = Surface(incomingTextureSurface)
+        surfacesListener?.invoke(
+            SourceSurfaces(outgoingSurface!!, incomingSurface!!)
+        )
+        GLES20.glClearColor(0f, 0f, 0f, 1f)
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        GLES20.glViewport(0, 0, width, height)
+        outputAspect = width.toFloat() / max(1, height).toFloat()
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        val outTexture = outgoingTextureSurface ?: return
+        val inTexture = incomingTextureSurface ?: return
+        try {
+            outTexture.updateTexImage()
+            outTexture.getTransformMatrix(outgoingMatrix)
+        } catch (_: RuntimeException) {
+            return
+        }
+        try {
+            inTexture.updateTexImage()
+            inTexture.getTransformMatrix(incomingMatrix)
+        } catch (_: RuntimeException) {
+            return
+        }
+
+        GLES20.glUseProgram(program)
+        quad.position(0)
+        GLES20.glEnableVertexAttribArray(positionHandle)
+        GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, 16, quad)
+        quad.position(2)
+        GLES20.glEnableVertexAttribArray(texCoordHandle)
+        GLES20.glVertexAttribPointer(texCoordHandle, 2, GLES20.GL_FLOAT, false, 16, quad)
+
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, outgoingTexture)
+        GLES20.glUniform1i(outgoingSampler, 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, incomingTexture)
+        GLES20.glUniform1i(incomingSampler, 1)
+
+        GLES20.glUniform1f(progressHandle, progress)
+        GLES20.glUniform1f(outgoingAspectHandle, outgoingAspect)
+        GLES20.glUniform1f(incomingAspectHandle, incomingAspect)
+        GLES20.glUniform1f(outputAspectHandle, outputAspect)
+        GLES20.glUniformMatrix4fv(outgoingMatrixHandle, 1, false, outgoingMatrix, 0)
+        GLES20.glUniformMatrix4fv(incomingMatrixHandle, 1, false, incomingMatrix, 0)
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+
+        GLES20.glDisableVertexAttribArray(positionHandle)
+        GLES20.glDisableVertexAttribArray(texCoordHandle)
+    }
+
+    override fun onPause() {
+        super.onPause()
+    }
+
+    override fun onResume() {
+        super.onResume()
+    }
+
+    fun release() {
+        queueEvent {
+            releaseInputSurfaces()
+            if (program != 0) {
+                GLES20.glDeleteProgram(program)
+                program = 0
+            }
+        }
+    }
+
+    private fun releaseInputSurfaces() {
+        runCatching { outgoingSurface?.release() }
+        runCatching { incomingSurface?.release() }
+        runCatching { outgoingTextureSurface?.release() }
+        runCatching { incomingTextureSurface?.release() }
+        outgoingSurface = null
+        incomingSurface = null
+        outgoingTextureSurface = null
+        incomingTextureSurface = null
+        if (outgoingTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(outgoingTexture), 0)
+        if (incomingTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(incomingTexture), 0)
+        outgoingTexture = 0
+        incomingTexture = 0
+    }
+
+    private fun createExternalTexture(): Int {
+        val ids = IntArray(1)
+        GLES20.glGenTextures(1, ids, 0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, ids[0])
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        return ids[0]
+    }
+
+    private fun createProgram(vertex: String, fragment: String): Int {
+        fun compile(type: Int, source: String): Int {
+            val shader = GLES20.glCreateShader(type)
+            GLES20.glShaderSource(shader, source)
+            GLES20.glCompileShader(shader)
+            val status = IntArray(1)
+            GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+            if (status[0] == 0) {
+                val error = GLES20.glGetShaderInfoLog(shader)
+                GLES20.glDeleteShader(shader)
+                throw IllegalStateException("GL transition shader compile failed: $error")
+            }
+            return shader
+        }
+        val vertexShader = compile(GLES20.GL_VERTEX_SHADER, vertex)
+        val fragmentShader = compile(GLES20.GL_FRAGMENT_SHADER, fragment)
+        val linked = GLES20.glCreateProgram()
+        GLES20.glAttachShader(linked, vertexShader)
+        GLES20.glAttachShader(linked, fragmentShader)
+        GLES20.glLinkProgram(linked)
+        GLES20.glDeleteShader(vertexShader)
+        GLES20.glDeleteShader(fragmentShader)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(linked, GLES20.GL_LINK_STATUS, status, 0)
+        if (status[0] == 0) {
+            val error = GLES20.glGetProgramInfoLog(linked)
+            GLES20.glDeleteProgram(linked)
+            throw IllegalStateException("GL transition program link failed: $error")
+        }
+        return linked
+    }
+
+    companion object {
+        private const val VERTEX_SHADER = """
+            attribute vec2 aPosition;
+            attribute vec2 aTexCoord;
+            varying vec2 vTexCoord;
+            void main() {
+                gl_Position = vec4(aPosition, 0.0, 1.0);
+                vTexCoord = aTexCoord;
+            }
+        """
+
+        private const val FRAGMENT_SHADER = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            uniform samplerExternalOES sOutgoing;
+            uniform samplerExternalOES sIncoming;
+            uniform float uProgress;
+            uniform float uOutgoingAspect;
+            uniform float uIncomingAspect;
+            uniform float uOutputAspect;
+            uniform mat4 uOutgoingMatrix;
+            uniform mat4 uIncomingMatrix;
+            varying vec2 vTexCoord;
+
+            vec4 fitSample(samplerExternalOES source, vec2 uv, float sourceAspect, mat4 transform) {
+                float widthScale = min(1.0, uOutputAspect / sourceAspect);
+                float heightScale = min(1.0, sourceAspect / uOutputAspect);
+                vec2 local = (uv - vec2(0.5)) / vec2(widthScale, heightScale) + vec2(0.5);
+                if (local.x < 0.0 || local.x > 1.0 || local.y < 0.0 || local.y > 1.0) {
+                    return vec4(0.0, 0.0, 0.0, 1.0);
+                }
+                vec2 transformed = (transform * vec4(local, 0.0, 1.0)).xy;
+                return texture2D(source, transformed);
+            }
+
+            void main() {
+                vec4 fromColor = fitSample(sOutgoing, vTexCoord, uOutgoingAspect, uOutgoingMatrix);
+                vec4 toColor = fitSample(sIncoming, vTexCoord, uIncomingAspect, uIncomingMatrix);
+                gl_FragColor = mix(fromColor, toColor, uProgress);
+            }
+        """
+    }
+}
