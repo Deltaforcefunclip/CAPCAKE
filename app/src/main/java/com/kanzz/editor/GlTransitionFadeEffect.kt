@@ -27,7 +27,8 @@ class GlTransitionFadeEffect(
 ) : GlEffect {
 
     override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean =
-        transitionEndUs <= transitionStartUs || inputWidth < 2 || inputHeight < 1
+        transitionEndUs <= transitionStartUs ||
+            inputWidth < 2 || inputWidth % 2 != 0 || inputHeight < 1
 
     override fun toGlShaderProgram(context: Context, useHdr: Boolean): GlShaderProgram {
         require(transitionEndUs > transitionStartUs) {
@@ -67,9 +68,19 @@ private class GlTransitionFadeShaderProgram(
         program.setFloatsUniform("uTexTransformationMatrix", GlUtil.create4x4IdentityMatrix())
     }
 
-    // Packed input is 2x the intended output width.
-    override fun configure(inputWidth: Int, inputHeight: Int): Size =
-        Size((inputWidth / 2).coerceAtLeast(1), inputHeight.coerceAtLeast(1))
+    // Packed input is exactly 2x the intended output width. Reject malformed
+    // frames rather than silently truncating an odd width and distorting UVs.
+    override fun configure(inputWidth: Int, inputHeight: Int): Size {
+        if (inputWidth < 2 || inputWidth % 2 != 0 || inputHeight < 1) {
+            throw VideoFrameProcessingException(
+                IllegalArgumentException(
+                    "Packed GL Fade input must have a positive height and an even width >= 2; " +
+                        "received ${inputWidth}x${inputHeight}"
+                )
+            )
+        }
+        return Size(inputWidth / 2, inputHeight)
+    }
 
     override fun drawFrame(inputTexId: Int, presentationTimeUs: Long) {
         try {
