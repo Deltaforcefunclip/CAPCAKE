@@ -62,9 +62,19 @@ object GlTransitionRenderSegmentPlanner {
             exportPlan.outgoingSourceDurationMs
         val afterSourceDuration = incoming.durationMs -
             exportPlan.incomingSourceDurationMs
-        val beforeDuration = (beforeSourceDuration / outgoing.speed).toLong()
-        val afterDuration = (afterSourceDuration / incoming.speed).toLong()
-        if (beforeDuration < 0L || afterDuration < 0L) return null
+        // Timeline positions are authoritative. Float speed conversion can differ
+        // by 1 ms after truncation, so reject larger drift and keep segment edges
+        // pinned to the exact project timeline boundaries.
+        val expectedBeforeDuration = exportPlan.timelineStartMs - outgoing.timelineStartMs
+        val expectedAfterDuration = incoming.timelineDurationMs - exportPlan.durationMs
+        val calculatedBeforeDuration = (beforeSourceDuration / outgoing.speed).toLong()
+        val calculatedAfterDuration = (afterSourceDuration / incoming.speed).toLong()
+        if (expectedBeforeDuration < 0L || expectedAfterDuration < 0L ||
+            kotlin.math.abs(calculatedBeforeDuration - expectedBeforeDuration) > 1L ||
+            kotlin.math.abs(calculatedAfterDuration - expectedAfterDuration) > 1L
+        ) return null
+        val beforeDuration = expectedBeforeDuration
+        val afterDuration = expectedAfterDuration
 
         val before = if (beforeDuration > 0L) GlTransitionRenderSegment(
             mode = GlTransitionFrameMode.OUTGOING_ONLY,
