@@ -1,16 +1,20 @@
 package com.kanzz.editor
 
 /**
- * Timeline segmentation for rendering a complete adjacent-clip Fade as three
- * independently renderable parts. This is a planning layer only; it does not
- * invoke Transformer or alter production export.
+ * Source-aware render segment for a complete adjacent-clip GL Fade.
+ * Timeline duration and source duration are deliberately separate because
+ * clips may use non-unit playback speed.
  */
 data class GlTransitionRenderSegment(
     val mode: GlTransitionFrameMode,
     val timelineStartMs: Long,
     val timelineEndMs: Long,
     val outgoingSourceStartMs: Long? = null,
-    val incomingSourceStartMs: Long? = null
+    val outgoingSourceDurationMs: Long? = null,
+    val outgoingSpeed: Float? = null,
+    val incomingSourceStartMs: Long? = null,
+    val incomingSourceDurationMs: Long? = null,
+    val incomingSpeed: Float? = null
 ) {
     val durationMs: Long get() = timelineEndMs - timelineStartMs
 }
@@ -40,18 +44,38 @@ object GlTransitionRenderSegmentPlanner {
             exportPlan.timelineStartMs < outgoing.timelineStartMs ||
             exportPlan.timelineEndMs != outgoing.timelineEndMs ||
             exportPlan.durationMs <= 0L ||
-            exportPlan.timelineEndMs - exportPlan.timelineStartMs != exportPlan.durationMs
+            exportPlan.timelineEndMs - exportPlan.timelineStartMs != exportPlan.durationMs ||
+            !outgoing.speed.isFinite() || !incoming.speed.isFinite() ||
+            outgoing.speed !in 0.25f..4f || incoming.speed !in 0.25f..4f
         ) return null
 
         val beforeDuration = exportPlan.timelineStartMs - outgoing.timelineStartMs
         val afterDuration = incoming.timelineEndMs - exportPlan.timelineEndMs
         if (beforeDuration < 0L || afterDuration < 0L) return null
 
+        val beforeSourceDuration = (beforeDuration * outgoing.speed).toLong()
+        val afterSourceDuration = (afterDuration * incoming.speed).toLong()
+        val expectedOutgoingTransitionStart =
+            outgoing.sourceStartMs + outgoing.durationMs - exportPlan.outgoingSourceDurationMs
+        val expectedIncomingAfterStart =
+            exportPlan.incomingSourceStartMs + exportPlan.incomingSourceDurationMs
+
+        if (exportPlan.outgoingSourceStartMs != expectedOutgoingTransitionStart ||
+            exportPlan.outgoingSourceDurationMs <= 0L ||
+            exportPlan.incomingSourceStartMs != incoming.sourceStartMs ||
+            exportPlan.incomingSourceDurationMs <= 0L ||
+            outgoing.sourceStartMs + beforeSourceDuration != exportPlan.outgoingSourceStartMs ||
+            expectedIncomingAfterStart + afterSourceDuration >
+                incoming.sourceStartMs + incoming.durationMs
+        ) return null
+
         val before = if (beforeDuration > 0L) GlTransitionRenderSegment(
             mode = GlTransitionFrameMode.OUTGOING_ONLY,
             timelineStartMs = outgoing.timelineStartMs,
             timelineEndMs = exportPlan.timelineStartMs,
-            outgoingSourceStartMs = outgoing.sourceStartMs
+            outgoingSourceStartMs = outgoing.sourceStartMs,
+            outgoingSourceDurationMs = beforeSourceDuration,
+            outgoingSpeed = outgoing.speed
         ) else null
 
         val transition = GlTransitionRenderSegment(
@@ -59,15 +83,20 @@ object GlTransitionRenderSegmentPlanner {
             timelineStartMs = exportPlan.timelineStartMs,
             timelineEndMs = exportPlan.timelineEndMs,
             outgoingSourceStartMs = exportPlan.outgoingSourceStartMs,
-            incomingSourceStartMs = exportPlan.incomingSourceStartMs
+            outgoingSourceDurationMs = exportPlan.outgoingSourceDurationMs,
+            outgoingSpeed = exportPlan.outgoingSpeed,
+            incomingSourceStartMs = exportPlan.incomingSourceStartMs,
+            incomingSourceDurationMs = exportPlan.incomingSourceDurationMs,
+            incomingSpeed = exportPlan.incomingSpeed
         )
 
         val after = if (afterDuration > 0L) GlTransitionRenderSegment(
             mode = GlTransitionFrameMode.INCOMING_ONLY,
             timelineStartMs = exportPlan.timelineEndMs,
             timelineEndMs = incoming.timelineEndMs,
-            incomingSourceStartMs = exportPlan.incomingSourceStartMs +
-                exportPlan.incomingSourceDurationMs
+            incomingSourceStartMs = expectedIncomingAfterStart,
+            incomingSourceDurationMs = afterSourceDuration,
+            incomingSpeed = incoming.speed
         ) else null
 
         return GlTransitionRenderSegments(before, transition, after)
