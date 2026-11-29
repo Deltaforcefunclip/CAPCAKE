@@ -8,6 +8,7 @@ import androidx.media3.common.OverlaySettings
 import androidx.media3.common.VideoCompositorSettings
 import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
 import androidx.media3.effect.StaticOverlaySettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
@@ -55,13 +56,28 @@ object GlTransitionFadeComposition {
             override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
         }
 
+        // Normalize both sources before packing so different source dimensions
+        // and aspect ratios cannot produce uneven or incorrectly positioned halves.
+        fun normalizeToTransitionFrame() = Effects(
+            emptyList(),
+            listOf(
+                Presentation.createForWidthAndHeight(
+                    outputWidth,
+                    outputHeight,
+                    Presentation.LAYOUT_SCALE_TO_FIT
+                )
+            )
+        )
+
         val outgoingItem = EditedMediaItem.Builder(outgoing)
             .setRemoveAudio(true)
             .setSpeed(speedProvider(outgoingSpeed))
+            .setEffects(normalizeToTransitionFrame())
             .build()
         val incomingItem = EditedMediaItem.Builder(incoming)
             .setRemoveAudio(true)
             .setSpeed(speedProvider(incomingSpeed))
+            .setEffects(normalizeToTransitionFrame())
             .build()
 
         val outgoingSequence = EditedMediaItemSequence.Builder(
@@ -172,8 +188,8 @@ private class GlTransitionPackedFrameCompositorSettings(
         require(inputSizes.size == 2) {
             "A GL Fade transition requires exactly two video inputs"
         }
-        require(inputSizes.all { it.width > 0 && it.height > 0 }) {
-            "GL Fade transition inputs must have valid dimensions"
+        require(inputSizes.all { it.width == frameWidth && it.height == frameHeight }) {
+            "GL Fade inputs must be normalized to ${frameWidth}x${frameHeight}"
         }
         return Size(frameWidth * 2, frameHeight)
     }
