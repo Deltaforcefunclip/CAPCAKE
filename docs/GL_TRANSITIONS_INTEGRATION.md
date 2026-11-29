@@ -24,7 +24,7 @@ Media3's documented workaround for two-source GLSL transitions is a time-aligned
 6. Keep audio on the existing timeline/audio sequences; transition rendering must not alter global frame-rate aggregation or existing overlay input ordering.
 7. Reuse the same transition timing, shader source, parameters, and coordinate mapping in preview and export.
 
-Device validation update: the isolated `CUPCAKE GL` diagnostic app has now rendered a two-source Fade successfully on the user's device, with the expected visual transition and correct aspect ratio. This validates the current two-source renderer path for the tested inputs. It does not yet validate timeline gaps, multi-transition sequencing, production overlays/text/audio, or final-export FPS.
+Device validation update: the user confirmed both the isolated two-source Fade render and the debug-only three-segment full-timeline render on the device. The latter successfully concatenated outgoing pre-roll, the rendered 1-second Fade interval, and incoming remainder into one continuous video. This validates the current video-only three-segment assembly for the tested inputs. It does not validate production overlays/text/audio, clip-level effects, multiple transitions, or final-export FPS.
 
 ## Implementation gates
 
@@ -32,7 +32,7 @@ Device validation update: the isolated `CUPCAKE GL` diagnostic app has now rende
 - [x] Implement an isolated two-source Fade effect and side-by-side packing contract.
 - [x] Add a pure export planner and tests for adjacency, source bounds, duration clamping, and per-clip speed.
 - [x] Build and run the isolated two-source Fade proof of concept on-device; user confirmed the rendered result looks correct.
-- [ ] Build a minimal timeline-aligned multi-sequence proof of concept using `addGap`, compositor positioning, and explicit 1x1 gap filtering.
+- [x] Build and device-test a video-only three-segment timeline proof of concept: outgoing pre-roll + rendered transition interval + incoming remainder.
 - Verify the composition-level effect receives the expected packed dimensions and both source images in known regions.
 - Define aspect-ratio handling, UV orientation, and timestamp/progress mapping.
 - [x] Add preview tests for progress boundaries, clip adjacency, duration clamping, and source timestamps at non-unit speeds.
@@ -43,7 +43,7 @@ Device validation update: the isolated `CUPCAKE GL` diagnostic app has now rende
 
 ### Gate B — production timeline integration
 - [x] Validate the isolated Fade renderer on the user's device.
-- [ ] Pre-render or compose only the outgoing-tail/incoming-head transition interval, preserving the existing main audio timeline.
+- [ ] Pre-render or compose only the outgoing-tail/incoming-head transition interval, preserving the existing main audio timeline (video-only diagnostic assembly is validated; audio is still excluded).
 - [ ] Splice the rendered transition interval into the production main-video sequence without changing overlay/text sequence order.
 - [ ] Verify no black frame, no timeline gap, no audio shift, and exact output FPS with overlays both disabled and enabled.
 - [ ] Keep non-Fade GL names out of production export until their own renderer paths pass the same validation.
