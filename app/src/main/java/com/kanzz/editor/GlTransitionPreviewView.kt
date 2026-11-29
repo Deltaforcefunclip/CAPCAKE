@@ -46,6 +46,7 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
         }
 
     @Volatile private var progress = 0f
+    @Volatile private var transitionType = 0
     @Volatile private var outgoingAspect = 16f / 9f
     @Volatile private var incomingAspect = 16f / 9f
     @Volatile private var outputAspect = 16f / 9f
@@ -58,6 +59,7 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
     private var outgoingSampler = 0
     private var incomingSampler = 0
     private var progressHandle = 0
+    private var transitionTypeHandle = 0
     private var outgoingAspectHandle = 0
     private var incomingAspectHandle = 0
     private var outputAspectHandle = 0
@@ -88,6 +90,18 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
         }
     }
 
+    /** Selects a preview shader implemented by this renderer. Unknown catalog
+     * entries deliberately use the safe crossfade fallback until ported. */
+    fun setTransitionName(name: String?) {
+        transitionType = when (name) {
+            "DirectionalWipe" -> 1
+            "Pixelize" -> 2
+            "CrossZoom" -> 3
+            else -> 0
+        }
+        requestRender()
+    }
+
     fun setTransitionProgress(value: Float) {
         progress = if (value.isFinite()) value.coerceIn(0f, 1f) else 0f
         requestRender()
@@ -114,6 +128,7 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
         outgoingSampler = GLES20.glGetUniformLocation(program, "sOutgoing")
         incomingSampler = GLES20.glGetUniformLocation(program, "sIncoming")
         progressHandle = GLES20.glGetUniformLocation(program, "uProgress")
+        transitionTypeHandle = GLES20.glGetUniformLocation(program, "uTransitionType")
         outgoingAspectHandle = GLES20.glGetUniformLocation(program, "uOutgoingAspect")
         incomingAspectHandle = GLES20.glGetUniformLocation(program, "uIncomingAspect")
         outputAspectHandle = GLES20.glGetUniformLocation(program, "uOutputAspect")
@@ -195,6 +210,7 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
         GLES20.glUniform1i(incomingSampler, 1)
 
         GLES20.glUniform1f(progressHandle, progress)
+        GLES20.glUniform1i(transitionTypeHandle, transitionType)
         GLES20.glUniform1f(outgoingAspectHandle, outgoingAspect)
         GLES20.glUniform1f(incomingAspectHandle, incomingAspect)
         GLES20.glUniform1f(outputAspectHandle, outputAspect)
@@ -299,6 +315,7 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
             uniform samplerExternalOES sOutgoing;
             uniform samplerExternalOES sIncoming;
             uniform float uProgress;
+            uniform int uTransitionType;
             uniform float uOutgoingAspect;
             uniform float uIncomingAspect;
             uniform float uOutputAspect;
@@ -320,7 +337,29 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
             void main() {
                 vec4 fromColor = fitSample(sOutgoing, vTexCoord, uOutgoingAspect, uOutgoingMatrix);
                 vec4 toColor = fitSample(sIncoming, vTexCoord, uIncomingAspect, uIncomingMatrix);
-                gl_FragColor = mix(fromColor, toColor, uProgress);
+                float p = clamp(uProgress, 0.0, 1.0);
+                if (uTransitionType == 1) {
+                    vec2 direction = normalize(vec2(1.0, -1.0));
+                    float edge = dot(direction, vTexCoord - vec2(0.5));
+                    float threshold = mix(-0.72, 0.72, p);
+                    float mask = smoothstep(threshold - 0.035, threshold + 0.035, edge);
+                    gl_FragColor = mix(fromColor, toColor, mask);
+                } else if (uTransitionType == 2) {
+                    float distanceToPeak = min(p, 1.0 - p);
+                    float block = mix(1.0 / 240.0, 1.0 / 20.0, distanceToPeak * 2.0);
+                    vec2 pixelUv = (floor(vTexCoord / block) + 0.5) * block;
+                    vec4 pixelFrom = fitSample(sOutgoing, pixelUv, uOutgoingAspect, uOutgoingMatrix);
+                    vec4 pixelTo = fitSample(sIncoming, pixelUv, uIncomingAspect, uIncomingMatrix);
+                    gl_FragColor = mix(pixelFrom, pixelTo, p);
+                } else if (uTransitionType == 3) {
+                    float zoom = 1.0 + 0.22 * sin(3.14159265 * p);
+                    vec2 zoomUv = (vTexCoord - vec2(0.5)) / zoom + vec2(0.5);
+                    vec4 zoomFrom = fitSample(sOutgoing, zoomUv, uOutgoingAspect, uOutgoingMatrix);
+                    vec4 zoomTo = fitSample(sIncoming, zoomUv, uIncomingAspect, uIncomingMatrix);
+                    gl_FragColor = mix(zoomFrom, zoomTo, p);
+                } else {
+                    gl_FragColor = mix(fromColor, toColor, p);
+                }
             }
         """
     }
