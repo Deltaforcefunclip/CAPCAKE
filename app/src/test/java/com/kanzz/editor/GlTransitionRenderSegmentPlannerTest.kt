@@ -88,4 +88,65 @@ class GlTransitionRenderSegmentPlannerTest {
         assertEquals(300L, result.after!!.durationMs)
         assertEquals(600L, result.after.incomingSourceDurationMs)
     }
+
+    @Test fun supportsFractionalPlaybackSpeedsWithoutTimelineGaps() {
+        val fractionalOutgoing = outgoing.copy(
+            durationMs = 2_000L,
+            sourceDurationMs = 2_500L,
+            speed = 1.3f
+        )
+        val fractionalIncoming = incoming.copy(
+            durationMs = 2_000L,
+            sourceDurationMs = 2_500L,
+            timelineStartMs = fractionalOutgoing.timelineEndMs,
+            speed = 0.7f
+        )
+        val transition = VideoTransition(
+            leftClipId = fractionalOutgoing.id,
+            rightClipId = fractionalIncoming.id,
+            glTransitionName = "Fade",
+            durationMs = 250L
+        )
+        val plan = GlTransitionExportPlanner.plan(
+            fractionalOutgoing, fractionalIncoming, transition
+        )
+        assertNotNull(plan)
+        val segments = GlTransitionRenderSegmentPlanner.plan(
+            fractionalOutgoing, fractionalIncoming, plan!!
+        )
+        assertNotNull(segments)
+        segments!!
+        assertEquals(true, segments.isContiguous)
+        assertEquals(
+            fractionalOutgoing.timelineEndMs - plan.durationMs,
+            segments.transition.timelineStartMs
+        )
+        assertEquals(
+            fractionalOutgoing.timelineEndMs,
+            segments.transition.timelineEndMs
+        )
+        assertEquals(
+            fractionalIncoming.durationMs - plan.incomingSourceDurationMs,
+            segments.after!!.incomingSourceDurationMs
+        )
+        assertEquals(
+            fractionalIncoming.sourceEndMs,
+            segments.after.incomingSourceStartMs!! +
+                segments.after.incomingSourceDurationMs!!
+        )
+        assertEquals(
+            segments.before!!.durationMs + segments.transition.durationMs +
+                segments.after.durationMs,
+            segments.totalDurationMs
+        )
+    }
+
+    @Test fun rejectsExportPlanWithMismatchedClipSpeed() {
+        assertNull(
+            GlTransitionRenderSegmentPlanner.plan(
+                outgoing, incoming, exportPlan.copy(incomingSpeed = 1.5f)
+            )
+        )
+    }
+
 }
