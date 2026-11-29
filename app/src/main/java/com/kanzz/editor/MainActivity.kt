@@ -5531,8 +5531,8 @@ class MainActivity : AppCompatActivity() {
         }.coerceAtLeast(0L)
         val frame = GlTransitionPreviewResolver.resolveAt(videoClipManager, positionMs)
         if (frame == null) {
-            if (glTransitionPreviewShowing) {
-                session.suspend()
+            session.suspend()
+            if (glTransitionPreviewView?.visibility != View.GONE) {
                 setGlTransitionPreviewVisibility(false)
             }
             return
@@ -5556,7 +5556,7 @@ class MainActivity : AppCompatActivity() {
             incoming,
             player.isPlaying && !isTimelineScrubbing
         )
-        setGlTransitionPreviewVisibility(glFrameReady)
+        if (glFrameReady) setGlTransitionPreviewVisibility(true)
     }
 
     private fun setGlTransitionPreviewLoading() {
