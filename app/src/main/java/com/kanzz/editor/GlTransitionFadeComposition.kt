@@ -168,8 +168,15 @@ private class GlTransitionPackedFrameCompositorSettings(
     private val frameHeight: Int
 ) : VideoCompositorSettings {
 
-    override fun getOutputSize(inputSizes: List<Size>): Size =
-        Size(frameWidth * 2, frameHeight)
+    override fun getOutputSize(inputSizes: List<Size>): Size {
+        require(inputSizes.size == 2) {
+            "A GL Fade transition requires exactly two video inputs"
+        }
+        require(inputSizes.all { it.width > 0 && it.height > 0 }) {
+            "GL Fade transition inputs must have valid dimensions"
+        }
+        return Size(frameWidth * 2, frameHeight)
+    }
 
     override fun getOverlaySettings(
         inputId: Int,
