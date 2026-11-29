@@ -114,7 +114,7 @@ class GlTransitionPreviewResolverTest {
         )
 
         val frame = GlTransitionPreviewClock.frameAt(
-            outgoing, incoming, transition, 900L
+            outgoing, incoming, transition, 400L
         )
 
         assertNotNull(frame)
