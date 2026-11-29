@@ -64,7 +64,7 @@ class GlTransitionRenderSegmentPlannerTest {
 
     @Test fun preservesSourceRangesAtNonUnitPlaybackSpeeds() {
         val slowOutgoing = outgoing.copy(speed = 0.5f)
-        val fastIncoming = incoming.copy(speed = 2f)
+        val fastIncoming = incoming.copy(speed = 2f, timelineStartMs = 2_000L)
         val plan = exportPlan.copy(
             durationMs = 300L,
             timelineStartMs = 1_700L,
