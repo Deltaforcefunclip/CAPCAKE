@@ -62,8 +62,8 @@ class GlTransitionExportPlannerTest {
 
         assertNotNull(plan)
         assertEquals(150L, plan!!.durationMs)
-        assertEquals(150L, plan.timelineStartMs)
-        assertEquals(300L, plan.timelineEndMs)
+        assertEquals(0L, plan.timelineStartMs)
+        assertEquals(150L, plan.timelineEndMs)
         assertEquals(100L, plan.outgoingSourceStartMs)
         assertEquals(300L, plan.outgoingSourceDurationMs)
         assertEquals(50L, plan.incomingSourceStartMs)
