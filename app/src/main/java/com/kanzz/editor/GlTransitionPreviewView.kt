@@ -34,6 +34,14 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
         val incoming: Surface
     )
 
+    /** Per-source display transform. Translation is expressed in preview pixels. */
+    data class SourceTransform(
+        val scale: Float = 1f,
+        val rotationDegrees: Float = 0f,
+        val translationXPx: Float = 0f,
+        val translationYPx: Float = 0f
+    )
+
     private val quad: FloatBuffer = ByteBuffer.allocateDirect(16 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
             put(floatArrayOf(
@@ -50,6 +58,8 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
     @Volatile private var outgoingAspect = 16f / 9f
     @Volatile private var incomingAspect = 16f / 9f
     @Volatile private var outputAspect = 16f / 9f
+    @Volatile private var outgoingTransform = SourceTransform()
+    @Volatile private var incomingTransform = SourceTransform()
     @Volatile private var surfacesListener: ((SourceSurfaces) -> Unit)? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -63,6 +73,8 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
     private var outgoingAspectHandle = 0
     private var incomingAspectHandle = 0
     private var outputAspectHandle = 0
+    private var outgoingTransformHandle = 0
+    private var incomingTransformHandle = 0
     private var outgoingMatrixHandle = 0
     private var incomingMatrixHandle = 0
     private val outgoingMatrix = FloatArray(16)
@@ -108,6 +120,24 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
         requestRender()
     }
 
+    /**
+     * Applies independent transforms to the two decoded sources. The caller
+     * supplies pixel translations in this view's coordinate space; conversion
+     * to normalized GL coordinates happens on the render thread.
+     */
+    fun setSourceTransforms(outgoing: SourceTransform, incoming: SourceTransform) {
+        outgoingTransform = outgoing.sanitized()
+        incomingTransform = incoming.sanitized()
+        requestRender()
+    }
+
+    private fun SourceTransform.sanitized() = SourceTransform(
+        scale = scale.takeIf { it.isFinite() }?.coerceIn(0.05f, 10f) ?: 1f,
+        rotationDegrees = rotationDegrees.takeIf { it.isFinite() } ?: 0f,
+        translationXPx = translationXPx.takeIf { it.isFinite() } ?: 0f,
+        translationYPx = translationYPx.takeIf { it.isFinite() } ?: 0f
+    )
+
     private fun aspectOf(size: VideoSize): Float {
         val width = size.width.coerceAtLeast(1)
         val height = size.height.coerceAtLeast(1)
@@ -127,6 +157,8 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
         outgoingAspectHandle = GLES20.glGetUniformLocation(program, "uOutgoingAspect")
         incomingAspectHandle = GLES20.glGetUniformLocation(program, "uIncomingAspect")
         outputAspectHandle = GLES20.glGetUniformLocation(program, "uOutputAspect")
+        outgoingTransformHandle = GLES20.glGetUniformLocation(program, "uOutgoingTransform")
+        incomingTransformHandle = GLES20.glGetUniformLocation(program, "uIncomingTransform")
         outgoingMatrixHandle = GLES20.glGetUniformLocation(program, "uOutgoingMatrix")
         incomingMatrixHandle = GLES20.glGetUniformLocation(program, "uIncomingMatrix")
 
@@ -209,6 +241,22 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
         GLES20.glUniform1f(outgoingAspectHandle, outgoingAspect)
         GLES20.glUniform1f(incomingAspectHandle, incomingAspect)
         GLES20.glUniform1f(outputAspectHandle, outputAspect)
+        val outTransform = outgoingTransform
+        val inTransform = incomingTransform
+        GLES20.glUniform4f(
+            outgoingTransformHandle,
+            outTransform.scale,
+            Math.toRadians(outTransform.rotationDegrees.toDouble()).toFloat(),
+            outTransform.translationXPx / width.coerceAtLeast(1).toFloat(),
+            outTransform.translationYPx / height.coerceAtLeast(1).toFloat()
+        )
+        GLES20.glUniform4f(
+            incomingTransformHandle,
+            inTransform.scale,
+            Math.toRadians(inTransform.rotationDegrees.toDouble()).toFloat(),
+            inTransform.translationXPx / width.coerceAtLeast(1).toFloat(),
+            inTransform.translationYPx / height.coerceAtLeast(1).toFloat()
+        )
         GLES20.glUniformMatrix4fv(outgoingMatrixHandle, 1, false, outgoingMatrix, 0)
         GLES20.glUniformMatrix4fv(incomingMatrixHandle, 1, false, incomingMatrix, 0)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
@@ -316,9 +364,22 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
             uniform float uOutputAspect;
             uniform mat4 uOutgoingMatrix;
             uniform mat4 uIncomingMatrix;
+            uniform vec4 uOutgoingTransform;
+            uniform vec4 uIncomingTransform;
             varying vec2 vTexCoord;
 
-            vec4 fitSample(samplerExternalOES source, vec2 uv, float sourceAspect, mat4 transform) {
+            vec2 applySourceTransform(vec2 uv, vec4 sourceTransform) {
+                vec2 centered = uv - vec2(0.5);
+                float c = cos(sourceTransform.y);
+                float s = sin(sourceTransform.y);
+                centered = mat2(c, -s, s, c) * centered;
+                centered = centered / max(sourceTransform.x, 0.05);
+                centered -= sourceTransform.zw;
+                return centered + vec2(0.5);
+            }
+
+            vec4 fitSample(samplerExternalOES source, vec2 uv, float sourceAspect, mat4 transform, vec4 sourceTransform) {
+                uv = applySourceTransform(uv, sourceTransform);
                 float widthScale = min(1.0, uOutputAspect / sourceAspect);
                 float heightScale = min(1.0, sourceAspect / uOutputAspect);
                 vec2 local = (uv - vec2(0.5)) / vec2(widthScale, heightScale) + vec2(0.5);
@@ -330,8 +391,8 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
             }
 
             void main() {
-                vec4 fromColor = fitSample(sOutgoing, vTexCoord, uOutgoingAspect, uOutgoingMatrix);
-                vec4 toColor = fitSample(sIncoming, vTexCoord, uIncomingAspect, uIncomingMatrix);
+                vec4 fromColor = fitSample(sOutgoing, vTexCoord, uOutgoingAspect, uOutgoingMatrix, uOutgoingTransform);
+                vec4 toColor = fitSample(sIncoming, vTexCoord, uIncomingAspect, uIncomingMatrix, uIncomingTransform);
                 float p = clamp(uProgress, 0.0, 1.0);
                 if (uTransitionType == 1) {
                     vec2 direction = normalize(vec2(1.0, -1.0));
@@ -343,14 +404,14 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
                     float distanceToPeak = min(p, 1.0 - p);
                     float block = mix(1.0 / 240.0, 1.0 / 20.0, distanceToPeak * 2.0);
                     vec2 pixelUv = (floor(vTexCoord / block) + 0.5) * block;
-                    vec4 pixelFrom = fitSample(sOutgoing, pixelUv, uOutgoingAspect, uOutgoingMatrix);
-                    vec4 pixelTo = fitSample(sIncoming, pixelUv, uIncomingAspect, uIncomingMatrix);
+                    vec4 pixelFrom = fitSample(sOutgoing, pixelUv, uOutgoingAspect, uOutgoingMatrix, uOutgoingTransform);
+                    vec4 pixelTo = fitSample(sIncoming, pixelUv, uIncomingAspect, uIncomingMatrix, uIncomingTransform);
                     gl_FragColor = mix(pixelFrom, pixelTo, p);
                 } else if (uTransitionType == 3) {
                     float zoom = 1.0 + 0.22 * sin(3.14159265 * p);
                     vec2 zoomUv = (vTexCoord - vec2(0.5)) / zoom + vec2(0.5);
-                    vec4 zoomFrom = fitSample(sOutgoing, zoomUv, uOutgoingAspect, uOutgoingMatrix);
-                    vec4 zoomTo = fitSample(sIncoming, zoomUv, uIncomingAspect, uIncomingMatrix);
+                    vec4 zoomFrom = fitSample(sOutgoing, zoomUv, uOutgoingAspect, uOutgoingMatrix, uOutgoingTransform);
+                    vec4 zoomTo = fitSample(sIncoming, zoomUv, uIncomingAspect, uIncomingMatrix, uIncomingTransform);
                     gl_FragColor = mix(zoomFrom, zoomTo, p);
                 } else {
                     gl_FragColor = mix(fromColor, toColor, p);
