@@ -93,12 +93,7 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
     /** Selects a preview shader implemented by this renderer. Unknown catalog
      * entries deliberately use the safe crossfade fallback until ported. */
     fun setTransitionName(name: String?) {
-        transitionType = when (name) {
-            "DirectionalWipe" -> 1
-            "Pixelize" -> 2
-            "CrossZoom" -> 3
-            else -> 0
-        }
+        transitionType = GlTransitionPreviewMode.fromName(name)
         requestRender()
     }
 
