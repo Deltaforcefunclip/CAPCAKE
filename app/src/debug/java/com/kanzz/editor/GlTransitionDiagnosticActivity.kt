@@ -206,20 +206,20 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
             val plan = requireNotNull(GlTransitionExportPlanner.plan(outgoing, incoming, transition))
             val segments = requireNotNull(GlTransitionRenderSegmentPlanner.plan(outgoing, incoming, plan))
             val size = resolveOutputSize(from)
-            val first = GlTransitionFadeComposition.buildForAdjacentClips(outgoing, incoming, size.first, size.second, plan.durationMs , targetFps)
+            // Keep the intermediate GL transition at its native/default cadence. Applying target-FPS\n            // aggregation here can trigger Media3 frame-processing errors before final assembly.\n            val first = GlTransitionFadeComposition.buildForAdjacentClips(outgoing, incoming, size.first, size.second, plan.durationMs)
             val second = GlTransitionThreeSegmentComposition.build(outgoing, incoming, plan, segments, Uri.fromFile(transitionFile), size.first, size.second, preserveAudio, targetFps)
-            fun launchStage(comp: androidx.media3.transformer.Composition, file: File, label: String, next: () -> Unit) {
+            fun launchStage(comp: androidx.media3.transformer.Composition, file: File, label: String, applyTargetFps: Boolean, next: () -> Unit) {
                 val listener = object : Transformer.Listener {
                     override fun onCompleted(composition: androidx.media3.transformer.Composition, exportResult: ExportResult) { transformer = null; next() }
-                    override fun onError(composition: androidx.media3.transformer.Composition, exportResult: ExportResult, exportException: ExportException) { transformer = null; transitionFile.delete(); finalFile.delete(); status.text = label + " gagal: " + exportException.message }
+                    override fun onError(composition: androidx.media3.transformer.Composition, exportResult: ExportResult, exportException: ExportException) { transformer = null; transitionFile.delete(); finalFile.delete(); status.text = label + " gagal: " + exportException.message + "\\nPenyebab: " + (exportException.cause?.toString() ?: "tidak tersedia") }
                 }
-                transformer = if (targetFps != null) buildFpsDiagnosticTransformer(targetFps, listener) else Transformer.Builder(this).addListener(listener).build()
+                transformer = if (applyTargetFps && targetFps != null) buildFpsDiagnosticTransformer(targetFps, listener) else Transformer.Builder(this).addListener(listener).build()
                 transformer?.start(comp, file.absolutePath)
             }
             status.text = "Tahap 1/2: render transisi GL…"
-            launchStage(first, transitionFile, "Render transisi") {
+            launchStage(first, transitionFile, "Render transisi", false) {
                 status.text = "Tahap 2/2: susun timeline utuh…"
-                launchStage(second, finalFile, "Susun timeline") {
+                launchStage(second, finalFile, "Susun timeline", true) {
                     try {
                         val outputName = if (targetFps != null) "CUPCAKE_GL_Timeline_60FPS_Test.mp4" else if (preserveAudio) "CUPCAKE_GL_Timeline_Audio_Test.mp4" else "CUPCAKE_GL_Timeline_Full_Test.mp4"
                         val measuredFps = if (targetFps != null) measureVideoFrameRate(finalFile) else null
