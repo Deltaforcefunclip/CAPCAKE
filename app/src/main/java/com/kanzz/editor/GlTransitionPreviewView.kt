@@ -380,8 +380,11 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
 
             vec4 fitSample(samplerExternalOES source, vec2 uv, float sourceAspect, mat4 transform, vec4 sourceTransform) {
                 uv = applySourceTransform(uv, sourceTransform);
-                float widthScale = min(1.0, uOutputAspect / sourceAspect);
-                float heightScale = min(1.0, sourceAspect / uOutputAspect);
+                // Fit the complete source inside the output viewport without stretching.
+                // When the source is narrower than the output, constrain width;
+                // when it is wider, constrain height.
+                float widthScale = min(1.0, sourceAspect / uOutputAspect);
+                float heightScale = min(1.0, uOutputAspect / sourceAspect);
                 vec2 local = (uv - vec2(0.5)) / vec2(widthScale, heightScale) + vec2(0.5);
                 if (local.x < 0.0 || local.x > 1.0 || local.y < 0.0 || local.y > 1.0) {
                     return vec4(0.0, 0.0, 0.0, 1.0);
