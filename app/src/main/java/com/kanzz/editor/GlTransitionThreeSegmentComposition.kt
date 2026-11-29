@@ -2,6 +2,7 @@ package com.kanzz.editor
 
 import android.net.Uri
 import androidx.media3.common.C
+import android.util.Rational
 import androidx.media3.common.MediaItem
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
@@ -10,6 +11,7 @@ import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
+import androidx.media3.transformer.VideoFrameAggregationParameters
 
 /**
  * Video-only assembly experiment for a complete GL Fade edit.
@@ -33,8 +35,10 @@ object GlTransitionThreeSegmentComposition {
         transitionUri: Uri,
         outputWidth: Int,
         outputHeight: Int,
-        preserveAudio: Boolean = false
+        preserveAudio: Boolean = false,
+        targetFps: Int? = null
     ): Composition {
+        require(targetFps == null || targetFps in 1..120) { "Target FPS must be between 1 and 120" }
         require(outputWidth >= 2 && outputHeight >= 2) {
             "Output dimensions must be at least 2x2"
         }
@@ -109,8 +113,20 @@ object GlTransitionThreeSegmentComposition {
         }
 
         val videoSequence = sequence.build()
+        fun buildComposition(sequences: List<EditedMediaItemSequence>): Composition {
+            val builder = Composition.Builder(sequences)
+            if (targetFps != null) {
+                builder.setVideoFrameAggregationParameters(
+                    VideoFrameAggregationParameters.Builder()
+                        .setFrameRate(Rational(targetFps, 1))
+                        .build()
+                )
+            }
+            return builder.build()
+        }
+
         if (!preserveAudio) {
-            return Composition.Builder(listOf(videoSequence)).build()
+            return buildComposition(listOf(videoSequence))
         }
 
         // Keep source audio continuous across the overlap without changing its
@@ -168,7 +184,7 @@ object GlTransitionThreeSegmentComposition {
             )
         }
 
-        return Composition.Builder(listOf(videoSequence, audioSequence.build())).build()
+        return buildComposition(listOf(videoSequence, audioSequence.build()))
     }
 
     private fun normalizeEffects(width: Int, height: Int) = Effects(
