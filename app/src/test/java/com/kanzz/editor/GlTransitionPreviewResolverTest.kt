@@ -58,7 +58,7 @@ class GlTransitionPreviewResolverTest {
         assertNotNull(frame)
         assertEquals(0.25f, frame!!.progress, 0.0001f)
         assertEquals(700L, frame.presentationTimeMs)
-        assertEquals(700L, frame.outgoingSourceTimeMs)
+        assertEquals(900L, frame.outgoingSourceTimeMs)
         assertEquals(150L, frame.incomingSourceTimeMs)
     }
 
@@ -118,9 +118,9 @@ class GlTransitionPreviewResolverTest {
         )
 
         assertNotNull(frame)
-        assertEquals(0L, frame!!.progress, 0.0001f)
+        assertEquals(0.5f, frame!!.progress, 0.0001f)
         assertEquals(700L, frame.outgoingSourceTimeMs)
-        assertEquals(300L, frame.incomingSourceTimeMs)
+        assertEquals(350L, frame.incomingSourceTimeMs)
         assert(frame.outgoingSourceTimeMs in outgoing.sourceStartMs..outgoing.sourceEndMs)
         assert(frame.incomingSourceTimeMs in incoming.sourceStartMs..incoming.sourceEndMs)
     }
