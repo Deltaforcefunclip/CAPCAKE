@@ -299,6 +299,10 @@ class VideoClipManager {
         if (existing != null) {
             existing.type = type
             existing.durationMs = durationMs.coerceIn(0L, 3000L)
+            // Switching back to a legacy transition (including NONE) must
+            // disable the previously selected GL preview shader.
+            existing.glTransitionName = ""
+            existing.parametersJson = "{}"
         } else {
             transitions.add(
                 VideoTransition(
