@@ -28,13 +28,14 @@ class GlTransitionRenderSegmentPlannerTest {
         result!!
         assertEquals(700L, result.before!!.durationMs)
         assertEquals(100L, result.before.outgoingSourceStartMs)
+        assertEquals(700L, result.before.outgoingSourceDurationMs)
         assertEquals(GlTransitionFrameMode.PACKED_TRANSITION, result.transition.mode)
         assertEquals(300L, result.transition.durationMs)
+        assertEquals(300L, result.transition.incomingSourceDurationMs)
         assertEquals(500L, result.after!!.incomingSourceStartMs)
-        // Incoming clip duration is 1,200 ms on the timeline, so the full
-        // post-transition segment spans from 1,000 ms through 2,200 ms.
-        assertEquals(1_200L, result.after.durationMs)
-        assertEquals(2_200L, result.totalDurationMs)
+        assertEquals(900L, result.after.durationMs)
+        assertEquals(900L, result.after.incomingSourceDurationMs)
+        assertEquals(1_900L, result.totalDurationMs)
         assertEquals(true, result.isContiguous)
     }
 
@@ -59,5 +60,32 @@ class GlTransitionRenderSegmentPlannerTest {
                 outgoing, incoming, exportPlan.copy(timelineEndMs = 999L)
             )
         )
+    }
+
+    @Test fun preservesSourceRangesAtNonUnitPlaybackSpeeds() {
+        val slowOutgoing = outgoing.copy(speed = 0.5f)
+        val fastIncoming = incoming.copy(speed = 2f)
+        val plan = exportPlan.copy(
+            durationMs = 300L,
+            timelineStartMs = 1_400L,
+            timelineEndMs = 2_000L,
+            outgoingSourceStartMs = 800L,
+            outgoingSourceDurationMs = 300L,
+            incomingSourceStartMs = 200L,
+            incomingSourceDurationMs = 600L,
+            outgoingSpeed = 0.5f,
+            incomingSpeed = 2f
+        )
+        val result = GlTransitionRenderSegmentPlanner.plan(
+            slowOutgoing, fastIncoming, plan
+        )
+        assertNotNull(result)
+        result!!
+        assertEquals(1_400L, result.before!!.durationMs)
+        assertEquals(700L, result.before.outgoingSourceDurationMs)
+        assertEquals(300L, result.transition.durationMs)
+        assertEquals(600L, result.transition.incomingSourceDurationMs)
+        assertEquals(300L, result.after!!.durationMs)
+        assertEquals(600L, result.after.incomingSourceDurationMs)
     }
 }
