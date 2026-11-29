@@ -5544,8 +5544,16 @@ class MainActivity : AppCompatActivity() {
             setGlTransitionPreviewVisibility(false)
             return
         }
-        setGlTransitionPreviewVisibility(true)
-        session.render(frame, outgoing, incoming, player.isPlaying && !isTimelineScrubbing)
+        // Keep the normal preview visible until both GL decoders have produced
+        // a frame for the current transition. This avoids a black flash while
+        // either source is preparing or an EGL surface is being recreated.
+        val glFrameReady = session.render(
+            frame,
+            outgoing,
+            incoming,
+            player.isPlaying && !isTimelineScrubbing
+        )
+        setGlTransitionPreviewVisibility(glFrameReady)
     }
 
     private fun setGlTransitionPreviewVisibility(visible: Boolean) {
