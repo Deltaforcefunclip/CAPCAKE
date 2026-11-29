@@ -24,7 +24,7 @@ Media3's documented workaround for two-source GLSL transitions is a time-aligned
 6. Keep audio on the existing timeline/audio sequences; transition rendering must not alter global frame-rate aggregation or existing overlay input ordering.
 7. Reuse the same transition timing, shader source, parameters, and coordinate mapping in preview and export.
 
-Device validation update: the user confirmed both the isolated two-source Fade render and the debug-only three-segment full-timeline render on the device. The latter successfully concatenated outgoing pre-roll, the rendered 1-second Fade interval, and incoming remainder into one continuous video. This validates the current video-only three-segment assembly for the tested inputs. It does not validate production overlays/text/audio, clip-level effects, multiple transitions, or final-export FPS.
+Device validation update: the user confirmed both the isolated two-source Fade render and the debug-only three-segment full-timeline render on the device. The latter successfully concatenated outgoing pre-roll, the rendered 1-second Fade interval, and incoming remainder into one continuous video. The user then installed the audio-preservation diagnostic and confirmed that the complete timeline with original source audio works as expected. The diagnostic keeps outgoing audio through the transition window and switches to incoming audio at the transition end; it intentionally does not perform an audio crossfade. These tests validate the isolated three-segment video/audio assembly for the tested inputs. They do not validate production overlays/text, clip-level effects, multiple transitions, or final-export FPS.
 
 ## Implementation gates
 
@@ -43,7 +43,8 @@ Device validation update: the user confirmed both the isolated two-source Fade r
 
 ### Gate B — production timeline integration
 - [x] Validate the isolated Fade renderer on the user's device.
-- [ ] Pre-render or compose only the outgoing-tail/incoming-head transition interval, preserving the existing main audio timeline (video-only diagnostic assembly is validated; audio is still excluded).
+- [x] Validate isolated three-segment audio continuity on-device (outgoing audio through the transition, incoming audio after it; no gain crossfade yet).
+- [ ] Pre-render or compose only the outgoing-tail/incoming-head transition interval while preserving the production main audio timeline and audio automation.
 - [ ] Splice the rendered transition interval into the production main-video sequence without changing overlay/text sequence order.
 - [ ] Verify no black frame, no timeline gap, no audio shift, and exact output FPS with overlays both disabled and enabled.
 - [ ] Keep non-Fade GL names out of production export until their own renderer paths pass the same validation.
