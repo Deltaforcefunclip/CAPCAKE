@@ -47,6 +47,8 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/assets/models/rife-v4.6"
           cp -r /tmp/rife/models/rife-v4.6/* "$GITHUB_WORKSPACE/app/src/main/assets/models/rife-v4.6/"
 
+      - name: Run unit tests
+        run: gradle testDebugUnitTest
       - name: Build Debug APK
         run: gradle assembleDebug
       - name: Upload APK
