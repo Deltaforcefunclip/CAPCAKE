@@ -1,0 +1,105 @@
+package com.kanzz.editor
+
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.OverlaySettings
+import androidx.media3.common.VideoCompositorSettings
+import androidx.media3.common.util.Size
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+
+/**
+ * Isolated Media3 proof-of-concept for a two-source GL transition.
+ *
+ * This deliberately does not modify CUPCAKE's production export path. The caller
+ * must pass two MediaItems already clipped to the exact transition interval.
+ * Both streams therefore start at composition time zero and have the same
+ * intended duration. Audio is removed from both inputs.
+ *
+ * The compositor packs outgoing on the left and incoming on the right. The
+ * composition-level GlEffect then samples both halves and produces one frame.
+ */
+@UnstableApi
+object GlTransitionFadeComposition {
+
+    fun build(
+        outgoing: MediaItem,
+        incoming: MediaItem,
+        outputWidth: Int,
+        outputHeight: Int,
+        transitionDurationUs: Long
+    ): Composition {
+        require(outputWidth >= 2 && outputHeight >= 2) {
+            "Transition output dimensions must be at least 2x2"
+        }
+        require(transitionDurationUs > 0L) {
+            "Transition duration must be positive"
+        }
+
+        val outgoingItem = EditedMediaItem.Builder(outgoing)
+            .setRemoveAudio(true)
+            .build()
+        val incomingItem = EditedMediaItem.Builder(incoming)
+            .setRemoveAudio(true)
+            .build()
+
+        val outgoingSequence = EditedMediaItemSequence.Builder(
+            setOf(C.TRACK_TYPE_VIDEO)
+        ).addItem(outgoingItem).build()
+        val incomingSequence = EditedMediaItemSequence.Builder(
+            setOf(C.TRACK_TYPE_VIDEO)
+        ).addItem(incomingItem).build()
+
+        return Composition.Builder(listOf(outgoingSequence, incomingSequence))
+            .setVideoCompositorSettings(
+                GlTransitionPackedFrameCompositorSettings(outputWidth, outputHeight)
+            )
+            .setEffects(
+                Effects(
+                    emptyList(),
+                    listOf(GlTransitionFadeEffect(0L, transitionDurationUs))
+                )
+            )
+            .build()
+    }
+}
+
+/**
+ * Packs two same-sized compositor inputs side-by-side into a 2:1 frame.
+ *
+ * Input 0 = outgoing (left); input 1 = incoming (right). This class is scoped
+ * to the isolated two-input proof-of-concept above.
+ */
+@UnstableApi
+private class GlTransitionPackedFrameCompositorSettings(
+    private val frameWidth: Int,
+    private val frameHeight: Int
+) : VideoCompositorSettings {
+
+    override fun getOutputSize(inputSizes: List<Size>): Size =
+        Size(frameWidth * 2, frameHeight)
+
+    override fun getOverlaySettings(
+        inputId: Int,
+        presentationTimeUs: Long
+    ): OverlaySettings {
+        val anchorX = when (inputId) {
+            0 -> -0.5f
+            1 -> 0.5f
+            else -> return StaticOverlaySettings.Builder()
+                .setAlphaScale(0f)
+                .build()
+        }
+
+        return StaticOverlaySettings.Builder()
+            .setAlphaScale(1f)
+            .setScale(0.5f, 1f)
+            .setBackgroundFrameAnchor(anchorX, 0f)
+            .setOverlayFrameAnchor(0f, 0f)
+            .build()
+    }
+}
