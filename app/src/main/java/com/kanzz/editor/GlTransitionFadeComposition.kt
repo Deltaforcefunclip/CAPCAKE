@@ -112,42 +112,17 @@ object GlTransitionFadeComposition {
         outputHeight: Int,
         requestedDurationMs: Long
     ): Composition {
-        require(incoming.timelineStartMs == outgoing.timelineEndMs) {
-            "GL transition clips must be adjacent on the main track"
-        }
-        require(requestedDurationMs > 0L) {
-            "Requested GL transition duration must be positive"
-        }
-        require(outgoing.sourceUri.isNotBlank() && incoming.sourceUri.isNotBlank()) {
-            "Both transition clips must have a valid source URI"
-        }
-        require(
-            outgoing.durationMs > 0L && incoming.durationMs > 0L &&
-                outgoing.sourceStartMs >= 0L && incoming.sourceStartMs >= 0L &&
-                outgoing.sourceDurationMs > 0L && incoming.sourceDurationMs > 0L &&
-                outgoing.sourceStartMs <= outgoing.sourceDurationMs - outgoing.durationMs &&
-                incoming.sourceStartMs <= incoming.sourceDurationMs - incoming.durationMs
+        val transition = VideoTransition(
+            leftClipId = outgoing.id,
+            rightClipId = incoming.id,
+            durationMs = requestedDurationMs,
+            glTransitionName = "Fade"
+        )
+        val plan = requireNotNull(
+            GlTransitionExportPlanner.plan(outgoing, incoming, transition)
         ) {
-            "Transition clips must have valid source ranges within their media duration"
+            "GL Fade requires adjacent clips with valid source ranges and playback speeds"
         }
-        require(outgoing.speed.isFinite() && incoming.speed.isFinite()) {
-            "Transition clip speeds must be finite"
-        }
-        val durationMs = requestedDurationMs
-            .coerceAtMost(outgoing.timelineDurationMs)
-            .coerceAtMost(incoming.timelineDurationMs)
-
-        val outgoingSpeed = outgoing.speed.coerceIn(0.25f, 4f)
-        val incomingSpeed = incoming.speed.coerceIn(0.25f, 4f)
-        val outgoingSourceDurationMs = (durationMs * outgoingSpeed)
-            .toLong().coerceIn(1L, outgoing.durationMs)
-        val incomingSourceDurationMs = (durationMs * incomingSpeed)
-            .toLong().coerceIn(1L, incoming.durationMs)
-
-        val outgoingSourceStartMs = (
-            outgoing.sourceStartMs + outgoing.durationMs - outgoingSourceDurationMs
-        ).coerceAtLeast(outgoing.sourceStartMs)
-        val incomingSourceStartMs = incoming.sourceStartMs
 
         fun clippedItem(clip: VideoClip, startMs: Long, durationMs: Long): MediaItem =
             MediaItem.Builder()
@@ -161,13 +136,17 @@ object GlTransitionFadeComposition {
                 .build()
 
         return build(
-            outgoing = clippedItem(outgoing, outgoingSourceStartMs, outgoingSourceDurationMs),
-            incoming = clippedItem(incoming, incomingSourceStartMs, incomingSourceDurationMs),
+            outgoing = clippedItem(
+                outgoing, plan.outgoingSourceStartMs, plan.outgoingSourceDurationMs
+            ),
+            incoming = clippedItem(
+                incoming, plan.incomingSourceStartMs, plan.incomingSourceDurationMs
+            ),
             outputWidth = outputWidth,
             outputHeight = outputHeight,
-            transitionDurationUs = durationMs * 1_000L,
-            outgoingSpeed = outgoingSpeed,
-            incomingSpeed = incomingSpeed
+            transitionDurationUs = plan.durationMs * 1_000L,
+            outgoingSpeed = plan.outgoingSpeed,
+            incomingSpeed = plan.incomingSpeed
         )
     }
 }
