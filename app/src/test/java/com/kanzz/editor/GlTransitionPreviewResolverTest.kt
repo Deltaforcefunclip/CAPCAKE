@@ -105,7 +105,7 @@ class GlTransitionPreviewResolverTest {
     @Test
     fun clipsWithPlaybackSpeedRemainBoundedToSourceRanges() {
         val outgoing = clip("out", 0L, sourceStart = 100L, duration = 1_000L, speed = 2f)
-        val incoming = clip("in", 500L, sourceStart = 300L, duration = 1_000L, speed = 0.5f)
+        val incoming = clip("in", 1_000L, sourceStart = 300L, duration = 1_000L, speed = 0.5f)
         val transition = VideoTransition(
             leftClipId = "out",
             rightClipId = "in",
@@ -114,12 +114,12 @@ class GlTransitionPreviewResolverTest {
         )
 
         val frame = GlTransitionPreviewClock.frameAt(
-            outgoing, incoming, transition, 400L
+            outgoing, incoming, transition, 900L
         )
 
         assertNotNull(frame)
         assertEquals(0.5f, frame!!.progress, 0.0001f)
-        assertEquals(700L, frame.outgoingSourceTimeMs)
+        assertEquals(900L, frame.outgoingSourceTimeMs)
         assertEquals(350L, frame.incomingSourceTimeMs)
         assert(frame.outgoingSourceTimeMs in outgoing.sourceStartMs..outgoing.sourceEndMs)
         assert(frame.incomingSourceTimeMs in incoming.sourceStartMs..incoming.sourceEndMs)
