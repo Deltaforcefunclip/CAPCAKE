@@ -9,7 +9,7 @@ The starter catalog and timeline metadata are present:
 - `VideoClipManager.setGlTransition(...)`
 - `TimelineStateCodec` persistence for transition selection and parameters
 
-The catalog is intentionally not wired to preview/export yet.
+Preview is wired for the four native preview modes exposed by the picker. Export is not yet wired: the current production Transformer composition still ignores GL transition metadata. The isolated Fade renderer remains a proof-of-concept, and the pure export planner now validates adjacency, source bounds, duration clamping, and per-clip speed before any production composition changes.
 
 ## Media3 constraint
 
@@ -29,10 +29,14 @@ Important: this workaround still needs a small proof-of-concept composition agai
 ## Implementation gates
 
 ### Gate A — renderer contract
-- Build a minimal two-sequence proof of concept using `addGap`, compositor positioning, and explicit 1x1 gap filtering.
+- [x] Implement an isolated two-source Fade effect and side-by-side packing contract.
+- [x] Add a pure export planner and tests for adjacency, source bounds, duration clamping, and per-clip speed.
+- [ ] Build a minimal two-sequence proof of concept using `addGap`, compositor positioning, and explicit 1x1 gap filtering.
 - Verify the composition-level effect receives the expected packed dimensions and both source images in known regions.
 - Define aspect-ratio handling, UV orientation, and timestamp/progress mapping.
-- Add tests for progress endpoints (0 and 1), clip adjacency, duration clamping, and shader catalog integrity.
+- [x] Add preview tests for progress boundaries, clip adjacency, duration clamping, and source timestamps at non-unit speeds.
+- [x] Add export-planner tests for supported shader names and source-range validation.
+- [ ] Verify the actual rendered packed frame, UV orientation, and timestamps against Media3 1.12.0-beta01.
 - Preserve the current main-video/overlay compositor input ordering when no GL transition is active.
 
 ### Gate B — first shader
