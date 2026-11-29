@@ -78,6 +78,20 @@ internal class GlTransitionPreviewPlaybackSession(
         ensureSource(incomingPlayer, incoming, isOutgoing = false)
         synchronize(outgoingPlayer, frame.outgoingSourceTimeMs, outgoing.speed, masterIsPlaying, true)
         synchronize(incomingPlayer, frame.incomingSourceTimeMs, incoming.speed, masterIsPlaying, false)
+        view.setSourceTransforms(
+            outgoing = GlTransitionPreviewView.SourceTransform(
+                scale = outgoing.transformScale,
+                rotationDegrees = outgoing.rotationDegrees,
+                translationXPx = outgoing.transformX,
+                translationYPx = outgoing.transformY
+            ),
+            incoming = GlTransitionPreviewView.SourceTransform(
+                scale = incoming.transformScale,
+                rotationDegrees = incoming.rotationDegrees,
+                translationXPx = incoming.transformX,
+                translationYPx = incoming.transformY
+            )
+        )
         view.setGlTransitionName(frame.transitionName)
         view.setTransitionProgress(frame.progress)
     }
