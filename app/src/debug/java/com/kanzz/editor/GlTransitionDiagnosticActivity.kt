@@ -206,7 +206,7 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
             val plan = requireNotNull(GlTransitionExportPlanner.plan(outgoing, incoming, transition))
             val segments = requireNotNull(GlTransitionRenderSegmentPlanner.plan(outgoing, incoming, plan))
             val size = resolveOutputSize(from)
-            val first = GlTransitionFadeComposition.buildForAdjacentClips(outgoing, incoming, size.first, size.second, plan.durationMs)
+            val first = GlTransitionFadeComposition.buildForAdjacentClips(outgoing, incoming, size.first, size.second, plan.durationMs , targetFps)
             val second = GlTransitionThreeSegmentComposition.build(outgoing, incoming, plan, segments, Uri.fromFile(transitionFile), size.first, size.second, preserveAudio, targetFps)
             fun launchStage(comp: androidx.media3.transformer.Composition, file: File, label: String, next: () -> Unit) {
                 val listener = object : Transformer.Listener {
