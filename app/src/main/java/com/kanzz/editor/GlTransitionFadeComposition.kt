@@ -43,6 +43,9 @@ object GlTransitionFadeComposition {
         require(transitionDurationUs > 0L) {
             "Transition duration must be positive"
         }
+        require(outgoingSpeed.isFinite() && incomingSpeed.isFinite()) {
+            "Transition clip speeds must be finite"
+        }
 
         fun speedProvider(speed: Float) = object : SpeedProvider {
             private val safeSpeed = speed.coerceIn(0.25f, 4f)
@@ -94,7 +97,22 @@ object GlTransitionFadeComposition {
         require(incoming.timelineStartMs == outgoing.timelineEndMs) {
             "GL transition clips must be adjacent on the main track"
         }
-        val durationMs = requestedDurationMs.coerceAtLeast(1L)
+        require(requestedDurationMs > 0L) {
+            "Requested GL transition duration must be positive"
+        }
+        require(outgoing.sourceUri.isNotBlank() && incoming.sourceUri.isNotBlank()) {
+            "Both transition clips must have a valid source URI"
+        }
+        require(
+            outgoing.durationMs > 0L && incoming.durationMs > 0L &&
+                outgoing.sourceStartMs >= 0L && incoming.sourceStartMs >= 0L
+        ) {
+            "Transition clips must have valid source ranges"
+        }
+        require(outgoing.speed.isFinite() && incoming.speed.isFinite()) {
+            "Transition clip speeds must be finite"
+        }
+        val durationMs = requestedDurationMs
             .coerceAtMost(outgoing.timelineDurationMs)
             .coerceAtMost(incoming.timelineDurationMs)
 
