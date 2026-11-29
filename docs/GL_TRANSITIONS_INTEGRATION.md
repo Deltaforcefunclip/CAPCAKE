@@ -15,18 +15,23 @@ The catalog is intentionally not wired to preview/export yet.
 
 Media3's standard `GlShaderProgram` processes one input texture at a time. Its default video compositor combines multiple inputs by overlaying them; it does not expose both source textures as independent sampler inputs to an arbitrary GL transition shader.
 
-The supported integration strategy is therefore a packed-frame bridge:
-1. Build two time-aligned video inputs for the outgoing and incoming clips.
-2. During the transition interval, use compositor settings to place the two inputs into separate regions of a shared intermediate frame (left/right packed layout).
-3. Apply a composition-level single-input `GlEffect` to that packed frame. The GL Transitions adapter samples the outgoing and incoming regions through `getFromColor(uv)` and `getToColor(uv)`.
-4. Outside the transition interval, the adapter must output the correct single clip without exposing the packed layout.
-5. Keep audio on the existing timeline/audio sequences; transition rendering must not alter the global frame-rate aggregation.
-6. Reuse the same transition timing, shader source, parameters, and coordinate mapping in preview and export.
+Media3's documented workaround for two-source GLSL transitions is a time-aligned multi-sequence composition, not a custom multi-input `GlShaderProgram`:
+1. Create two video sequences for the transition interval. Sequence A supplies the outgoing clip; sequence B supplies the incoming clip.
+2. Use `EditedMediaItemSequence.Builder.addGap(durationUs)` to align the sequences before and after the overlap. The gap produces a black 1x1 frame.
+3. In `VideoCompositorSettings`, position the two active inputs into non-overlapping regions of one intermediate output frame (for example, left and right halves). Explicitly discard the 1x1 gap inputs so they cannot cover valid video.
+4. Apply a composition-level single-input `GlEffect` to the compositor output. The effect samples the two packed regions as outgoing and incoming images.
+5. For times outside the overlap, ensure the compositor/effect path emits only the active clip at normal output geometry; never expose the packed layout to the final output.
+6. Keep audio on the existing timeline/audio sequences; transition rendering must not alter global frame-rate aggregation or existing overlay input ordering.
+7. Reuse the same transition timing, shader source, parameters, and coordinate mapping in preview and export.
+
+Important: this workaround still needs a small proof-of-concept composition against the exact Media3 version used by CUPCAKE (1.12.0-beta01). Do not assume composition-level effects or gap filtering behave identically without compiling and rendering a test clip.
 
 ## Implementation gates
 
 ### Gate A — renderer contract
-- Define packed texture layout, aspect-ratio handling, UV orientation, and timestamp/progress mapping.
+- Build a minimal two-sequence proof of concept using `addGap`, compositor positioning, and explicit 1x1 gap filtering.
+- Verify the composition-level effect receives the expected packed dimensions and both source images in known regions.
+- Define aspect-ratio handling, UV orientation, and timestamp/progress mapping.
 - Add tests for progress endpoints (0 and 1), clip adjacency, duration clamping, and shader catalog integrity.
 - Preserve the current main-video/overlay compositor input ordering when no GL transition is active.
 
@@ -54,4 +59,5 @@ The supported integration strategy is therefore a packed-frame bridge:
 - GL Transitions source: https://github.com/gl-transitions/gl-transitions
 - Media3 GlShaderProgram: https://developer.android.com/reference/androidx/media3/effect/GlShaderProgram
 - Media3 VideoCompositor: https://developer.android.com/reference/androidx/media3/effect/VideoCompositor
+- Media3 multi-sequence transition workaround discussion: https://github.com/androidx/media/issues/2376
 - Media3 Composition: https://developer.android.com/reference/androidx/media3/transformer/Composition
