@@ -30,6 +30,8 @@ internal class GlTransitionPreviewPlaybackSession(
     private var lastIncomingSeekMs = Long.MIN_VALUE
     private var active = false
     private var released = false
+    @Volatile private var outgoingFrameReady = false
+    @Volatile private var incomingFrameReady = false
 
     private val outgoingPlayer = ExoPlayer.Builder(appContext).build().apply {
         volume = 0f
@@ -38,6 +40,12 @@ internal class GlTransitionPreviewPlaybackSession(
         addListener(object : Player.Listener {
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 updateVideoSizes()
+            }
+            override fun onRenderedFirstFrame() {
+                incomingFrameReady = true
+            }
+            override fun onRenderedFirstFrame() {
+                outgoingFrameReady = true
             }
         })
     }
@@ -57,6 +65,8 @@ internal class GlTransitionPreviewPlaybackSession(
             if (released) return@setOnSurfacesReadyListener
             outgoingSurface = surfaces.outgoing
             incomingSurface = surfaces.incoming
+            outgoingFrameReady = false
+            incomingFrameReady = false
             outgoingPlayer.setVideoSurface(surfaces.outgoing)
             incomingPlayer.setVideoSurface(surfaces.incoming)
             // A recreated EGL context invalidates decoder output surfaces. Re-seek
@@ -71,8 +81,8 @@ internal class GlTransitionPreviewPlaybackSession(
         outgoing: VideoClip,
         incoming: VideoClip,
         masterIsPlaying: Boolean
-    ) {
-        if (released) return
+    ): Boolean {
+        if (released) return false
         active = true
         ensureSource(outgoingPlayer, outgoing, isOutgoing = true)
         ensureSource(incomingPlayer, incoming, isOutgoing = false)
@@ -94,6 +104,8 @@ internal class GlTransitionPreviewPlaybackSession(
         )
         view.setGlTransitionName(frame.transitionName)
         view.setTransitionProgress(frame.progress)
+        return outgoingFrameReady && incomingFrameReady &&
+            outgoingSurface != null && incomingSurface != null
     }
 
     fun suspend() {
@@ -124,6 +136,7 @@ internal class GlTransitionPreviewPlaybackSession(
             result
         }
         if (!changed) return
+        if (isOutgoing) outgoingFrameReady = false else incomingFrameReady = false
         player.pause()
         player.setMediaItem(MediaItem.fromUri(Uri.parse(uri)))
         player.prepare()
@@ -174,6 +187,8 @@ internal class GlTransitionPreviewPlaybackSession(
         outgoingSurface = null
         incomingSurface = null
         active = false
+        outgoingFrameReady = false
+        incomingFrameReady = false
     }
 
     companion object {
