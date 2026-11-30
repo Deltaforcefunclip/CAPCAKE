@@ -93,4 +93,37 @@ class GlTransitionEffectTimelineMapperTest {
         )
         assertNull(GlTransitionEffectTimelineMapper.map(part, emptyList()))
     }
+
+    @Test
+    fun mapsEffectForDoubleSpeedUsingPostSpeedTimelineClock() {
+        val original = clip(speed = 2f)
+        val part = GlTransitionProductionTimelinePart.Source(
+            clip = original,
+            sourceStartMs = 1_000L,
+            sourceDurationMs = 6_000L,
+            speed = 2f,
+            outputStartMs = 2_000L,
+            outputEndMs = 5_000L
+        )
+        val result = GlTransitionEffectTimelineMapper.map(
+            part,
+            listOf(
+                EffectClip(
+                    effectName = "Black & White",
+                    startTimeMs = 5_500L,
+                    durationMs = 1_000L
+                )
+            )
+        )
+
+        assertNotNull(result)
+        assertEquals(1, result!!.size)
+        // Speed is applied before EditedMediaItem video effects in Media3.
+        // The GL shader therefore receives the post-speed segment clock:
+        // 500..1500 ms, not the 1000..3000 ms source-media clock.
+        assertEquals(500L, result[0].localStartMs)
+        assertEquals(1_500L, result[0].localEndMs)
+        assertEquals(2_500L, result[0].outputStartMs)
+        assertEquals(3_500L, result[0].outputEndMs)
+    }
 }
