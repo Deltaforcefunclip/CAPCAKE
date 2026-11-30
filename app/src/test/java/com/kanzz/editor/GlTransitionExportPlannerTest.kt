@@ -73,12 +73,16 @@ class GlTransitionExportPlannerTest {
     }
 
     @Test
-    fun rejectsUnsupportedShaderNamesAndNonAdjacentClips() {
+    fun acceptsEveryProductionShaderAndRejectsUnknownNames() {
         val outgoing = clip("out", 0L)
         val incoming = clip("in", 1_000L)
 
+        listOf("Fade", "DirectionalWipe", "Pixelize", "CrossZoom").forEach { name ->
+            val plan = GlTransitionExportPlanner.plan(outgoing, incoming, transition(name))
+            assertNotNull("Expected $name", plan)
+            assertEquals(name, plan!!.transitionName)
+        }
         assertNull(GlTransitionExportPlanner.plan(outgoing, incoming, transition("Cube")))
-        assertNull(GlTransitionExportPlanner.plan(outgoing, incoming, transition("CrossZoom")))
         assertNull(GlTransitionExportPlanner.plan(
             outgoing, incoming.copy(timelineStartMs = 1_001L), transition()
         ))
