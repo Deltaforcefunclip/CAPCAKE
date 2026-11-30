@@ -40,7 +40,7 @@ object GlTransitionProductionVideoSequenceBuilder {
         plan: GlTransitionProductionAssemblyPlan,
         transitionAssets: Map<String, File>
     ): List<ResolvedPart>? {
-        if (!plan.isContiguous) return null
+        if (!plan.isContiguous || trailingGapMs < 0L) return null
         val requiredKeys = plan.parts
             .filterIsInstance<GlTransitionProductionAssemblyPart.Transition>()
             .map { it.assetKey }
@@ -71,6 +71,7 @@ object GlTransitionProductionVideoSequenceBuilder {
     fun build(
         plan: GlTransitionProductionAssemblyPlan,
         transitionAssets: Map<String, File>,
+        trailingGapMs: Long = 0L,
         sourceItemFactory: (GlTransitionProductionAssemblyPart.Source) -> EditedMediaItem
     ): EditedMediaItemSequence? {
         val resolved = resolveParts(plan, transitionAssets) ?: return null
@@ -87,6 +88,7 @@ object GlTransitionProductionVideoSequenceBuilder {
                 }
                 sequence.addItem(item)
             }
+            if (trailingGapMs > 0L) sequence.addGap(trailingGapMs * 1000L)
             return sequence.build()
         } catch (_: Exception) {
             return null
