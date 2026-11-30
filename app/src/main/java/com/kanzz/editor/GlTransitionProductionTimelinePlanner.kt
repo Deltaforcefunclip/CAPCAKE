@@ -91,6 +91,13 @@ object GlTransitionProductionTimelinePlanner {
             if (index + 1 >= clips.size || clips[index + 1].id != edit.incomingClip.id) {
                 return null
             }
+            // The production snapshot must still describe the exact clip states
+            // used to calculate source ranges. Matching IDs alone is insufficient:
+            // duration, speed, trim, transforms, or effects may have changed since
+            // the transition was planned.
+            if (clip != edit.outgoingClip || clips[index + 1] != edit.incomingClip) {
+                return null
+            }
             val segments = edit.renderSegments
             if (!segments.isContiguous) return null
             segments.before?.let { before ->
