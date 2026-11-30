@@ -17,19 +17,29 @@ class GlTransitionProductionTimelinePlannerTest {
         timelineStartMs = startMs
     )
 
-    private fun fade(outgoing: VideoClip, incoming: VideoClip): GlTransitionProductionEdit {
+    private fun glTransition(
+        outgoing: VideoClip,
+        incoming: VideoClip,
+        name: String = "Fade",
+        durationMs: Long = 400L
+    ): GlTransitionProductionEdit {
         val transition = VideoTransition(
             leftClipId = outgoing.id,
             rightClipId = incoming.id,
-            durationMs = 400L,
-            glTransitionName = "Fade"
+            durationMs = durationMs,
+            glTransitionName = name
         )
         val plan = requireNotNull(GlTransitionExportPlanner.plan(outgoing, incoming, transition))
         val segments = requireNotNull(
             GlTransitionRenderSegmentPlanner.plan(outgoing, incoming, plan)
         )
-        return GlTransitionProductionEdit(outgoing.copy(), incoming.copy(), plan, segments)
+        return GlTransitionProductionEdit(
+            outgoing.copy(), incoming.copy(), plan, segments, transitionName = name
+        )
     }
+
+    private fun fade(outgoing: VideoClip, incoming: VideoClip) =
+        glTransition(outgoing, incoming)
 
     @Test
     fun expandsFadeIntoBeforeTransitionAfterAndFollowingClip() {
@@ -55,6 +65,68 @@ class GlTransitionProductionTimelinePlannerTest {
         assertEquals(1_600L, result.parts[3].outputStartMs)
     }
 
+
+
+    @Test
+    fun supportsTwoConsecutiveGlTransitionsSharingMiddleClip() {
+        val a = clip("a", 0L)
+        val b = clip("b", 1_000L)
+        val c = clip("c", 2_000L)
+        val first = glTransition(a, b, "Fade")
+        val second = glTransition(b, c, "CrossZoom")
+
+        val result = GlTransitionProductionTimelinePlanner.plan(
+            listOf(a, b, c),
+            listOf(first, second)
+        )
+
+        assertNotNull(result)
+        result!!
+        assertTrue(result.isContiguous)
+        assertEquals(2_200L, result.durationMs)
+        assertEquals(5, result.parts.size)
+        assertTrue(result.parts[0] is GlTransitionProductionTimelinePart.Source)
+        assertEquals(600L, result.parts[0].durationMs)
+        assertEquals("Fade",
+            (result.parts[1] as GlTransitionProductionTimelinePart.RenderedTransition)
+                .edit.transitionName)
+        assertEquals(400L, result.parts[1].durationMs)
+        assertTrue(result.parts[2] is GlTransitionProductionTimelinePart.Source)
+        assertEquals(200L, result.parts[2].durationMs)
+        assertEquals(400L, result.parts[3].durationMs)
+        assertEquals("CrossZoom",
+            (result.parts[3] as GlTransitionProductionTimelinePart.RenderedTransition)
+                .edit.transitionName)
+        assertEquals(600L, result.parts[4].durationMs)
+    }
+
+    @Test
+    fun supportsAllImplementedShaderNamesInChainedTimeline() {
+        val names = listOf("Fade", "DirectionalWipe", "Pixelize", "CrossZoom")
+        names.forEach { name ->
+            val a = clip("a-$name", 0L)
+            val b = clip("b-$name", 1_000L)
+            val edit = glTransition(a, b, name)
+            val result = GlTransitionProductionTimelinePlanner.plan(listOf(a, b), listOf(edit))
+            assertNotNull("Expected $name timeline", result)
+            assertEquals(name,
+                (result!!.parts.single() as GlTransitionProductionTimelinePart.RenderedTransition)
+                    .edit.transitionName)
+        }
+    }
+
+    @Test
+    fun rejectsChainedTransitionsThatConsumeMiddleClipMoreThanOnce() {
+        val a = clip("a", 0L)
+        val b = clip("b", 1_000L)
+        val c = clip("c", 2_000L)
+        val first = glTransition(a, b, durationMs = 700L)
+        val second = glTransition(b, c, durationMs = 400L)
+
+        assertNull(
+            GlTransitionProductionTimelinePlanner.plan(listOf(a, b, c), listOf(first, second))
+        )
+    }
 
     @Test
     fun mapsOneEffectContinuouslyAcrossBeforeTransitionAndIncomingRemainder() {
