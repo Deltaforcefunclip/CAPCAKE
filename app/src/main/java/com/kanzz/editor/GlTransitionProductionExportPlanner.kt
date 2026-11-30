@@ -30,6 +30,7 @@ object GlTransitionProductionExportPlanner {
 
         val clipIndices = clips.mapIndexed { index, clip -> clip.id to index }.toMap()
         val edits = mutableListOf<GlTransitionProductionEdit>()
+        val participatingClipIds = mutableSetOf<String>()
 
         selected.forEach { transition ->
             val leftIndex = clipIndices[transition.leftClipId] ?: return null
@@ -38,6 +39,12 @@ object GlTransitionProductionExportPlanner {
 
             val outgoing = clips[leftIndex]
             val incoming = clips[rightIndex]
+            // The current production splice model replaces one adjacent pair at a time.
+            // Until cumulative source/timeline offsets are implemented, do not let a
+            // clip participate in two GL transitions in the same export.
+            if (!participatingClipIds.add(outgoing.id) ||
+                !participatingClipIds.add(incoming.id)
+            ) return null
             val exportPlan = GlTransitionExportPlanner.plan(
                 outgoing, incoming, transition
             ) ?: return null
