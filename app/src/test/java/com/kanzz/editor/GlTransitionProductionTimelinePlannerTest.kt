@@ -1,0 +1,110 @@
+package com.kanzz.editor
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GlTransitionProductionTimelinePlannerTest {
+
+    private fun clip(id: String, startMs: Long, durationMs: Long = 1_000L) = VideoClip(
+        id = id,
+        sourceUri = "file:///$id.mp4",
+        sourceStartMs = 0L,
+        durationMs = durationMs,
+        sourceDurationMs = durationMs,
+        timelineStartMs = startMs
+    )
+
+    private fun fade(outgoing: VideoClip, incoming: VideoClip): GlTransitionProductionEdit {
+        val transition = VideoTransition(
+            leftClipId = outgoing.id,
+            rightClipId = incoming.id,
+            durationMs = 400L,
+            glTransitionName = "Fade"
+        )
+        val plan = requireNotNull(GlTransitionExportPlanner.plan(outgoing, incoming, transition))
+        val segments = requireNotNull(
+            GlTransitionRenderSegmentPlanner.plan(outgoing, incoming, plan)
+        )
+        return GlTransitionProductionEdit(outgoing.copy(), incoming.copy(), plan, segments)
+    }
+
+    @Test
+    fun expandsFadeIntoBeforeTransitionAfterAndFollowingClip() {
+        val a = clip("a", 0L)
+        val b = clip("b", 1_000L)
+        val c = clip("c", 2_000L, 500L)
+
+        val result = GlTransitionProductionTimelinePlanner.plan(
+            listOf(a, b, c),
+            listOf(fade(a, b))
+        )
+
+        assertNotNull(result)
+        result!!
+        assertTrue(result.isContiguous)
+        assertEquals(2_100L, result.durationMs)
+        assertEquals(4, result.parts.size)
+        assertEquals(600L, result.parts[0].durationMs)
+        assertTrue(result.parts[1] is GlTransitionProductionTimelinePart.RenderedTransition)
+        assertEquals(400L, result.parts[1].durationMs)
+        assertEquals(600L, result.parts[2].durationMs)
+        assertEquals(500L, result.parts[3].durationMs)
+        assertEquals(1_600L, result.parts[3].outputStartMs)
+    }
+
+    @Test
+    fun supportsFadeAtBeginningWithoutOutgoingPreroll() {
+        val a = clip("a", 0L)
+        val b = clip("b", 1_000L)
+
+        val result = GlTransitionProductionTimelinePlanner.plan(
+            listOf(a, b),
+            listOf(fade(a, b))
+        )
+
+        assertNotNull(result)
+        assertEquals(1_000L, result!!.durationMs)
+        assertEquals(2, result.parts.size)
+        assertTrue(result.parts.first() is GlTransitionProductionTimelinePart.RenderedTransition)
+    }
+
+    @Test
+    fun rejectsEditThatDoesNotMatchAdjacentClipSnapshot() {
+        val a = clip("a", 0L)
+        val b = clip("b", 1_000L)
+        val c = clip("c", 2_000L)
+
+        assertNull(
+            GlTransitionProductionTimelinePlanner.plan(
+                listOf(a, b, c),
+                listOf(fade(a, c))
+            )
+        )
+    }
+
+    @Test
+    fun rejectsDuplicateOrMissingTransitionParticipants() {
+        val a = clip("a", 0L)
+        val b = clip("b", 1_000L)
+        val edit = fade(a, b)
+
+        assertNull(GlTransitionProductionTimelinePlanner.plan(listOf(a, b), listOf(edit, edit)))
+        assertNull(GlTransitionProductionTimelinePlanner.plan(listOf(a), listOf(edit)))
+    }
+
+    @Test
+    fun keepsPlainTimelineUnchangedWhenNoGlEditsExist() {
+        val a = clip("a", 0L, 800L)
+        val b = clip("b", 800L, 1_200L)
+
+        val result = GlTransitionProductionTimelinePlanner.plan(listOf(a, b), emptyList())
+
+        assertNotNull(result)
+        assertEquals(2_000L, result!!.durationMs)
+        assertEquals(2, result.parts.size)
+        assertTrue(result.parts.all { it is GlTransitionProductionTimelinePart.Source })
+    }
+}
