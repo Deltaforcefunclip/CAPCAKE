@@ -2,7 +2,109 @@ precision mediump float;
 varying vec2 vTextureCoord;
 uniform sampler2D sTexture;
 uniform float uProgress;
-vec4 fromC(vec2 uv){return texture2D(sTexture,vec2(clamp(uv.x,0.0,1.0)*0.5,clamp(uv.y,0.0,1.0)));}
-vec4 toC(vec2 uv){return texture2D(sTexture,vec2(0.5+clamp(uv.x,0.0,1.0)*0.5,clamp(uv.y,0.0,1.0)));}
+uniform float ratio;
+#define progress uProgress
 
-void main(){vec2 uv=clamp(vTextureCoord,0.0,1.0);float p=clamp(uProgress,0.0,1.0);if(p<=0.001){gl_FragColor=fromC(uv);return;}if(p>=0.999){gl_FragColor=toC(uv);return;}float edge=0.5+0.12*sin(uv.x*18.0)+0.025*sin(uv.x*73.0);float move=1.15*p*p;vec2 a=vec2(uv.x,uv.y-move);vec2 b=vec2(uv.x,uv.y+move);vec4 bg=toC(uv);float top=step(edge,a.y);float bot=1.0-step(edge,b.y);vec4 paper=mix(fromC(vec2(uv.x,clamp(a.y,0.0,1.0))),fromC(vec2(uv.x,clamp(b.y,0.0,1.0))),bot);float fiber=1.0-smoothstep(0.0,0.012,abs(uv.y-edge));gl_FragColor=mix(bg,paper,max(top,bot));gl_FragColor=mix(gl_FragColor,vec4(1.0,0.97,0.9,1.0),fiber*(1.0-p));}
+vec4 getFromColor(vec2 uv) {
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0);
+    return texture2D(sTexture, vec2(uv.x * 0.5, uv.y));
+}
+vec4 getToColor(vec2 uv) {
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0);
+    return texture2D(sTexture, vec2(0.5 + uv.x * 0.5, uv.y));
+}
+
+
+
+
+
+
+const float rim = 0.012;
+
+const float roughness = 0.025;
+
+const vec4 paper = vec4(1.0, 0.98, 0.94, 1.0);
+
+const vec4 shadow = vec4(0.0, 0.0, 0.0, 0.4);
+
+const float SPACING = 0.2;
+const float LO = 0.15;
+const float HI = 0.85;
+
+float luma(vec2 p) {
+  return dot(getFromColor(p).rgb, vec3(0.299, 0.587, 0.114));
+}
+
+float knot(float i) {
+  float x = clamp(i * SPACING / ratio, 0.0, 1.0);
+  float prev = luma(vec2(x, LO));
+
+  float sw = 1e-4, sy = 0.5e-4;
+  for (int j = 1; j < 9; j++) {
+    float y = mix(LO, HI, float(j) / 8.0);
+    float cur = luma(vec2(x, y));
+    float m = y - 0.5 * (HI - LO) / 8.0;
+    float d = 4.0 * abs(cur - prev) * (1.0 - 1.2 * abs(m - 0.5));
+    float w = d * d * d * d;
+    sw += w;
+    sy += w * m;
+    prev = cur;
+  }
+  return sy / sw;
+}
+
+float tri(float x) {
+  return abs(fract(x) - 0.5) - 0.25;
+}
+
+float outline(float x) {
+  float u = x * ratio / SPACING;
+  float i = floor(u + 0.5);
+  float f = u - i + 0.5;
+  float a = knot(i - 1.0), b = knot(i), c = knot(i + 1.0);
+  return 0.5 * (1.0 - f) * (1.0 - f) * a + (0.5 + f - f * f) * b + 0.5 * f * f * c;
+}
+
+float jag(float x) {
+  return roughness * (0.2 * sin(x * 13.0 + 1.1) + 0.5 * tri(x * 23.0 + sin(x * 7.0)) + 0.25 * tri(x * 61.0 + 0.6 * sin(x * 17.0)));
+}
+
+float fibers(float x, float seed) {
+  return rim * (0.7 + 0.3 * sin(x * 41.0 + seed) + 0.4 * tri(x * 89.0 + seed));
+}
+
+vec4 torn(vec4 bg, vec4 col, float e, float limit, float aa, float fiber) {
+  vec4 c = vec4(mix(col.rgb, paper.rgb, clamp(0.5 + e / aa, 0.0, 1.0) * paper.a * fiber), col.a);
+  return mix(bg, c, clamp(0.5 - (e - limit) / aa, 0.0, 1.0));
+}
+
+vec4 transition(vec2 uv) {
+  float p = progress;
+  float xr = uv.x * ratio;
+  float y0 = outline(uv.x);
+  float edge = y0 + jag(xr);
+
+  float reach = HI + 0.5 * roughness + 2.0 * rim + 0.02;
+
+  float move = reach * p * p * (0.2 + 0.8 * p);
+  float up = move * (1.0 + 0.12 * (1.0 - uv.x) * (1.0 - p));
+  float down = move * (1.0 + 0.12 * uv.x * (1.0 - p));
+  float fiber = smoothstep(0.0, 0.15, p);
+  float aa = 0.0015;
+
+  float ty = uv.y - up;
+  float by = uv.y + down;
+  vec4 to = getToColor(uv);
+  float d = min(0.7 * (y0 - ty), 1.5 * (by - y0));
+  float sh = shadow.a * fiber * (1.0 - smoothstep(0.7, 1.0, p)) * (1.0 - smoothstep(-0.02, 0.07, d));
+  vec4 c = vec4(mix(to.rgb, shadow.rgb, sh), to.a);
+
+  c = torn(c, getFromColor(vec2(uv.x, min(by, 1.0))), by - edge, fibers(xr, 2.0) * 1.4 * fiber + 0.003, aa, fiber);
+  c = torn(c, getFromColor(vec2(uv.x, max(ty, 0.0))), edge - ty, fibers(xr, 0.0) * fiber, aa, fiber);
+  return c;
+}
+
+
+void main() {
+    gl_FragColor = transition(vTextureCoord);
+}
