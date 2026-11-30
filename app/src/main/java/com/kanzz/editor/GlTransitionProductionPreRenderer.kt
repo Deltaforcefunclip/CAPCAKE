@@ -191,7 +191,8 @@ class GlTransitionProductionPreRenderer(
         targetFps = null,
         mappedEffects = request.mappedEffects,
         outgoingGeometry = request.outgoingGeometry,
-        incomingGeometry = request.incomingGeometry
+        incomingGeometry = request.incomingGeometry,
+        transitionName = request.edit.transitionName
     )
 
     private fun fail(message: String, error: Throwable?) {
