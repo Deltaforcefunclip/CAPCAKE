@@ -2,7 +2,7 @@ package com.kanzz.editor
 
 /**
  * Effect interval projected from the original project timeline onto one
- * source-backed segment of a GL-spliced export sequence.
+ * segment of a GL-spliced export sequence (source-backed or rendered).
  *
  * localStartMs/localEndMs are relative to this segment's first frame;
  * outputStartMs/outputEndMs are absolute positions in the final sequence.
@@ -33,9 +33,12 @@ object GlTransitionEffectTimelineMapper {
 
         // Convert the retained source window to the original project's clock.
         // Clip timeline duration is source duration / speed, matching VideoClip.
-        val originalStart = clip.timelineStartMs +
-            ((part.sourceStartMs - clip.sourceStartMs) / speed).toLong()
-        val originalEnd = originalStart + (part.sourceDurationMs / speed).toLong()
+        val originalStart = part.projectTimelineStartMs
+        val timelineDuration = (part.sourceDurationMs / speed).toLong()
+        if (originalStart < 0L || timelineDuration <= 0L ||
+            originalStart > Long.MAX_VALUE - timelineDuration
+        ) return null
+        val originalEnd = originalStart + timelineDuration
         if (originalEnd <= originalStart) return null
 
         val mapped = mutableListOf<GlTransitionMappedEffect>()
