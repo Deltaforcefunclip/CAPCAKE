@@ -5629,7 +5629,15 @@ class MainActivity : AppCompatActivity() {
             "Fade" to "Fade (GL)",
             "DirectionalWipe" to "Directional Wipe (GL)",
             "Pixelize" to "Pixelize (GL)",
-            "CrossZoom" to "Cross Zoom (GL)"
+            "CrossZoom" to "Cross Zoom (GL)",
+            "OutlineTear" to "Outline Tear (GL)",
+            "PaperLayers" to "Paper Layers (GL)",
+            "WhipPan" to "Whip Pan (GL)",
+            "ColorDistance" to "Color Distance (GL)",
+            "Doorway" to "Doorway (GL)",
+            "ZoomInOut" to "Zoom In Out (GL)",
+            "SimpleZoom" to "Simple Zoom (GL)",
+            "Stratify" to "Stratify (GL)"
         )
         var selectedGlTransition = transition.glTransitionName
             .takeIf { it in glTransitions.keys } ?: ""
