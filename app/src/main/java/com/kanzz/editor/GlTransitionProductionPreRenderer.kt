@@ -60,21 +60,32 @@ class GlTransitionProductionPreRenderer(
     }
 
     private fun renderNext() {
-        val request = synchronized(this) {
+        // Never invoke client callbacks while holding this object's monitor.
+        // A callback may update UI, cancel the queue, or start final assembly.
+        val request: GlTransitionProductionRenderRequest?
+        val completedResult: Map<String, File>?
+        synchronized(this) {
             if (finished) return
             if (requestIndex >= requests.size) {
                 finished = true
-                val result = completedFiles.toMap()
-                onProgress(requests.size, requests.size)
-                onCompleted(result)
-                return
+                request = null
+                completedResult = completedFiles.toMap()
+            } else {
+                request = requests[requestIndex]
+                completedResult = null
             }
-            requests[requestIndex]
         }
 
+        if (completedResult != null) {
+            onProgress(requests.size, requests.size)
+            onCompleted(completedResult)
+            return
+        }
+        val currentRequest = request ?: return
+        val currentIndex = synchronized(this) { requestIndex }
         val output = File(
             cacheDirectory,
-            "capcake_transition_${requestIndex}_${request.assetKey.hashCode().toUInt().toString(16)}.mp4"
+            "capcake_transition_${currentIndex}_${currentRequest.assetKey.hashCode().toUInt().toString(16)}.mp4"
         )
         if (output.exists() && !output.delete()) {
             fail("Tidak dapat mengganti file sementara transisi.", null)
@@ -82,7 +93,7 @@ class GlTransitionProductionPreRenderer(
         }
 
         val composition = try {
-            buildComposition(request)
+            buildComposition(currentRequest)
         } catch (error: Exception) {
             fail("Gagal menyiapkan render GL Transition.", error)
             return
@@ -90,6 +101,7 @@ class GlTransitionProductionPreRenderer(
 
         val listener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                val progress: Int
                 synchronized(this@GlTransitionProductionPreRenderer) {
                     if (finished) {
                         output.delete()
@@ -100,10 +112,11 @@ class GlTransitionProductionPreRenderer(
                         fail("Render GL Transition selesai tanpa file video yang valid.", null)
                         return
                     }
-                    completedFiles[request.assetKey] = output
+                    completedFiles[currentRequest.assetKey] = output
                     requestIndex++
-                    onProgress(requestIndex, requests.size)
+                    progress = requestIndex
                 }
+                onProgress(progress, requests.size)
                 renderNext()
             }
 
@@ -117,7 +130,7 @@ class GlTransitionProductionPreRenderer(
                     activeTransformer = null
                     output.delete()
                     fail(
-                        "Render GL Transition gagal pada \${request.assetKey}: " +
+                        "Render GL Transition gagal pada ${currentRequest.assetKey}: " +
                             (exportException.cause?.message ?: exportException.message.orEmpty()),
                         exportException
                     )
