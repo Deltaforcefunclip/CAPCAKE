@@ -2,7 +2,38 @@ precision mediump float;
 varying vec2 vTextureCoord;
 uniform sampler2D sTexture;
 uniform float uProgress;
-vec4 fromC(vec2 uv){return texture2D(sTexture,vec2(clamp(uv.x,0.0,1.0)*0.5,clamp(uv.y,0.0,1.0)));}
-vec4 toC(vec2 uv){return texture2D(sTexture,vec2(0.5+clamp(uv.x,0.0,1.0)*0.5,clamp(uv.y,0.0,1.0)));}
+uniform float ratio;
+#define progress uProgress
 
-void main(){vec2 uv=clamp(vTextureCoord,0.0,1.0);float p=clamp(uProgress,0.0,1.0);if(p<=0.001){gl_FragColor=fromC(uv);return;}if(p>=0.999){gl_FragColor=toC(uv);return;}vec4 a=fromC(uv);vec4 b=toC(uv);float d=distance(a.rgb,b.rgb);float mask=step(d,p*1.75);gl_FragColor=mix(mix(a,b,mask),b,pow(p,5.0));}
+vec4 getFromColor(vec2 uv) {
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0);
+    return texture2D(sTexture, vec2(uv.x * 0.5, uv.y));
+}
+vec4 getToColor(vec2 uv) {
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0);
+    return texture2D(sTexture, vec2(0.5 + uv.x * 0.5, uv.y));
+}
+
+
+
+
+
+
+
+const float power = 5.0;
+
+vec4 transition(vec2 p) {
+  vec4 fTex = getFromColor(p);
+  vec4 tTex = getToColor(p);
+  float m = step(distance(fTex, tTex), progress);
+  return mix(
+    mix(fTex, tTex, m),
+    tTex,
+    pow(progress, power)
+  );
+}
+
+
+void main() {
+    gl_FragColor = transition(vTextureCoord);
+}
