@@ -126,4 +126,38 @@ class GlTransitionEffectTimelineMapperTest {
         assertEquals(2_500L, result[0].outputStartMs)
         assertEquals(3_500L, result[0].outputEndMs)
     }
+
+    @Test
+    fun mapsPartialEffectOnHalfSpeedRetainedSegmentUsingTimelineClock() {
+        val original = clip(speed = 0.5f)
+        val part = GlTransitionProductionTimelinePart.Source(
+            clip = original,
+            sourceStartMs = 5_000L,
+            sourceDurationMs = 6_000L,
+            speed = 0.5f,
+            outputStartMs = 8_000L,
+            outputEndMs = 20_000L
+        )
+        val result = GlTransitionEffectTimelineMapper.map(
+            part,
+            listOf(
+                EffectClip(
+                    effectName = "Cahaya Lembut",
+                    startTimeMs = 14_000L,
+                    durationMs = 2_000L
+                )
+            )
+        )
+
+        assertNotNull(result)
+        assertEquals(1, result!!.size)
+        // The retained segment starts at project time 13,000 ms. At 0.5x,
+        // the 14,000..16,000 ms effect interval maps to 1,000..3,000 ms
+        // on the post-speed segment clock.
+        assertEquals(1_000L, result[0].localStartMs)
+        assertEquals(3_000L, result[0].localEndMs)
+        assertEquals(9_000L, result[0].outputStartMs)
+        assertEquals(11_000L, result[0].outputEndMs)
+    }
+
 }
