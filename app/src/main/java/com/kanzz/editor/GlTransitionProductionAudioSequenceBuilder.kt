@@ -43,8 +43,7 @@ object GlTransitionProductionAudioSequenceBuilder {
             }
         ) return null
 
-        return try {
-            val sequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
+        val sequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
             parts.forEach { part ->
                 val sourceEndMs = part.sourceStartMs + part.sourceDurationMs
                 val mediaItem = MediaItem.Builder()
@@ -84,9 +83,6 @@ object GlTransitionProductionAudioSequenceBuilder {
                     .build()
                 sequence.addItem(editedItem)
             }
-            sequence.build()
-        } catch (_: Exception) {
-            null
-        }
+        return sequence.build()
     }
 }
