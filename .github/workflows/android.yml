@@ -4,7 +4,7 @@ on:
   push:
     branches: [ "main", "master", "feature/rife-motion-blur-foundation", "fix/export-60fps-overlay-composition", "fix/overlay-preview-export-ratio-scale", "feature/gl-transitions-eight" ]
   pull_request:
-    branches: [ "main", "master" ]
+    branches: [ "main", "master", "fix/overlay-preview-export-ratio-scale" ]
   workflow_dispatch:
 
 jobs:
