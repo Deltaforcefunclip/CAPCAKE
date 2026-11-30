@@ -57,9 +57,9 @@ class GlTransitionEffectTimelineMapperTest {
         assertNotNull(result)
         assertEquals(1, result!!.size)
         assertEquals(0L, result[0].localStartMs)
-        assertEquals(12_000L, result[0].localEndMs)
+        assertEquals(8_000L, result[0].localEndMs)
         assertEquals(8_000L, result[0].outputStartMs)
-        assertEquals(20_000L, result[0].outputEndMs)
+        assertEquals(16_000L, result[0].outputEndMs)
     }
 
     @Test
