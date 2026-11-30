@@ -16,7 +16,9 @@ sealed class GlTransitionProductionTimelinePart {
         val sourceDurationMs: Long,
         val speed: Float,
         override val outputStartMs: Long,
-        override val outputEndMs: Long
+        override val outputEndMs: Long,
+        val projectTimelineStartMs: Long = clip.timelineStartMs +
+            ((sourceStartMs - clip.sourceStartMs) / speed).toLong()
     ) : GlTransitionProductionTimelinePart()
 
     data class RenderedTransition(
@@ -187,7 +189,10 @@ object GlTransitionProductionTimelinePlanner {
                     sourceDurationMs = requireNotNull(after.incomingSourceDurationMs),
                     speed = requireNotNull(after.incomingSpeed),
                     outputStartMs = outputCursorMs,
-                    outputEndMs = outputCursorMs + duration
+                    outputEndMs = outputCursorMs + duration,
+                    // The incoming head is consumed by the transition. The
+                    // retained tail begins at the original incoming clip cut.
+                    projectTimelineStartMs = segments.transition.timelineEndMs
                 )
                 if (GlTransitionSourceClipFactory.toExportClip(sourcePart) == null) return null
                 parts += sourcePart
@@ -196,12 +201,17 @@ object GlTransitionProductionTimelinePlanner {
             index += 2
         }
 
-        // Effects are currently mapped only onto source-backed portions.
-        // Their coverage over rendered transition frames is intentionally left
-        // unresolved until the GL renderer can composite project effects itself.
+        // Map effects independently onto each assembled segment. This creates
+        // contiguous effect slices across before/transition/after when an effect
+        // crosses the splice, while preserving the original effect settings.
         val mappedEffects = mutableListOf<GlTransitionMappedEffect>()
-        parts.filterIsInstance<GlTransitionProductionTimelinePart.Source>().forEach { sourcePart ->
-            val mapped = GlTransitionEffectTimelineMapper.map(sourcePart, effects) ?: return null
+        parts.forEach { part ->
+            val mapped = when (part) {
+                is GlTransitionProductionTimelinePart.Source ->
+                    GlTransitionEffectTimelineMapper.map(part, effects)
+                is GlTransitionProductionTimelinePart.RenderedTransition ->
+                    GlTransitionEffectTimelineMapper.mapTransition(part, effects)
+            } ?: return null
             mappedEffects += mapped
         }
 
