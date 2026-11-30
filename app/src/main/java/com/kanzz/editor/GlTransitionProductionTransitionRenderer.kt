@@ -31,7 +31,8 @@ object GlTransitionProductionTransitionRenderer {
             targetFps = null,
             mappedEffects = request.mappedEffects,
             outgoingGeometry = request.outgoingGeometry,
-            incomingGeometry = request.incomingGeometry
+            incomingGeometry = request.incomingGeometry,
+            transitionName = request.edit.transitionName
         )
     }
 
