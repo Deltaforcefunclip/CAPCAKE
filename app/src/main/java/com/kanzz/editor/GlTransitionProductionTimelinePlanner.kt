@@ -42,9 +42,12 @@ data class GlTransitionProductionTimeline(
 }
 
 /**
- * Expands the project main track into the exact sequence that production export
- * must assemble after each GL transition has been rendered to an intermediate
- * file. This is a pure planner: it does not create Media3 objects or files.
+ * Expands any chain of adjacent GL transitions into a continuous sequence.
+ *
+ * A middle clip may contribute its incoming head to the preceding transition,
+ * retain its untouched centre as a source segment, and contribute its outgoing
+ * tail to the following transition. The two consumed source ranges must never
+ * overlap. This avoids duplicating or dropping frames in chained transitions.
  */
 object GlTransitionProductionTimelinePlanner {
     fun plan(
@@ -53,157 +56,118 @@ object GlTransitionProductionTimelinePlanner {
         effects: List<EffectClip> = emptyList()
     ): GlTransitionProductionTimeline? {
         if (clips.isEmpty()) return null
-        val editsByOutgoingId = edits.associateBy { it.outgoingClip.id }
-        if (editsByOutgoingId.size != edits.size) return null
-        val editByIncomingId = edits.associateBy { it.incomingClip.id }
-        if (editByIncomingId.size != edits.size) return null
+        val clipById = clips.associateBy { it.id }
+        if (clipById.size != clips.size) return null
 
-        val knownIds = clips.map { it.id }.toSet()
-        if (edits.any { it.outgoingClip.id !in knownIds || it.incomingClip.id !in knownIds }) {
+        val editsByOutgoingId = edits.associateBy { it.outgoingClip.id }
+        val editsByIncomingId = edits.associateBy { it.incomingClip.id }
+        if (editsByOutgoingId.size != edits.size || editsByIncomingId.size != edits.size) {
             return null
+        }
+
+        // Every transition must reference exactly one adjacent pair in the
+        // current project snapshot and use a shader supported by production.
+        edits.forEach { edit ->
+            val outgoingIndex = clips.indexOfFirst { it.id == edit.outgoingClip.id }
+            if (outgoingIndex < 0 || outgoingIndex + 1 >= clips.size) return null
+            val outgoing = clips[outgoingIndex]
+            val incoming = clips[outgoingIndex + 1]
+            if (incoming.id != edit.incomingClip.id ||
+                outgoing != edit.outgoingClip || incoming != edit.incomingClip ||
+                edit.transitionName !in GlTransitionExportPlanner.SUPPORTED_GL_TRANSITIONS ||
+                edit.exportPlan.transitionName != edit.transitionName ||
+                edit.exportPlan.durationMs <= 0L ||
+                edit.exportPlan.timelineEndMs != outgoing.timelineEndMs ||
+                edit.exportPlan.timelineStartMs != outgoing.timelineEndMs -
+                    edit.exportPlan.durationMs ||
+                edit.exportPlan.outgoingSourceStartMs +
+                    edit.exportPlan.outgoingSourceDurationMs != outgoing.sourceEndMs ||
+                edit.exportPlan.incomingSourceStartMs != incoming.sourceStartMs ||
+                edit.exportPlan.outgoingSpeed != outgoing.speed ||
+                edit.exportPlan.incomingSpeed != incoming.speed ||
+                edit.renderSegments.transition.durationMs != edit.exportPlan.durationMs ||
+                edit.renderSegments.transition.mode != GlTransitionFrameMode.PACKED_TRANSITION
+            ) return null
+        }
+
+        // A clip can only be the incoming side of one transition and the
+        // outgoing side of one transition. That is the supported chain shape.
+        edits.forEach { edit ->
+            val outgoingIndex = clips.indexOfFirst { it.id == edit.outgoingClip.id }
+            if (outgoingIndex > 0 && editsByIncomingId.containsKey(edit.outgoingClip.id)) {
+                val previous = editsByIncomingId[edit.outgoingClip.id] ?: return null
+                if (previous.incomingClip.id != edit.outgoingClip.id ||
+                    previous.outgoingClip.id != clips[outgoingIndex - 1].id
+                ) return null
+            }
         }
 
         val parts = mutableListOf<GlTransitionProductionTimelinePart>()
         var outputCursorMs = 0L
-        var index = 0
-        while (index < clips.size) {
-            val clip = clips[index]
-            // Incoming clip is consumed by the preceding GL splice and therefore
-            // must not be emitted a second time as a standalone source item.
-            if (editByIncomingId.containsKey(clip.id)) {
-                return null
-            }
-            val edit = editsByOutgoingId[clip.id]
-            if (edit == null) {
-                val duration = clip.timelineDurationMs
-                if (duration <= 0L || clip.durationMs <= 0L ||
-                    !clip.speed.isFinite() || clip.speed !in 0.25f..4f
-                ) return null
+
+        clips.forEachIndexed { index, clip ->
+            val incomingEdit = editsByIncomingId[clip.id]
+            val outgoingEdit = editsByOutgoingId[clip.id]
+
+            if (incomingEdit != null &&
+                (index == 0 || clips[index - 1].id != incomingEdit.outgoingClip.id)
+            ) return null
+            if (outgoingEdit != null &&
+                (index + 1 >= clips.size || clips[index + 1].id != outgoingEdit.incomingClip.id)
+            ) return null
+
+            val consumedHeadMs = incomingEdit?.exportPlan?.incomingSourceDurationMs ?: 0L
+            val consumedTailMs = outgoingEdit?.exportPlan?.outgoingSourceDurationMs ?: 0L
+            val consumedHeadTimelineMs = incomingEdit?.exportPlan?.durationMs ?: 0L
+            val consumedTailTimelineMs = outgoingEdit?.exportPlan?.durationMs ?: 0L
+
+            if (consumedHeadMs < 0L || consumedTailMs < 0L ||
+                consumedHeadMs + consumedTailMs > clip.durationMs ||
+                consumedHeadTimelineMs + consumedTailTimelineMs > clip.timelineDurationMs
+            ) return null
+
+            val coreSourceStartMs = clip.sourceStartMs + consumedHeadMs
+            val coreSourceDurationMs = clip.durationMs - consumedHeadMs - consumedTailMs
+            val coreTimelineDurationMs =
+                clip.timelineDurationMs - consumedHeadTimelineMs - consumedTailTimelineMs
+
+            if (coreSourceDurationMs < 0L || coreTimelineDurationMs < 0L) return null
+            if ((coreSourceDurationMs == 0L) != (coreTimelineDurationMs == 0L)) return null
+
+            if (coreSourceDurationMs > 0L) {
+                val expectedCoreDurationMs =
+                    (coreSourceDurationMs / clip.speed).toLong().coerceAtLeast(1L)
+                if (kotlin.math.abs(expectedCoreDurationMs - coreTimelineDurationMs) > 1L) {
+                    return null
+                }
                 val sourcePart = GlTransitionProductionTimelinePart.Source(
                     clip = clip.copy(),
-                    sourceStartMs = clip.sourceStartMs,
-                    sourceDurationMs = clip.durationMs,
+                    sourceStartMs = coreSourceStartMs,
+                    sourceDurationMs = coreSourceDurationMs,
                     speed = clip.speed,
                     outputStartMs = outputCursorMs,
-                    outputEndMs = outputCursorMs + duration
+                    outputEndMs = outputCursorMs + coreTimelineDurationMs,
+                    projectTimelineStartMs = clip.timelineStartMs + consumedHeadTimelineMs
                 )
                 if (GlTransitionSourceClipFactory.toExportClip(sourcePart) == null) return null
                 parts += sourcePart
-                outputCursorMs += duration
-                index++
-                continue
+                outputCursorMs += coreTimelineDurationMs
             }
 
-            if (index + 1 >= clips.size || clips[index + 1].id != edit.incomingClip.id) {
-                return null
-            }
-            // The production snapshot must still describe the exact clip states
-            // used to calculate source ranges. Matching IDs alone is insufficient:
-            // duration, speed, trim, transforms, or effects may have changed since
-            // the transition was planned.
-            if (clip != edit.outgoingClip || clips[index + 1] != edit.incomingClip) {
-                return null
-            }
-            val segments = edit.renderSegments
-            val expectedTransitionStart = edit.exportPlan.timelineStartMs
-            val expectedTransitionEnd = edit.exportPlan.timelineEndMs
-            if (!segments.isContiguous ||
-                segments.transition.mode != GlTransitionFrameMode.PACKED_TRANSITION ||
-                segments.transition.timelineStartMs != expectedTransitionStart ||
-                segments.transition.timelineEndMs != expectedTransitionEnd ||
-                segments.transition.outgoingSourceStartMs != edit.exportPlan.outgoingSourceStartMs ||
-                segments.transition.outgoingSourceDurationMs != edit.exportPlan.outgoingSourceDurationMs ||
-                segments.transition.outgoingSpeed != edit.exportPlan.outgoingSpeed ||
-                segments.transition.incomingSourceStartMs != edit.exportPlan.incomingSourceStartMs ||
-                segments.transition.incomingSourceDurationMs != edit.exportPlan.incomingSourceDurationMs ||
-                segments.transition.incomingSpeed != edit.exportPlan.incomingSpeed
-            ) return null
-
-            // Validate every source-backed segment against the immutable clip
-            // snapshot. A malformed/stale segment must never silently skip or
-            // duplicate source frames in the production timeline.
-            val expectedBeforeDuration = expectedTransitionStart - edit.outgoingClip.timelineStartMs
-            val expectedAfterDuration = edit.incomingClip.timelineDurationMs -
-                segments.transition.durationMs
-            val before = segments.before
-            if (expectedBeforeDuration < 0L ||
-                (expectedBeforeDuration == 0L) != (before == null)
-            ) return null
-            if (before != null && (
-                    before.mode != GlTransitionFrameMode.OUTGOING_ONLY ||
-                    before.timelineStartMs != edit.outgoingClip.timelineStartMs ||
-                    before.timelineEndMs != expectedTransitionStart ||
-                    before.outgoingSourceStartMs != edit.outgoingClip.sourceStartMs ||
-                    before.outgoingSourceDurationMs !=
-                        edit.outgoingClip.durationMs - edit.exportPlan.outgoingSourceDurationMs ||
-                    before.outgoingSpeed != edit.outgoingClip.speed ||
-                    before.incomingSourceStartMs != null ||
-                    before.incomingSourceDurationMs != null ||
-                    before.incomingSpeed != null
-                )
-            ) return null
-            val after = segments.after
-            if (expectedAfterDuration < 0L ||
-                (expectedAfterDuration == 0L) != (after == null)
-            ) return null
-            if (after != null && (
-                    after.mode != GlTransitionFrameMode.INCOMING_ONLY ||
-                    after.timelineStartMs != expectedTransitionEnd ||
-                    after.timelineEndMs != expectedTransitionEnd + expectedAfterDuration ||
-                    after.incomingSourceStartMs != edit.exportPlan.incomingSourceStartMs +
-                        edit.exportPlan.incomingSourceDurationMs ||
-                    after.incomingSourceDurationMs !=
-                        edit.incomingClip.durationMs - edit.exportPlan.incomingSourceDurationMs ||
-                    after.incomingSpeed != edit.incomingClip.speed ||
-                    after.outgoingSourceStartMs != null ||
-                    after.outgoingSourceDurationMs != null ||
-                    after.outgoingSpeed != null
-                )
-            ) return null
-            segments.before?.let { before ->
-                val duration = before.durationMs
-                val sourcePart = GlTransitionProductionTimelinePart.Source(
-                    clip = edit.outgoingClip.copy(),
-                    sourceStartMs = requireNotNull(before.outgoingSourceStartMs),
-                    sourceDurationMs = requireNotNull(before.outgoingSourceDurationMs),
-                    speed = requireNotNull(before.outgoingSpeed),
+            outgoingEdit?.let { edit ->
+                val transitionDurationMs = edit.exportPlan.durationMs
+                if (transitionDurationMs <= 0L ||
+                    edit.exportPlan.incomingSourceDurationMs > edit.incomingClip.durationMs
+                ) return null
+                parts += GlTransitionProductionTimelinePart.RenderedTransition(
+                    edit = edit,
                     outputStartMs = outputCursorMs,
-                    outputEndMs = outputCursorMs + duration
+                    outputEndMs = outputCursorMs + transitionDurationMs
                 )
-                if (GlTransitionSourceClipFactory.toExportClip(sourcePart) == null) return null
-                parts += sourcePart
-                outputCursorMs += duration
+                outputCursorMs += transitionDurationMs
             }
-            val transitionDuration = segments.transition.durationMs
-            parts += GlTransitionProductionTimelinePart.RenderedTransition(
-                edit = edit,
-                outputStartMs = outputCursorMs,
-                outputEndMs = outputCursorMs + transitionDuration
-            )
-            outputCursorMs += transitionDuration
-            segments.after?.let { after ->
-                val duration = after.durationMs
-                val sourcePart = GlTransitionProductionTimelinePart.Source(
-                    clip = edit.incomingClip.copy(),
-                    sourceStartMs = requireNotNull(after.incomingSourceStartMs),
-                    sourceDurationMs = requireNotNull(after.incomingSourceDurationMs),
-                    speed = requireNotNull(after.incomingSpeed),
-                    outputStartMs = outputCursorMs,
-                    outputEndMs = outputCursorMs + duration,
-                    // The incoming head is consumed by the transition. The
-                    // retained tail begins at the original incoming clip cut.
-                    projectTimelineStartMs = segments.transition.timelineEndMs
-                )
-                if (GlTransitionSourceClipFactory.toExportClip(sourcePart) == null) return null
-                parts += sourcePart
-                outputCursorMs += duration
-            }
-            index += 2
         }
 
-        // Map effects independently onto each assembled segment. This creates
-        // contiguous effect slices across before/transition/after when an effect
-        // crosses the splice, while preserving the original effect settings.
         val mappedEffects = mutableListOf<GlTransitionMappedEffect>()
         parts.forEach { part ->
             val mapped = when (part) {
