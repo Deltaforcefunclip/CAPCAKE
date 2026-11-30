@@ -3,16 +3,26 @@ package com.kanzz.editor
 import androidx.media3.common.util.UnstableApi
 
 /**
- * Converts the timeline mapper's segment-local effect intervals into the
- * existing GPU effect implementation. Times are local to the rendered segment.
+ * Pure, testable GPU parameters for one mapped effect slice.
+ * Timestamps are local to the segment that will be rendered.
  */
-@UnstableApi
+data class GlTransitionEffectRenderSpec(
+    val sourceClipIds: List<String>,
+    val effectMode: Float,
+    val intensity: Float,
+    val glowSpread: Float,
+    val warmth: Float,
+    val softFocus: Float,
+    val startTimeUs: Long,
+    val endTimeUs: Long
+)
+
 object GlTransitionMappedEffectRenderer {
 
-    fun build(
+    fun specs(
         mappedEffects: List<GlTransitionMappedEffect>,
         sourceClipIds: List<String>
-    ): List<DreamyGlEffect> {
+    ): List<GlTransitionEffectRenderSpec> {
         return mappedEffects.asSequence()
             .filter { it.sourceClipIds == sourceClipIds }
             .mapNotNull { mapped ->
@@ -21,25 +31,42 @@ object GlTransitionMappedEffectRenderer {
                     "Cahaya Lembut" -> 2f
                     else -> return@mapNotNull null
                 }
-                val intensity = (
-                    mapped.sourceEffect.intensity * mapped.sourceEffect.opacity
-                ).coerceIn(0f, 1f)
-                if (intensity <= 0.001f ||
-                    mapped.localStartMs < 0L ||
+                if (mapped.localStartMs < 0L ||
                     mapped.localEndMs <= mapped.localStartMs ||
                     mapped.localEndMs > Long.MAX_VALUE / 1_000L
                 ) return@mapNotNull null
+                val intensity = (
+                    mapped.sourceEffect.intensity * mapped.sourceEffect.opacity
+                ).coerceIn(0f, 1f)
+                if (intensity <= 0.001f) return@mapNotNull null
 
-                DreamyGlEffect(
-                    intensity = intensity,
-                    glowSpread = mapped.sourceEffect.glowSpread,
-                    warmth = mapped.sourceEffect.warmth,
-                    startTimeUs = mapped.localStartMs * 1_000L,
-                    endTimeUs = mapped.localEndMs * 1_000L,
+                GlTransitionEffectRenderSpec(
+                    sourceClipIds = mapped.sourceClipIds.toList(),
                     effectMode = mode,
-                    softFocus = mapped.sourceEffect.softFocus
+                    intensity = intensity,
+                    glowSpread = mapped.sourceEffect.glowSpread.coerceIn(0f, 1f),
+                    warmth = mapped.sourceEffect.warmth.coerceIn(0f, 1f),
+                    softFocus = mapped.sourceEffect.softFocus.coerceIn(0f, 1f),
+                    startTimeUs = mapped.localStartMs * 1_000L,
+                    endTimeUs = mapped.localEndMs * 1_000L
                 )
             }
             .toList()
+    }
+
+    @UnstableApi
+    fun build(
+        mappedEffects: List<GlTransitionMappedEffect>,
+        sourceClipIds: List<String>
+    ): List<DreamyGlEffect> = specs(mappedEffects, sourceClipIds).map { spec ->
+        DreamyGlEffect(
+            intensity = spec.intensity,
+            glowSpread = spec.glowSpread,
+            warmth = spec.warmth,
+            startTimeUs = spec.startTimeUs,
+            endTimeUs = spec.endTimeUs,
+            effectMode = spec.effectMode,
+            softFocus = spec.softFocus
+        )
     }
 }
