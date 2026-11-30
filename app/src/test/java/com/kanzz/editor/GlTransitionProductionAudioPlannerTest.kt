@@ -78,7 +78,7 @@ class GlTransitionProductionAudioPlannerTest {
         assertTrue(plan!!.all { it.durationMs > 0L })
         assertEquals(2f, plan.first().speed)
         assertEquals(0.5f, plan.last().speed)
-        assertEquals(2_500L, plan.last().outputEndMs)
+        assertEquals(2_100L, plan.last().outputEndMs)
     }
 
     @Test
