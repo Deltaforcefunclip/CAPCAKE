@@ -10194,40 +10194,63 @@ class MainActivity : AppCompatActivity() {
                                     )
                                 }
 
-                                // Efek Dreamy mengikuti rentang klip pada timeline utama.
-                                val effectTimelineStartMs =
-                                    glSourcePart?.projectTimelineStartMs ?: clip.timelineStartMs
-                                val effectTimelineEndMs =
-                                    effectTimelineStartMs + clip.timelineDurationMs
-                                effectClipManager.clips
-                                    .filter {
-                                        (it.effectName == "Black & White" || it.effectName == "Cahaya Lembut") &&
-                                            it.intensity * it.opacity > 0.001f
-                                    }
-                                    .forEach { effectClip ->
-                                        val overlapStart = maxOf(effectClip.startTimeMs, effectTimelineStartMs)
-                                        val overlapEnd = minOf(effectClip.endTimeMs, effectTimelineEndMs)
-                                        if (overlapEnd > overlapStart) {
-                                            val speed = clip.speed.coerceIn(0.25f, 4f)
-                                            val localStartUs = (((overlapStart - effectTimelineStartMs) / speed) * 1000.0).toLong()
-                                            val localEndUs = (((overlapEnd - effectTimelineStartMs) / speed) * 1000.0).toLong()
+                                // Untuk GL-spliced source segment gunakan hasil pemetaan
+                                // planner. Timestamp lokal sudah dihitung terhadap source
+                                // window yang dipertahankan, bukan posisi klip hasil splice.
+                                if (glSourcePart != null) {
+                                    glSourcePart.mappedEffects.forEach { mapped ->
+                                        val effectClip = mapped.sourceEffect
+                                        if (effectClip.effectName == "Black & White" ||
+                                            effectClip.effectName == "Cahaya Lembut"
+                                        ) {
                                             add(
                                                 DreamyGlEffect(
                                                     intensity = effectClip.intensity * effectClip.opacity,
                                                     glowSpread = effectClip.glowSpread,
                                                     warmth = effectClip.warmth,
-                                                    startTimeUs = localStartUs,
-                                                    endTimeUs = localEndUs,
-                                                    effectMode = when (effectClip.effectName) {
-                                                        "Black & White" -> 1f
-                                                        "Cahaya Lembut" -> 2f
-                                                        else -> 0f
-                                                    },
+                                                    startTimeUs = mapped.localStartMs * 1000L,
+                                                    endTimeUs = mapped.localEndMs * 1000L,
+                                                    effectMode = if (effectClip.effectName == "Black & White") 1f else 2f,
                                                     softFocus = effectClip.softFocus
                                                 )
                                             )
                                         }
                                     }
+                                } else {
+                                    // Jalur ekspor normal dipertahankan tanpa perubahan.
+                                    val effectTimelineStartMs = clip.timelineStartMs
+                                    val effectTimelineEndMs =
+                                        effectTimelineStartMs + clip.timelineDurationMs
+                                    effectClipManager.clips
+                                        .filter {
+                                            (it.effectName == "Black & White" || it.effectName == "Cahaya Lembut") &&
+                                                it.intensity * it.opacity > 0.001f
+                                        }
+                                        .forEach { effectClip ->
+                                            val overlapStart = maxOf(effectClip.startTimeMs, effectTimelineStartMs)
+                                            val overlapEnd = minOf(effectClip.endTimeMs, effectTimelineEndMs)
+                                            if (overlapEnd > overlapStart) {
+                                                val speed = clip.speed.coerceIn(0.25f, 4f)
+                                                val localStartUs = (((overlapStart - effectTimelineStartMs) / speed) * 1000.0).toLong()
+                                                val localEndUs = (((overlapEnd - effectTimelineStartMs) / speed) * 1000.0).toLong()
+                                                add(
+                                                    DreamyGlEffect(
+                                                        intensity = effectClip.intensity * effectClip.opacity,
+                                                        glowSpread = effectClip.glowSpread,
+                                                        warmth = effectClip.warmth,
+                                                        startTimeUs = localStartUs,
+                                                        endTimeUs = localEndUs,
+                                                        effectMode = when (effectClip.effectName) {
+                                                            "Black & White" -> 1f
+                                                            "Cahaya Lembut" -> 2f
+                                                            else -> 0f
+                                                        },
+                                                        softFocus = effectClip.softFocus
+                                                    )
+                                                )
+                                            }
+                                        }
+                                }
 
                                 // Timestamp Transformer berada pada timeline sequence (global),
                                 // bukan selalu dimulai dari nol untuk setiap item.
