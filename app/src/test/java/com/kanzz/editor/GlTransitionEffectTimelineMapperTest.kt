@@ -1,0 +1,95 @@
+package com.kanzz.editor
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class GlTransitionEffectTimelineMapperTest {
+    private fun clip(speed: Float = 1f) = VideoClip(
+        id = "clip-a",
+        sourceUri = "file:///source.mp4",
+        sourceStartMs = 1_000L,
+        durationMs = 10_000L,
+        sourceDurationMs = 10_000L,
+        timelineStartMs = 5_000L,
+        speed = speed
+    )
+
+    @Test
+    fun mapsEffectIntersectionForOutgoingRemainder() {
+        val original = clip()
+        val part = GlTransitionProductionTimelinePart.Source(
+            clip = original,
+            sourceStartMs = 1_000L,
+            sourceDurationMs = 6_000L,
+            speed = 1f,
+            outputStartMs = 0L,
+            outputEndMs = 6_000L
+        )
+        val result = GlTransitionEffectTimelineMapper.map(
+            part,
+            listOf(EffectClip(effectName = "Black & White", startTimeMs = 4_000L, durationMs = 3_000L))
+        )
+        assertNotNull(result)
+        assertEquals(1, result!!.size)
+        assertEquals(0L, result[0].localStartMs)
+        assertEquals(2_000L, result[0].localEndMs)
+        assertEquals(0L, result[0].outputStartMs)
+        assertEquals(2_000L, result[0].outputEndMs)
+    }
+
+    @Test
+    fun mapsEffectIntersectionForIncomingRemainderAtHalfSpeed() {
+        val original = clip(speed = 0.5f)
+        val part = GlTransitionProductionTimelinePart.Source(
+            clip = original,
+            sourceStartMs = 5_000L,
+            sourceDurationMs = 6_000L,
+            speed = 0.5f,
+            outputStartMs = 8_000L,
+            outputEndMs = 20_000L
+        )
+        val result = GlTransitionEffectTimelineMapper.map(
+            part,
+            listOf(EffectClip(effectName = "Cahaya Lembut", startTimeMs = 13_000L, durationMs = 8_000L))
+        )
+        assertNotNull(result)
+        assertEquals(1, result!!.size)
+        assertEquals(0L, result[0].localStartMs)
+        assertEquals(8_000L, result[0].localEndMs)
+        assertEquals(8_000L, result[0].outputStartMs)
+        assertEquals(16_000L, result[0].outputEndMs)
+    }
+
+    @Test
+    fun ignoresEffectsOutsideRetainedSourceWindow() {
+        val part = GlTransitionProductionTimelinePart.Source(
+            clip = clip(),
+            sourceStartMs = 4_000L,
+            sourceDurationMs = 2_000L,
+            speed = 1f,
+            outputStartMs = 6_000L,
+            outputEndMs = 8_000L
+        )
+        val result = GlTransitionEffectTimelineMapper.map(
+            part,
+            listOf(EffectClip(effectName = "Black & White", startTimeMs = 5_000L, durationMs = 1_000L))
+        )
+        assertNotNull(result)
+        assertEquals(0, result!!.size)
+    }
+
+    @Test
+    fun rejectsInvalidSourceWindow() {
+        val part = GlTransitionProductionTimelinePart.Source(
+            clip = clip(),
+            sourceStartMs = 9_000L,
+            sourceDurationMs = 3_000L,
+            speed = 1f,
+            outputStartMs = 0L,
+            outputEndMs = 3_000L
+        )
+        assertNull(GlTransitionEffectTimelineMapper.map(part, emptyList()))
+    }
+}
