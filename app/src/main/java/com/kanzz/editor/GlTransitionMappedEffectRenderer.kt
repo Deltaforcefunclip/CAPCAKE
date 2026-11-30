@@ -21,7 +21,8 @@ object GlTransitionMappedEffectRenderer {
 
     fun specs(
         mappedEffects: List<GlTransitionMappedEffect>,
-        sourceClipIds: List<String>
+        sourceClipIds: List<String>,
+        segmentDurationMs: Long? = null
     ): List<GlTransitionEffectRenderSpec> {
         return mappedEffects.asSequence()
             .filter { it.sourceClipIds == sourceClipIds }
@@ -33,7 +34,14 @@ object GlTransitionMappedEffectRenderer {
                 }
                 if (mapped.localStartMs < 0L ||
                     mapped.localEndMs <= mapped.localStartMs ||
-                    mapped.localEndMs > Long.MAX_VALUE / 1_000L
+                    mapped.localEndMs > Long.MAX_VALUE / 1_000L ||
+                    (segmentDurationMs != null &&
+                        (segmentDurationMs <= 0L || mapped.localEndMs > segmentDurationMs)) ||
+                    mapped.outputStartMs < mapped.localStartMs ||
+                    mapped.outputEndMs <= mapped.outputStartMs ||
+                    mapped.outputEndMs - mapped.outputStartMs !=
+                        mapped.localEndMs - mapped.localStartMs ||
+                    mapped.outputStartMs - mapped.localStartMs < 0L
                 ) return@mapNotNull null
                 val intensity = (
                     mapped.sourceEffect.intensity * mapped.sourceEffect.opacity
@@ -57,8 +65,9 @@ object GlTransitionMappedEffectRenderer {
     @UnstableApi
     fun build(
         mappedEffects: List<GlTransitionMappedEffect>,
-        sourceClipIds: List<String>
-    ): List<DreamyGlEffect> = specs(mappedEffects, sourceClipIds).map { spec ->
+        sourceClipIds: List<String>,
+        segmentDurationMs: Long? = null
+    ): List<DreamyGlEffect> = specs(mappedEffects, sourceClipIds, segmentDurationMs).map { spec ->
         DreamyGlEffect(
             intensity = spec.intensity,
             glowSpread = spec.glowSpread,
