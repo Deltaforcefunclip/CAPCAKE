@@ -10015,10 +10015,20 @@ class MainActivity : AppCompatActivity() {
                             clearGlTransitionReadyAssets()
                             overlayPreviewSuspendedForExport = false
                             handler.post { syncOverlayVideoPreview() }
+                            val rootCause = error.cause
+                            val detail = buildString {
+                                append(error.message ?: "kesalahan tidak diketahui")
+                                if (rootCause != null) {
+                                    append("\\nPenyebab: ")
+                                    append(rootCause.javaClass.simpleName)
+                                    rootCause.message?.let { append(": ").append(it) }
+                                    rootCause.cause?.message?.let { append("\\nDetail: ").append(it) }
+                                }
+                            }
                             recordPlaybackDiagnostic(
-                                "GL_TRANSITION_RENDER_FAILED ${error.javaClass.simpleName}: ${error.message}"
+                                "GL_TRANSITION_RENDER_FAILED ${error.javaClass.simpleName}: $detail"
                             )
-                            showMessage("Render GL Transition gagal: ${error.message ?: "kesalahan tidak diketahui"}")
+                            showMessage("Render GL Transition gagal: $detail")
                         }
                     }
                 )
