@@ -43,18 +43,25 @@ object GlTransitionMappedEffectRenderer {
                         mapped.localEndMs - mapped.localStartMs ||
                     mapped.outputStartMs - mapped.localStartMs < 0L
                 ) return@mapNotNull null
+                val sourceEffect = mapped.sourceEffect
+                if (!sourceEffect.intensity.isFinite() ||
+                    !sourceEffect.opacity.isFinite() ||
+                    !sourceEffect.glowSpread.isFinite() ||
+                    !sourceEffect.warmth.isFinite() ||
+                    !sourceEffect.softFocus.isFinite()
+                ) return@mapNotNull null
                 val intensity = (
-                    mapped.sourceEffect.intensity * mapped.sourceEffect.opacity
+                    sourceEffect.intensity * sourceEffect.opacity
                 ).coerceIn(0f, 1f)
-                if (intensity <= 0.001f) return@mapNotNull null
+                if (!intensity.isFinite() || intensity <= 0.001f) return@mapNotNull null
 
                 GlTransitionEffectRenderSpec(
                     sourceClipIds = mapped.sourceClipIds.toList(),
                     effectMode = mode,
                     intensity = intensity,
-                    glowSpread = mapped.sourceEffect.glowSpread.coerceIn(0f, 1f),
-                    warmth = mapped.sourceEffect.warmth.coerceIn(0f, 1f),
-                    softFocus = mapped.sourceEffect.softFocus.coerceIn(0f, 1f),
+                    glowSpread = sourceEffect.glowSpread.coerceIn(0f, 1f),
+                    warmth = sourceEffect.warmth.coerceIn(0f, 1f),
+                    softFocus = sourceEffect.softFocus.coerceIn(0f, 1f),
                     startTimeUs = mapped.localStartMs * 1_000L,
                     endTimeUs = mapped.localEndMs * 1_000L
                 )
