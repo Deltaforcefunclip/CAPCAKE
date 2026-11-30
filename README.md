@@ -34,3 +34,5 @@ Ini adalah MVP awal, bukan pengganti editor video penuh seperti CapCut. Media3 T
 
 ## Persistent APK signing
 GitHub Actions can use the repository secrets `CAPCAKE_KEYSTORE_BASE64`, `CAPCAKE_KEYSTORE_PASSWORD`, `CAPCAKE_KEY_ALIAS`, and `CAPCAKE_KEY_PASSWORD` to sign debug APKs with the persistent CAPCAKE upload key. Keep the keystore backed up securely; do not regenerate it for future updates.
+
+<!-- CI trigger: verify persistent signing secret after correction -->
