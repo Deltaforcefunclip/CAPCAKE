@@ -416,6 +416,66 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
                     vec4 zoomFrom = fitSample(sOutgoing, zoomUv, uOutgoingAspect, uOutgoingMatrix, uOutgoingTransform);
                     vec4 zoomTo = fitSample(sIncoming, zoomUv, uIncomingAspect, uIncomingMatrix, uIncomingTransform);
                     gl_FragColor = mix(zoomFrom, zoomTo, p);
+                } else if (uTransitionType == 4) {
+                    float edge = 0.5 + 0.12 * sin(vTexCoord.x * 18.0) + 0.025 * sin(vTexCoord.x * 73.0);
+                    float travel = 1.15 * p * p;
+                    vec4 upper = fitSample(sOutgoing, vec2(vTexCoord.x, clamp(vTexCoord.y - travel, 0.0, 1.0)), uOutgoingAspect, uOutgoingMatrix, uOutgoingTransform);
+                    vec4 lower = fitSample(sOutgoing, vec2(vTexCoord.x, clamp(vTexCoord.y + travel, 0.0, 1.0)), uOutgoingAspect, uOutgoingMatrix, uOutgoingTransform);
+                    float reveal = smoothstep(edge - 0.015, edge + 0.015, vTexCoord.y);
+                    gl_FragColor = mix(mix(lower, upper, reveal), toColor, smoothstep(0.82, 1.0, p));
+                } else if (uTransitionType == 5) {
+                    float lum = dot(toColor.rgb, vec3(0.299, 0.587, 0.114));
+                    float band = floor(lum * 5.0) / 5.0;
+                    float stagger = clamp(p * 1.55 - band * 0.72, 0.0, 1.0);
+                    float lift = (1.0 - stagger) * (0.18 + 0.22 * band);
+                    vec2 q = vec2(vTexCoord.x, clamp(vTexCoord.y - lift, 0.0, 1.0));
+                    vec4 sheet = fitSample(sIncoming, q, uIncomingAspect, uIncomingMatrix, uIncomingTransform);
+                    vec3 paper = mix(vec3(0.22 + 0.78 * band), sheet.rgb, 0.68);
+                    gl_FragColor = mix(fromColor, vec4(paper, sheet.a), smoothstep(band - 0.12, band + 0.12, p));
+                    gl_FragColor = mix(gl_FragColor, toColor, smoothstep(0.72, 1.0, p));
+                } else if (uTransitionType == 6) {
+                    float h = 1.0 - abs(2.0 * p - 1.0);
+                    float shift = p < 0.5 ? h * 0.48 : -h * 0.48;
+                    float blur = 0.015 + 0.12 * h;
+                    vec4 sum = vec4(0.0);
+                    for (int i = 0; i < 12; i++) {
+                        float offset = (float(i) / 11.0 - 0.5) * blur;
+                        vec2 q = clamp(vTexCoord + vec2(shift + offset, 0.0), 0.0, 1.0);
+                        vec4 a = fitSample(sOutgoing, q, uOutgoingAspect, uOutgoingMatrix, uOutgoingTransform);
+                        vec4 b = fitSample(sIncoming, q, uIncomingAspect, uIncomingMatrix, uIncomingTransform);
+                        sum += mix(a, b, step(0.5, p));
+                    }
+                    gl_FragColor = sum / 12.0;
+                } else if (uTransitionType == 7) {
+                    float d = distance(fromColor.rgb, toColor.rgb);
+                    gl_FragColor = mix(mix(fromColor, toColor, step(d, p * 1.75)), toColor, pow(p, 5.0));
+                } else if (uTransitionType == 8) {
+                    float opening = smoothstep(0.0, 1.0, p);
+                    float side = abs(vTexCoord.x - 0.5);
+                    float visible = 1.0 - smoothstep(0.5 * (1.0 - opening) - 0.006, 0.5 * (1.0 - opening) + 0.006, side);
+                    vec2 zoomUv = (vTexCoord - vec2(0.5)) * (1.0 + 0.7 * (1.0 - p)) + vec2(0.5);
+                    vec4 incoming = fitSample(sIncoming, clamp(zoomUv, 0.0, 1.0), uIncomingAspect, uIncomingMatrix, uIncomingTransform);
+                    gl_FragColor = mix(incoming, fromColor, visible);
+                } else if (uTransitionType == 9) {
+                    float zf = smoothstep(0.0, 1.0, p * 2.0);
+                    float zt = smoothstep(0.0, 1.0, (1.0 - p) * 2.0);
+                    vec2 aUv = (vTexCoord - 0.5) * (1.0 - zf) + 0.5;
+                    vec2 bUv = (vTexCoord - 0.5) * (1.0 - zt) + 0.5;
+                    vec4 a = fitSample(sOutgoing, clamp(aUv, 0.0, 1.0), uOutgoingAspect, uOutgoingMatrix, uOutgoingTransform);
+                    vec4 b = fitSample(sIncoming, clamp(bUv, 0.0, 1.0), uIncomingAspect, uIncomingMatrix, uIncomingTransform);
+                    gl_FragColor = mix(a, b, smoothstep(0.4, 0.6, p));
+                } else if (uTransitionType == 10) {
+                    float zoom = smoothstep(0.0, 0.8, p);
+                    vec2 q = (vTexCoord - 0.5) * (1.0 - zoom) + 0.5;
+                    vec4 a = fitSample(sOutgoing, clamp(q, 0.0, 1.0), uOutgoingAspect, uOutgoingMatrix, uOutgoingTransform);
+                    gl_FragColor = mix(a, toColor, smoothstep(0.6, 1.0, p));
+                } else if (uTransitionType == 11) {
+                    float lum = dot(fromColor.rgb, vec3(0.299, 0.587, 0.114));
+                    float rise = 1.08 * p * p * (1.6 - 0.6 * p);
+                    float sink = 1.08 * p * p * p * (2.0 - p);
+                    vec4 light = fitSample(sOutgoing, vec2(vTexCoord.x, clamp(vTexCoord.y - rise, 0.0, 1.0)), uOutgoingAspect, uOutgoingMatrix, uOutgoingTransform);
+                    vec4 dark = fitSample(sOutgoing, vec2(vTexCoord.x, clamp(vTexCoord.y + sink, 0.0, 1.0)), uOutgoingAspect, uOutgoingMatrix, uOutgoingTransform);
+                    gl_FragColor = mix(toColor, mix(dark, light, smoothstep(0.45, 0.55, lum)), 1.0 - smoothstep(0.85, 1.0, p));
                 } else {
                     gl_FragColor = mix(fromColor, toColor, p);
                 }
