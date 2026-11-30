@@ -28,7 +28,8 @@ sealed class GlTransitionProductionTimelinePart {
 
 data class GlTransitionProductionTimeline(
     val parts: List<GlTransitionProductionTimelinePart>,
-    val durationMs: Long
+    val durationMs: Long,
+    val mappedEffects: List<GlTransitionMappedEffect> = emptyList()
 ) {
     val isContiguous: Boolean
         get() = parts.isNotEmpty() &&
@@ -46,7 +47,8 @@ data class GlTransitionProductionTimeline(
 object GlTransitionProductionTimelinePlanner {
     fun plan(
         clips: List<VideoClip>,
-        edits: List<GlTransitionProductionEdit>
+        edits: List<GlTransitionProductionEdit>,
+        effects: List<EffectClip> = emptyList()
     ): GlTransitionProductionTimeline? {
         if (clips.isEmpty()) return null
         val editsByOutgoingId = edits.associateBy { it.outgoingClip.id }
@@ -194,7 +196,20 @@ object GlTransitionProductionTimelinePlanner {
             index += 2
         }
 
-        val result = GlTransitionProductionTimeline(parts, outputCursorMs)
+        // Effects are currently mapped only onto source-backed portions.
+        // Their coverage over rendered transition frames is intentionally left
+        // unresolved until the GL renderer can composite project effects itself.
+        val mappedEffects = mutableListOf<GlTransitionMappedEffect>()
+        parts.filterIsInstance<GlTransitionProductionTimelinePart.Source>().forEach { sourcePart ->
+            val mapped = GlTransitionEffectTimelineMapper.map(sourcePart, effects) ?: return null
+            mappedEffects += mapped
+        }
+
+        val result = GlTransitionProductionTimeline(
+            parts = parts,
+            durationMs = outputCursorMs,
+            mappedEffects = mappedEffects
+        )
         return result.takeIf { it.isContiguous }
     }
 }
