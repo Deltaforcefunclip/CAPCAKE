@@ -55,6 +55,51 @@ class GlTransitionProductionTimelinePlannerTest {
         assertEquals(1_600L, result.parts[3].outputStartMs)
     }
 
+
+    @Test
+    fun mapsOneEffectContinuouslyAcrossBeforeTransitionAndIncomingRemainder() {
+        val outgoing = clip("out", 0L)
+        val incoming = clip("in", 1_000L)
+        val effect = EffectClip(
+            effectName = "Black & White",
+            startTimeMs = 500L,
+            durationMs = 600L,
+            opacity = 0.7f,
+            intensity = 0.8f
+        )
+
+        val result = GlTransitionProductionTimelinePlanner.plan(
+            listOf(outgoing, incoming),
+            listOf(fade(outgoing, incoming)),
+            listOf(effect)
+        )
+
+        assertNotNull(result)
+        val mapped = result!!.mappedEffects
+        assertEquals(3, mapped.size)
+
+        // Outgoing pre-roll: project 500..600 -> output 500..600.
+        assertEquals(listOf("out"), mapped[0].sourceClipIds)
+        assertEquals(500L, mapped[0].outputStartMs)
+        assertEquals(600L, mapped[0].outputEndMs)
+
+        // Rendered transition: project 600..1,000 -> output 600..1,000.
+        assertEquals(listOf("out", "in"), mapped[1].sourceClipIds)
+        assertEquals(0L, mapped[1].localStartMs)
+        assertEquals(400L, mapped[1].localEndMs)
+        assertEquals(600L, mapped[1].outputStartMs)
+        assertEquals(1_000L, mapped[1].outputEndMs)
+
+        // Incoming remainder starts at the incoming clip cut (1,000 ms),
+        // not at source-offset-derived project time (1,400 ms).
+        assertEquals(listOf("in"), mapped[2].sourceClipIds)
+        assertEquals(0L, mapped[2].localStartMs)
+        assertEquals(100L, mapped[2].localEndMs)
+        assertEquals(1_000L, mapped[2].outputStartMs)
+        assertEquals(1_100L, mapped[2].outputEndMs)
+        assertEquals(effect.intensity, mapped[2].sourceEffect.intensity)
+    }
+
     @Test
     fun supportsFadeAtBeginningWithoutOutgoingPreroll() {
         val a = clip("a", 0L, 400L)
