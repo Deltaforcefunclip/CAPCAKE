@@ -51,13 +51,16 @@ jobs:
       # signatures stable across ephemeral GitHub runners. PRs without secrets
       # intentionally fall back to the standard debug signing key.
       - name: Configure persistent APK signing
-        if: ${{ secrets.CAPCAKE_KEYSTORE_BASE64 != '' }}
         env:
           CAPCAKE_KEYSTORE_BASE64: ${{ secrets.CAPCAKE_KEYSTORE_BASE64 }}
           CAPCAKE_KEYSTORE_PASSWORD: ${{ secrets.CAPCAKE_KEYSTORE_PASSWORD }}
           CAPCAKE_KEY_ALIAS: ${{ secrets.CAPCAKE_KEY_ALIAS }}
           CAPCAKE_KEY_PASSWORD: ${{ secrets.CAPCAKE_KEY_PASSWORD }}
         run: |
+          if [ -z "$CAPCAKE_KEYSTORE_BASE64" ]; then
+            echo "Persistent signing secrets are not configured; using the default debug key."
+            exit 0
+          fi
           test -n "$CAPCAKE_KEYSTORE_PASSWORD"
           test -n "$CAPCAKE_KEY_ALIAS"
           test -n "$CAPCAKE_KEY_PASSWORD"
