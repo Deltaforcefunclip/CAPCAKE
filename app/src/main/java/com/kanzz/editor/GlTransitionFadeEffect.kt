@@ -23,7 +23,8 @@ import androidx.media3.effect.GlShaderProgram
 @UnstableApi
 class GlTransitionFadeEffect(
     private val transitionStartUs: Long,
-    private val transitionEndUs: Long
+    private val transitionEndUs: Long,
+    private val transitionName: String = "Fade"
 ) : GlEffect {
 
     override fun isNoOp(inputWidth: Int, inputHeight: Int): Boolean =
@@ -35,7 +36,7 @@ class GlTransitionFadeEffect(
             "GL transition end must be after start"
         }
         return GlTransitionFadeShaderProgram(
-            context, useHdr, transitionStartUs, transitionEndUs
+            context, useHdr, transitionStartUs, transitionEndUs, transitionName
         )
     }
 }
@@ -45,13 +46,14 @@ private class GlTransitionFadeShaderProgram(
     context: Context,
     useHdr: Boolean,
     private val transitionStartUs: Long,
-    private val transitionEndUs: Long
+    private val transitionEndUs: Long,
+    private val transitionName: String
 ) : BaseGlShaderProgram(useHdr, 3) {
 
     private val program = GlProgram(
         context,
         "shaders/vertex_shader.glsl",
-        "transitions/gl_transition_fade.glsl"
+        shaderAssetFor(transitionName)
     )
 
     init {
@@ -109,4 +111,12 @@ private class GlTransitionFadeShaderProgram(
             throw VideoFrameProcessingException(e)
         }
     }
+}
+
+
+/** Selects only shaders with the shared packed-frame input/output contract. */
+private fun shaderAssetFor(name: String): String = when (name) {
+    "Fade" -> "transitions/gl_transition_fade.glsl"
+    "DirectionalWipe" -> "transitions/gl_transition_directional_wipe.glsl"
+    else -> throw IllegalArgumentException("Unsupported GL transition shader: $name")
 }
