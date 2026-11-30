@@ -207,7 +207,8 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
             val segments = requireNotNull(GlTransitionRenderSegmentPlanner.plan(outgoing, incoming, plan))
             val size = resolveOutputSize(from)
             // Keep the intermediate GL transition at its native/default cadence. Applying target-FPS
-            // aggregation here can trigger Media3 frame-processing errors before final assembly.\n            val first = GlTransitionFadeComposition.buildForAdjacentClips(outgoing, incoming, size.first, size.second, plan.durationMs)
+            // aggregation here can trigger Media3 frame-processing errors before final assembly.
+            val first = GlTransitionFadeComposition.buildForAdjacentClips(outgoing, incoming, size.first, size.second, plan.durationMs)
             val second = GlTransitionThreeSegmentComposition.build(outgoing, incoming, plan, segments, Uri.fromFile(transitionFile), size.first, size.second, preserveAudio, targetFps)
             fun launchStage(comp: androidx.media3.transformer.Composition, file: File, label: String, applyTargetFps: Boolean, next: () -> Unit) {
                 val listener = object : Transformer.Listener {
