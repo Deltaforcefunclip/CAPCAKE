@@ -163,7 +163,9 @@ object GlTransitionFadeComposition {
         outputHeight: Int,
         requestedDurationMs: Long,
         targetFps: Int? = null,
-        mappedEffects: List<GlTransitionMappedEffect> = emptyList()
+        mappedEffects: List<GlTransitionMappedEffect> = emptyList(),
+        outgoingGeometry: GlTransitionClipGeometrySpec? = null,
+        incomingGeometry: GlTransitionClipGeometrySpec? = null
     ): Composition {
         val transition = VideoTransition(
             leftClipId = outgoing.id,
@@ -203,7 +205,9 @@ object GlTransitionFadeComposition {
             targetFps = targetFps,
             mappedEffects = mappedEffects,
             outgoingClipId = outgoing.id,
-            incomingClipId = incoming.id
+            incomingClipId = incoming.id,
+            outgoingGeometry = outgoingGeometry,
+            incomingGeometry = incomingGeometry
         )
     }
 }
