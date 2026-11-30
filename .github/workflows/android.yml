@@ -47,6 +47,28 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/app/src/main/assets/models/rife-v4.6"
           cp -r /tmp/rife/models/rife-v4.6/* "$GITHUB_WORKSPACE/app/src/main/assets/models/rife-v4.6/"
 
+      # Configure these four repository Actions secrets once to make APK
+      # signatures stable across ephemeral GitHub runners. PRs without secrets
+      # intentionally fall back to the standard debug signing key.
+      - name: Configure persistent APK signing
+        if: ${{ secrets.CAPCAKE_KEYSTORE_BASE64 != '' }}
+        env:
+          CAPCAKE_KEYSTORE_BASE64: ${{ secrets.CAPCAKE_KEYSTORE_BASE64 }}
+          CAPCAKE_KEYSTORE_PASSWORD: ${{ secrets.CAPCAKE_KEYSTORE_PASSWORD }}
+          CAPCAKE_KEY_ALIAS: ${{ secrets.CAPCAKE_KEY_ALIAS }}
+          CAPCAKE_KEY_PASSWORD: ${{ secrets.CAPCAKE_KEY_PASSWORD }}
+        run: |
+          test -n "$CAPCAKE_KEYSTORE_PASSWORD"
+          test -n "$CAPCAKE_KEY_ALIAS"
+          test -n "$CAPCAKE_KEY_PASSWORD"
+          mkdir -p "$RUNNER_TEMP/capcake-signing"
+          echo "$CAPCAKE_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/capcake-signing/capcake-release.jks"
+          test -s "$RUNNER_TEMP/capcake-signing/capcake-release.jks"
+          echo "CAPCAKE_SIGNING_STORE_FILE=$RUNNER_TEMP/capcake-signing/capcake-release.jks" >> "$GITHUB_ENV"
+          echo "CAPCAKE_SIGNING_STORE_PASSWORD=$CAPCAKE_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "CAPCAKE_SIGNING_KEY_ALIAS=$CAPCAKE_KEY_ALIAS" >> "$GITHUB_ENV"
+          echo "CAPCAKE_SIGNING_KEY_PASSWORD=$CAPCAKE_KEY_PASSWORD" >> "$GITHUB_ENV"
+
       - name: Run unit tests
         run: gradle testDebugUnitTest
       - name: Build Debug APK
