@@ -33,9 +33,10 @@ class GlTransitionClipGeometryTest {
         assertEquals(90f, spec.rotationDegrees, 0.0001f)
         assertEquals(0.24f, spec.translateX, 0.0001f)
         assertEquals(0.24f, spec.translateY, 0.0001f)
+        // The production matrix compensates for non-square frame aspect.
         assertEquals(0f, spec.matrixValues[0], 0.0001f)
-        assertEquals(1.5f, spec.matrixValues[1], 0.0001f)
-        assertEquals(-1.5f, spec.matrixValues[3], 0.0001f)
+        assertEquals(0.75f, spec.matrixValues[1], 0.0001f)
+        assertEquals(-3f, spec.matrixValues[3], 0.0001f)
         assertFalse(spec.appliesCanvasCrop)
     }
 
@@ -54,8 +55,8 @@ class GlTransitionClipGeometryTest {
 
         assertEquals(1.8f, spec.scale, 0.0001f)
         assertEquals(15f, spec.rotationDegrees, 0.0001f)
-        assertEquals(0.1f, spec.cropLeft, 0.0001f)
-        assertEquals(-0.1f, spec.cropRight, 0.0001f)
+        assertEquals(-0.5f, spec.cropLeft, 0.0001f)
+        assertEquals(0.5f, spec.cropRight, 0.0001f)
         assertEquals(-1f, spec.cropBottom, 0.0001f)
         assertEquals(1f, spec.cropTop, 0.0001f)
         assertTrue(spec.appliesCanvasCrop)
