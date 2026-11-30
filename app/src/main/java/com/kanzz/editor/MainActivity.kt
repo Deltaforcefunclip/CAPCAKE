@@ -10252,6 +10252,9 @@ class MainActivity : AppCompatActivity() {
                     .build()
             }
         } catch (error: Exception) {
+            clearGlTransitionReadyAssets()
+            overlayPreviewSuspendedForExport = false
+            handler.post { syncOverlayVideoPreview() }
             showMessage("Tidak dapat menyiapkan klip ekspor: ${error.message}")
             return
         }
