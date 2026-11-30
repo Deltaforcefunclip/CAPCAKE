@@ -1,7 +1,7 @@
 package com.kanzz.editor
 
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GlTransitionProductionAudioSequenceBuilderTest {
@@ -38,17 +38,17 @@ class GlTransitionProductionAudioSequenceBuilderTest {
     }
 
     @Test
-    fun buildsOneAudioSequenceForContiguousSourceParts() {
-        assertNotNull(GlTransitionProductionAudioSequenceBuilder.build(parts()))
+    fun acceptsContiguousAudioPlan() {
+        assertTrue(GlTransitionProductionAudioSequenceBuilder.isValidPlan(parts()))
     }
 
     @Test
     fun rejectsEmptyOrDiscontinuousAudioPlan() {
-        assertNull(GlTransitionProductionAudioSequenceBuilder.build(emptyList()))
+        assertFalse(GlTransitionProductionAudioSequenceBuilder.isValidPlan(emptyList()))
         val broken = parts().mapIndexed { index, part ->
             if (index == 1) part.copy(outputStartMs = 501L) else part
         }
-        assertNull(GlTransitionProductionAudioSequenceBuilder.build(broken))
+        assertFalse(GlTransitionProductionAudioSequenceBuilder.isValidPlan(broken))
     }
 
     @Test
@@ -56,11 +56,11 @@ class GlTransitionProductionAudioSequenceBuilderTest {
         val invalidRange = parts().mapIndexed { index, part ->
             if (index == 0) part.copy(sourceStartMs = Long.MAX_VALUE - 2L) else part
         }
-        assertNull(GlTransitionProductionAudioSequenceBuilder.build(invalidRange))
+        assertFalse(GlTransitionProductionAudioSequenceBuilder.isValidPlan(invalidRange))
 
         val invalidSpeed = parts().mapIndexed { index, part ->
             if (index == 0) part.copy(speed = Float.NaN) else part
         }
-        assertNull(GlTransitionProductionAudioSequenceBuilder.build(invalidSpeed))
+        assertFalse(GlTransitionProductionAudioSequenceBuilder.isValidPlan(invalidSpeed))
     }
 }
