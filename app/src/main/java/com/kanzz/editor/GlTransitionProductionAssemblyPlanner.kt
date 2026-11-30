@@ -62,7 +62,12 @@ object GlTransitionProductionAssemblyPlanner {
 
         val requestByAsset = requests.associateBy { it.assetKey }
         if (requestByAsset.size != requests.size ||
-            requests.any { it.assetKey !in completedAssetKeys }
+            requests.any {
+                it.assetKey.isBlank() ||
+                    it.outputWidth < 2 || it.outputHeight < 2 ||
+                    it.durationMs <= 0L ||
+                    it.assetKey !in completedAssetKeys
+            }
         ) return null
 
         val requestByTransition = requests.associateBy {
@@ -92,10 +97,19 @@ object GlTransitionProductionAssemblyPlanner {
                 is GlTransitionProductionTimelinePart.RenderedTransition -> {
                     val key = part.edit.outgoingClip.id to part.edit.incomingClip.id
                     val request = requestByTransition[key] ?: return null
+                    val expectedEffects = timeline.mappedEffects.filter { effect ->
+                        effect.sourceClipIds == listOf(
+                            part.edit.outgoingClip.id,
+                            part.edit.incomingClip.id
+                        ) &&
+                            effect.outputStartMs >= part.outputStartMs &&
+                            effect.outputEndMs <= part.outputEndMs
+                    }
                     if (request.edit != part.edit ||
                         request.outputStartMs != part.outputStartMs ||
                         request.outputEndMs != part.outputEndMs ||
                         request.durationMs != part.durationMs ||
+                        request.mappedEffects != expectedEffects ||
                         request.assetKey !in completedAssetKeys
                     ) return null
                     assembly += GlTransitionProductionAssemblyPart.Transition(
