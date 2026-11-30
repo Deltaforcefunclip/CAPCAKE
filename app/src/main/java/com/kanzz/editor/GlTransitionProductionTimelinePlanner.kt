@@ -87,6 +87,18 @@ object GlTransitionProductionTimelinePlanner {
                 edit.exportPlan.incomingSpeed != incoming.speed ||
                 edit.renderSegments.transition.durationMs != edit.exportPlan.durationMs ||
                 edit.renderSegments.transition.mode != GlTransitionFrameMode.PACKED_TRANSITION ||
+                edit.renderSegments.transition.timelineStartMs != edit.exportPlan.timelineStartMs ||
+                edit.renderSegments.transition.timelineEndMs != edit.exportPlan.timelineEndMs ||
+                edit.renderSegments.transition.outgoingSourceStartMs !=
+                    edit.exportPlan.outgoingSourceStartMs ||
+                edit.renderSegments.transition.outgoingSourceDurationMs !=
+                    edit.exportPlan.outgoingSourceDurationMs ||
+                edit.renderSegments.transition.outgoingSpeed != edit.exportPlan.outgoingSpeed ||
+                edit.renderSegments.transition.incomingSourceStartMs !=
+                    edit.exportPlan.incomingSourceStartMs ||
+                edit.renderSegments.transition.incomingSourceDurationMs !=
+                    edit.exportPlan.incomingSourceDurationMs ||
+                edit.renderSegments.transition.incomingSpeed != edit.exportPlan.incomingSpeed ||
                 !edit.renderSegments.isContiguous
             ) return null
 
