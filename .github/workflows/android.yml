@@ -62,7 +62,19 @@ jobs:
           mkdir -p "$RUNNER_TEMP/capcake-signing"
           printf '%s' "$CAPCAKE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/capcake-signing/capcake-release.jks"
           test -s "$RUNNER_TEMP/capcake-signing/capcake-release.jks"
-          keytool -list -keystore "$RUNNER_TEMP/capcake-signing/capcake-release.jks" -storepass "$CAPCAKE_KEYSTORE_PASSWORD" -alias "$CAPCAKE_KEY_ALIAS" > /dev/null
+          KEYSTORE_FILE="$RUNNER_TEMP/capcake-signing/capcake-release.jks"
+          echo "Checking keystore password..."
+          if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$CAPCAKE_KEYSTORE_PASSWORD" > /dev/null 2>"$RUNNER_TEMP/capcake-signing/keytool-store.err"; then
+            echo "::error::Keystore password verification failed. Check CAPCAKE_KEYSTORE_PASSWORD against the password used when creating the local JKS."
+            cat "$RUNNER_TEMP/capcake-signing/keytool-store.err"
+            exit 1
+          fi
+          echo "Keystore password verified. Checking alias: $CAPCAKE_KEY_ALIAS"
+          if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$CAPCAKE_KEYSTORE_PASSWORD" -alias "$CAPCAKE_KEY_ALIAS" > /dev/null 2>"$RUNNER_TEMP/capcake-signing/keytool-alias.err"; then
+            echo "::error::Keystore alias verification failed. Check CAPCAKE_KEY_ALIAS; expected alias must match the local JKS."
+            cat "$RUNNER_TEMP/capcake-signing/keytool-alias.err"
+            exit 1
+          fi
           echo "Persistent CAPCAKE signing keystore loaded and alias verified."
           echo "CAPCAKE_SIGNING_STORE_FILE=$RUNNER_TEMP/capcake-signing/capcake-release.jks" >> "$GITHUB_ENV"
           echo "CAPCAKE_SIGNING_STORE_PASSWORD=$CAPCAKE_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
