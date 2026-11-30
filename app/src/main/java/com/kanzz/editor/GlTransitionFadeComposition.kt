@@ -2,6 +2,9 @@ package com.kanzz.editor
 
 import androidx.media3.common.C
 import android.net.Uri
+import android.graphics.Matrix
+import androidx.media3.effect.Crop
+import androidx.media3.effect.MatrixTransformation
 import androidx.media3.common.MediaItem
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.OverlaySettings
@@ -42,7 +45,9 @@ object GlTransitionFadeComposition {
         targetFps: Int? = null,
         mappedEffects: List<GlTransitionMappedEffect> = emptyList(),
         outgoingClipId: String = "",
-        incomingClipId: String = ""
+        incomingClipId: String = "",
+        outgoingGeometry: GlTransitionClipGeometrySpec? = null,
+        incomingGeometry: GlTransitionClipGeometrySpec? = null
     ): Composition {
         require(outputWidth >= 2 && outputHeight >= 2 &&
             outputWidth <= Int.MAX_VALUE / 2
@@ -67,26 +72,51 @@ object GlTransitionFadeComposition {
 
         // Normalize both sources before packing so different source dimensions
         // and aspect ratios cannot produce uneven or incorrectly positioned halves.
-        fun normalizeToTransitionFrame() = Effects(
+        fun normalizeToTransitionFrame(geometry: GlTransitionClipGeometrySpec?) = Effects(
             emptyList(),
-            listOf(
-                Presentation.createForWidthAndHeight(
-                    outputWidth,
-                    outputHeight,
-                    Presentation.LAYOUT_SCALE_TO_FIT
+            buildList {
+                add(
+                    Presentation.createForWidthAndHeight(
+                        outputWidth,
+                        outputHeight,
+                        Presentation.LAYOUT_SCALE_TO_FIT
+                    )
                 )
-            )
+                if (geometry != null) {
+                    require(geometry.matrixValues.size == 9 &&
+                        geometry.matrixValues.all { it.isFinite() } &&
+                        geometry.frameAspect > 0f && geometry.outputAspect > 0f
+                    ) { "Invalid GL transition clip geometry" }
+                    val matrix = Matrix().apply {
+                        setValues(geometry.matrixValues)
+                    }
+                    add(MatrixTransformation { Matrix(matrix) })
+                    if (geometry.appliesCanvasCrop) {
+                        require(geometry.cropLeft < geometry.cropRight &&
+                            geometry.cropBottom < geometry.cropTop
+                        ) { "Invalid GL transition canvas crop" }
+                        add(
+                            Crop(
+                                geometry.cropLeft,
+                                geometry.cropRight,
+                                geometry.cropBottom,
+                                geometry.cropTop
+                            )
+                        )
+                    }
+                }
+            }
         )
 
         val outgoingItem = EditedMediaItem.Builder(outgoing)
             .setRemoveAudio(true)
             .setSpeed(speedProvider(outgoingSpeed))
-            .setEffects(normalizeToTransitionFrame())
+            .setEffects(normalizeToTransitionFrame(outgoingGeometry))
             .build()
         val incomingItem = EditedMediaItem.Builder(incoming)
             .setRemoveAudio(true)
             .setSpeed(speedProvider(incomingSpeed))
-            .setEffects(normalizeToTransitionFrame())
+            .setEffects(normalizeToTransitionFrame(incomingGeometry))
             .build()
 
         val outgoingSequence = EditedMediaItemSequence.Builder(
