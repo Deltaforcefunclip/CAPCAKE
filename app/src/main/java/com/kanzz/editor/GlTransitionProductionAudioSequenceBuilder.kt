@@ -10,7 +10,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.Effects
-import androidx.media3.common.SpeedProvider
+import androidx.media3.common.audio.SpeedProvider
 import kotlin.math.abs
 
 /**
