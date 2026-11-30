@@ -36,7 +36,8 @@ object GlTransitionThreeSegmentComposition {
         outputWidth: Int,
         outputHeight: Int,
         preserveAudio: Boolean = false,
-        targetFps: Int? = null
+        targetFps: Int? = null,
+        mappedEffects: List<GlTransitionMappedEffect> = emptyList()
     ): Composition {
         require(targetFps == null || targetFps in 1..120) { "Target FPS must be between 1 and 120" }
         require(outputWidth >= 2 && outputHeight >= 2) {
@@ -62,7 +63,8 @@ object GlTransitionThreeSegmentComposition {
             uri: Uri,
             sourceStartMs: Long,
             sourceDurationMs: Long,
-            speed: Float
+            speed: Float,
+            sourceClipId: String
         ): EditedMediaItem {
             require(sourceStartMs >= 0L && sourceDurationMs > 0L) {
                 "Invalid source range for GL transition segment"
@@ -79,7 +81,13 @@ object GlTransitionThreeSegmentComposition {
             return EditedMediaItem.Builder(mediaItem)
                 .setRemoveAudio(true)
                 .setSpeed(speedProvider(speed))
-                .setEffects(normalizeEffects(outputWidth, outputHeight))
+                .setEffects(
+                    normalizeEffects(
+                        outputWidth,
+                        outputHeight,
+                        GlTransitionMappedEffectRenderer.build(mappedEffects, listOf(sourceClipId))
+                    )
+                )
                 .build()
         }
 
@@ -90,14 +98,24 @@ object GlTransitionThreeSegmentComposition {
                     Uri.parse(outgoing.sourceUri),
                     requireNotNull(segment.outgoingSourceStartMs),
                     requireNotNull(segment.outgoingSourceDurationMs),
-                    requireNotNull(segment.outgoingSpeed)
+                    requireNotNull(segment.outgoingSpeed),
+                    outgoing.id
                 )
             )
         }
 
         val transitionItem = EditedMediaItem.Builder(MediaItem.fromUri(transitionUri))
             .setRemoveAudio(true)
-            .setEffects(normalizeEffects(outputWidth, outputHeight))
+            .setEffects(
+                normalizeEffects(
+                    outputWidth,
+                    outputHeight,
+                    GlTransitionMappedEffectRenderer.build(
+                        mappedEffects,
+                        listOf(outgoing.id, incoming.id)
+                    )
+                )
+            )
             .build()
         sequence.addItem(transitionItem)
 
@@ -107,7 +125,8 @@ object GlTransitionThreeSegmentComposition {
                     Uri.parse(incoming.sourceUri),
                     requireNotNull(segment.incomingSourceStartMs),
                     requireNotNull(segment.incomingSourceDurationMs),
-                    requireNotNull(segment.incomingSpeed)
+                    requireNotNull(segment.incomingSpeed),
+                    incoming.id
                 )
             )
         }
@@ -187,7 +206,11 @@ object GlTransitionThreeSegmentComposition {
         return buildComposition(listOf(videoSequence, audioSequence.build()))
     }
 
-    private fun normalizeEffects(width: Int, height: Int) = Effects(
+    private fun normalizeEffects(
+        width: Int,
+        height: Int,
+        segmentEffects: List<androidx.media3.effect.GlEffect> = emptyList()
+    ) = Effects(
         emptyList(),
         listOf(
             Presentation.createForWidthAndHeight(
@@ -195,6 +218,6 @@ object GlTransitionThreeSegmentComposition {
                 height,
                 Presentation.LAYOUT_SCALE_TO_FIT
             )
-        )
+        ) + segmentEffects
     )
 }
