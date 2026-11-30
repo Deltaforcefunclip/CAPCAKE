@@ -108,7 +108,9 @@ vec4 transition(vec2 uv) {
   }
 
   vec4 color = getFromColor(uv);
-  for (float k = 0.0; k < MAX_LAYERS; k += 1.0) {
+  // GLSL ES 1.00 requires a compile-time-bounded integer loop index.
+  for (int layer = 0; layer < 8; layer++) {
+    float k = float(layer);
     if (k < n) {
       float t = clamp((progress - k * spacing) / slide, 0.0, 1.0);
       if (t > 0.0) {
