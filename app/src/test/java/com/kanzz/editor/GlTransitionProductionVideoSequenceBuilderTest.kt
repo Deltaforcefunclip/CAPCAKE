@@ -94,8 +94,18 @@ class GlTransitionProductionVideoSequenceBuilderTest {
     )
 
     private fun edit(outgoing: VideoClip, incoming: VideoClip): GlTransitionProductionEdit {
-        val exportPlan = GlTransitionExportPlanner.plan(outgoing, incoming, 400L)
-            ?: error("Invalid transition fixture")
-        return GlTransitionProductionEdit(outgoing, incoming, exportPlan)
+        val transition = VideoTransition(
+            leftClipId = outgoing.id,
+            rightClipId = incoming.id,
+            durationMs = 400L,
+            glTransitionName = "Fade"
+        )
+        val exportPlan = requireNotNull(
+            GlTransitionExportPlanner.plan(outgoing, incoming, transition)
+        )
+        val segments = requireNotNull(
+            GlTransitionRenderSegmentPlanner.plan(outgoing, incoming, exportPlan)
+        )
+        return GlTransitionProductionEdit(outgoing.copy(), incoming.copy(), exportPlan, segments)
     }
 }
