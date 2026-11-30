@@ -21,6 +21,30 @@ android {
     externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
     packaging { jniLibs.pickFirsts += "**/libc++_shared.so" }
 
+    // GitHub Actions can sign every debug APK with one persistent upload key.
+    // Without the four environment values, local/PR builds keep the standard debug key.
+    val stableStoreFile = System.getenv("CAPCAKE_SIGNING_STORE_FILE")
+    val stableStorePassword = System.getenv("CAPCAKE_SIGNING_STORE_PASSWORD")
+    val stableKeyAlias = System.getenv("CAPCAKE_SIGNING_KEY_ALIAS")
+    val stableKeyPassword = System.getenv("CAPCAKE_SIGNING_KEY_PASSWORD")
+    val hasStableSigning = !stableStoreFile.isNullOrBlank() &&
+        !stableStorePassword.isNullOrBlank() &&
+        !stableKeyAlias.isNullOrBlank() &&
+        !stableKeyPassword.isNullOrBlank() &&
+        file(stableStoreFile).exists()
+
+    if (hasStableSigning) {
+        signingConfigs.create("stable") {
+            storeFile = file(stableStoreFile!!)
+            storePassword = stableStorePassword
+            keyAlias = stableKeyAlias
+            keyPassword = stableKeyPassword
+        }
+        buildTypes.getByName("debug") {
+            signingConfig = signingConfigs.getByName("stable")
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
