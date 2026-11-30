@@ -106,4 +106,52 @@ class GlTransitionMappedEffectRendererTest {
         )
         assertTrue(result.isEmpty())
     }
+
+    @Test
+    fun acceptsEffectEndingExactlyAtSegmentBoundary() {
+        val effect = mapped(startMs = 700L, endMs = 1_000L)
+        val result = GlTransitionMappedEffectRenderer.specs(
+            listOf(effect),
+            listOf("out"),
+            segmentDurationMs = 1_000L
+        )
+        assertEquals(1, result.size)
+        assertEquals(700_000L, result.single().startTimeUs)
+        assertEquals(1_000_000L, result.single().endTimeUs)
+    }
+
+    @Test
+    fun rejectsEffectThatExtendsPastSegmentBoundary() {
+        val effect = mapped(startMs = 700L, endMs = 1_001L)
+        val result = GlTransitionMappedEffectRenderer.specs(
+            listOf(effect),
+            listOf("out"),
+            segmentDurationMs = 1_000L
+        )
+        assertTrue(result.isEmpty())
+    }
+
+    @Test
+    fun rejectsMappedEffectWithInconsistentOutputInterval() {
+        val effect = mapped().copy(outputEndMs = 2_001L)
+        val result = GlTransitionMappedEffectRenderer.specs(
+            listOf(effect),
+            listOf("out")
+        )
+        assertTrue(result.isEmpty())
+    }
+
+    @Test
+    fun rejectsEffectTimestampThatWouldOverflowMicroseconds() {
+        val effect = mapped(
+            startMs = Long.MAX_VALUE / 1_000L,
+            endMs = Long.MAX_VALUE / 1_000L + 1L
+        )
+        val result = GlTransitionMappedEffectRenderer.specs(
+            listOf(effect),
+            listOf("out")
+        )
+        assertTrue(result.isEmpty())
+    }
+
 }
