@@ -96,7 +96,10 @@ private class GlTransitionFadeShaderProgram(
             program.use()
             program.setSamplerTexIdUniform("sTexture", inputTexId, 0)
             program.setFloatUniform("uProgress", progress)
-            if (transitionName in UPSTREAM_TRANSITIONS) {
+            // Only these four shaders consume the ratio uniform. GLES removes
+            // declared-but-unused uniforms during linking; setting an optimized-out
+            // uniform throws and aborts Media3 frame processing at timestamp 0.
+            if (transitionName in RATIO_DEPENDENT_TRANSITIONS) {
                 program.setFloatUniform("ratio", outputRatio)
             }
             program.bindAttributesAndUniforms()
@@ -119,9 +122,8 @@ private class GlTransitionFadeShaderProgram(
 }
 
 
-private val UPSTREAM_TRANSITIONS = setOf(
-    "OutlineTear", "PaperLayers", "WhipPan", "ColorDistance",
-    "Doorway", "ZoomInOut", "SimpleZoom", "Stratify"
+private val RATIO_DEPENDENT_TRANSITIONS = setOf(
+    "OutlineTear", "PaperLayers", "Doorway", "Stratify"
 )
 
 /** Selects only shaders with the shared packed-frame input/output contract. */
