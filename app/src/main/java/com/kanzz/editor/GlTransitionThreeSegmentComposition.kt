@@ -64,7 +64,8 @@ object GlTransitionThreeSegmentComposition {
             sourceStartMs: Long,
             sourceDurationMs: Long,
             speed: Float,
-            sourceClipId: String
+            sourceClipId: String,
+            segmentDurationMs: Long
         ): EditedMediaItem {
             require(sourceStartMs >= 0L && sourceDurationMs > 0L) {
                 "Invalid source range for GL transition segment"
@@ -85,7 +86,11 @@ object GlTransitionThreeSegmentComposition {
                     normalizeEffects(
                         outputWidth,
                         outputHeight,
-                        GlTransitionMappedEffectRenderer.build(mappedEffects, listOf(sourceClipId))
+                        GlTransitionMappedEffectRenderer.build(
+                            mappedEffects,
+                            listOf(sourceClipId),
+                            segmentDurationMs
+                        )
                     )
                 )
                 .build()
@@ -99,7 +104,8 @@ object GlTransitionThreeSegmentComposition {
                     requireNotNull(segment.outgoingSourceStartMs),
                     requireNotNull(segment.outgoingSourceDurationMs),
                     requireNotNull(segment.outgoingSpeed),
-                    outgoing.id
+                    outgoing.id,
+                    segment.durationMs
                 )
             )
         }
@@ -120,7 +126,8 @@ object GlTransitionThreeSegmentComposition {
                     requireNotNull(segment.incomingSourceStartMs),
                     requireNotNull(segment.incomingSourceDurationMs),
                     requireNotNull(segment.incomingSpeed),
-                    incoming.id
+                    incoming.id,
+                    segment.durationMs
                 )
             )
         }
