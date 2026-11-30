@@ -9868,8 +9868,9 @@ class MainActivity : AppCompatActivity() {
         )
 
         // GL transitions are validated before building any export sequences.
-        // The production two-stage renderer is not wired yet, so fail closed:
-        // never produce a silently transition-free file when GL metadata exists.
+        // Keep the production guard active until the two-stage renderer and its
+        // final composition are fully wired. Preflight now validates the exact
+        // video, audio, geometry, and mapped-effect snapshot used by that future path.
         val glProductionEdits = GlTransitionProductionExportPlanner.plan(
             videoClipManager.clips.toList(),
             videoClipManager.transitions.toList()
@@ -9882,14 +9883,60 @@ class MainActivity : AppCompatActivity() {
             )
             return
         }
+
+        var glProductionPreflight: GlTransitionProductionExportPlan? = null
         if (glProductionEdits.isNotEmpty()) {
+            val geometryFrameWidth = playerView.width.coerceAtLeast(1)
+            val geometryFrameHeight = playerView.height.coerceAtLeast(1)
+            val geometryOutputWidth = (exportWidth
+                ?: player.videoSize.width.takeIf { it > 0 }
+                ?: previewFrameContainer.width).coerceAtLeast(2)
+            val geometryOutputHeight = (exportHeight
+                ?: player.videoSize.height.takeIf { it > 0 }
+                ?: previewFrameContainer.height).coerceAtLeast(2)
+            val geometryByClipId = videoClipManager.clips.associate { clip ->
+                clip.id to GlTransitionClipGeometry.build(
+                    clip = clip,
+                    frameWidth = geometryFrameWidth,
+                    frameHeight = geometryFrameHeight,
+                    outputAspect = exportCanvasAspect,
+                    previewScale = previewScale,
+                    previewRotation = previewRotation,
+                    previewTranslateX = previewTranslateX,
+                    previewTranslateY = previewTranslateY
+                )
+            }.filterValues { it != null }.mapValues { requireNotNull(it.value) }
+
+            glProductionPreflight = GlTransitionProductionExportPreflight.plan(
+                clips = videoClipManager.clips.toList(),
+                edits = glProductionEdits,
+                effects = effectClipManager.clips.toList(),
+                outputWidth = geometryOutputWidth,
+                outputHeight = geometryOutputHeight,
+                geometryByClipId = geometryByClipId
+            )
+            if (glProductionPreflight == null ||
+                geometryByClipId.size != videoClipManager.clips.size
+            ) {
+                overlayPreviewSuspendedForExport = false
+                handler.post { syncOverlayVideoPreview() }
+                recordPlaybackDiagnostic("EXPORT_BLOCKED reason=GL_PRODUCTION_PREFLIGHT_INVALID")
+                showMessage(
+                    "Persiapan ekspor GL gagal: data timeline, geometri, efek, atau audio tidak konsisten."
+                )
+                return
+            }
+
             overlayPreviewSuspendedForExport = false
             handler.post { syncOverlayVideoPreview() }
             recordPlaybackDiagnostic(
-                "EXPORT_BLOCKED reason=GL_TRANSITION_RENDERER_NOT_INTEGRATED edits=${glProductionEdits.size}"
+                "EXPORT_BLOCKED reason=GL_TRANSITION_RENDERER_NOT_INTEGRATED " +
+                    "edits=${glProductionPreflight.renderRequests.size} " +
+                    "audioParts=${glProductionPreflight.audioParts.size} " +
+                    "durationMs=${glProductionPreflight.timeline.durationMs}"
             )
             showMessage(
-                "GL Transition sudah tersimpan, tetapi renderer belum terhubung ke ekspor utama. Ekspor dihentikan agar hasil tidak kehilangan efek transisi."
+                "GL Transition sudah lolos validasi produksi, tetapi renderer dua tahap belum terhubung ke komposisi ekspor utama. Ekspor dihentikan agar hasil tidak kehilangan efek transisi."
             )
             return
         }
