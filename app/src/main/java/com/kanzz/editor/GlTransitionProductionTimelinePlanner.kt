@@ -99,7 +99,61 @@ object GlTransitionProductionTimelinePlanner {
                 return null
             }
             val segments = edit.renderSegments
-            if (!segments.isContiguous) return null
+            val expectedTransitionStart = edit.exportPlan.timelineStartMs
+            val expectedTransitionEnd = edit.exportPlan.timelineEndMs
+            if (!segments.isContiguous ||
+                segments.transition.mode != GlTransitionFrameMode.PACKED_TRANSITION ||
+                segments.transition.timelineStartMs != expectedTransitionStart ||
+                segments.transition.timelineEndMs != expectedTransitionEnd ||
+                segments.transition.outgoingSourceStartMs != edit.exportPlan.outgoingSourceStartMs ||
+                segments.transition.outgoingSourceDurationMs != edit.exportPlan.outgoingSourceDurationMs ||
+                segments.transition.outgoingSpeed != edit.exportPlan.outgoingSpeed ||
+                segments.transition.incomingSourceStartMs != edit.exportPlan.incomingSourceStartMs ||
+                segments.transition.incomingSourceDurationMs != edit.exportPlan.incomingSourceDurationMs ||
+                segments.transition.incomingSpeed != edit.exportPlan.incomingSpeed
+            ) return null
+
+            // Validate every source-backed segment against the immutable clip
+            // snapshot. A malformed/stale segment must never silently skip or
+            // duplicate source frames in the production timeline.
+            val expectedBeforeDuration = expectedTransitionStart - edit.outgoingClip.timelineStartMs
+            val expectedAfterDuration = edit.incomingClip.timelineDurationMs -
+                (expectedTransitionEnd - edit.incomingClip.timelineStartMs)
+            val before = segments.before
+            if (expectedBeforeDuration < 0L ||
+                (expectedBeforeDuration == 0L) != (before == null)
+            ) return null
+            if (before != null && (
+                    before.mode != GlTransitionFrameMode.OUTGOING_ONLY ||
+                    before.timelineStartMs != edit.outgoingClip.timelineStartMs ||
+                    before.timelineEndMs != expectedTransitionStart ||
+                    before.outgoingSourceStartMs != edit.outgoingClip.sourceStartMs ||
+                    before.outgoingSourceDurationMs !=
+                        edit.outgoingClip.durationMs - edit.exportPlan.outgoingSourceDurationMs ||
+                    before.outgoingSpeed != edit.outgoingClip.speed ||
+                    before.incomingSourceStartMs != null ||
+                    before.incomingSourceDurationMs != null ||
+                    before.incomingSpeed != null
+                )
+            ) return null
+            val after = segments.after
+            if (expectedAfterDuration < 0L ||
+                (expectedAfterDuration == 0L) != (after == null)
+            ) return null
+            if (after != null && (
+                    after.mode != GlTransitionFrameMode.INCOMING_ONLY ||
+                    after.timelineStartMs != expectedTransitionEnd ||
+                    after.timelineEndMs != edit.incomingClip.timelineEndMs ||
+                    after.incomingSourceStartMs != edit.exportPlan.incomingSourceStartMs +
+                        edit.exportPlan.incomingSourceDurationMs ||
+                    after.incomingSourceDurationMs !=
+                        edit.incomingClip.durationMs - edit.exportPlan.incomingSourceDurationMs ||
+                    after.incomingSpeed != edit.incomingClip.speed ||
+                    after.outgoingSourceStartMs != null ||
+                    after.outgoingSourceDurationMs != null ||
+                    after.outgoingSpeed != null
+                )
+            ) return null
             segments.before?.let { before ->
                 val duration = before.durationMs
                 parts += GlTransitionProductionTimelinePart.Source(
