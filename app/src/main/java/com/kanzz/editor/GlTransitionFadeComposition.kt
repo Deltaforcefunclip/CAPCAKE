@@ -173,12 +173,12 @@ object GlTransitionFadeComposition {
             leftClipId = outgoing.id,
             rightClipId = incoming.id,
             durationMs = requestedDurationMs,
-            glTransitionName = "Fade"
+            glTransitionName = transitionName
         )
         val plan = requireNotNull(
             GlTransitionExportPlanner.plan(outgoing, incoming, transition)
         ) {
-            "GL Fade requires adjacent clips with valid source ranges and playback speeds"
+            "GL transition requires adjacent clips with valid source ranges and playback speeds"
         }
 
         fun clippedItem(clip: VideoClip, startMs: Long, durationMs: Long): MediaItem =
