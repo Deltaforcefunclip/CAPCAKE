@@ -454,7 +454,13 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
                     gl_FragColor = sum / 12.0;
                 } else if (uTransitionType == 7) {
                     float d = distance(fromColor.rgb, toColor.rgb);
-                    gl_FragColor = mix(mix(fromColor, toColor, step(d, p * 1.75)), toColor, pow(p, 5.0));
+                    if (p <= 0.001) {
+                        gl_FragColor = fromColor;
+                    } else if (p >= 0.999) {
+                        gl_FragColor = toColor;
+                    } else {
+                        gl_FragColor = mix(mix(fromColor, toColor, step(d, p * 1.75)), toColor, pow(p, 5.0));
+                    }
                 } else if (uTransitionType == 8) {
                     float opening = smoothstep(0.0, 1.0, p);
                     float side = abs(vTexCoord.x - 0.5);
