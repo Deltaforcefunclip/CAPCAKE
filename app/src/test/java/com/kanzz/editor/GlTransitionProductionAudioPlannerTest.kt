@@ -82,6 +82,22 @@ class GlTransitionProductionAudioPlannerTest {
     }
 
     @Test
+    fun plansPlainClipAudioAndClampsVolumeToSupportedRange() {
+        val source = clip("plain", 0L, volume = 3f)
+        val projectTimeline = requireNotNull(
+            GlTransitionProductionTimelinePlanner.plan(listOf(source), emptyList())
+        )
+
+        val plan = requireNotNull(GlTransitionProductionAudioPlanner.plan(projectTimeline))
+        assertEquals(1, plan.size)
+        assertEquals("plain", plan.single().clip.id)
+        assertEquals(0L, plan.single().outputStartMs)
+        assertEquals(1_000L, plan.single().outputEndMs)
+        assertEquals(1_000L, plan.single().sourceDurationMs)
+        assertEquals(2f, plan.single().volume)
+    }
+
+    @Test
     fun rejectsNonContiguousTimeline() {
         val valid = timeline()
         val broken = valid.copy(parts = valid.parts.mapIndexed { index, part ->
