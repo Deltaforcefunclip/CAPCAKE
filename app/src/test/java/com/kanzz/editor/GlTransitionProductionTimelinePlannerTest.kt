@@ -98,6 +98,12 @@ class GlTransitionProductionTimelinePlannerTest {
             (result.parts[3] as GlTransitionProductionTimelinePart.RenderedTransition)
                 .edit.transitionName)
         assertEquals(600L, result.parts[4].durationMs)
+
+        val audio = GlTransitionProductionAudioPlanner.plan(result)
+        assertNotNull(audio)
+        assertEquals(5, audio!!.size)
+        assertEquals(listOf("a", "a", "b", "b", "c"), audio.map { it.clip.id })
+        assertEquals(2_200L, audio.last().outputEndMs)
     }
 
     @Test
@@ -109,9 +115,10 @@ class GlTransitionProductionTimelinePlannerTest {
             val edit = glTransition(a, b, name)
             val result = GlTransitionProductionTimelinePlanner.plan(listOf(a, b), listOf(edit))
             assertNotNull("Expected $name timeline", result)
-            assertEquals(name,
-                (result!!.parts.single() as GlTransitionProductionTimelinePart.RenderedTransition)
-                    .edit.transitionName)
+            val transitionPart = result!!.parts
+                .filterIsInstance<GlTransitionProductionTimelinePart.RenderedTransition>()
+                .single()
+            assertEquals(name, transitionPart.edit.transitionName)
         }
     }
 
