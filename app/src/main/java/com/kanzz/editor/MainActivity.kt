@@ -194,6 +194,9 @@ class MainActivity : AppCompatActivity() {
     private var volumePreviewGain: GainAudioProcessor? = null
     private var videoGainProcessor: GainAudioProcessor? = null
     private var exportTransformer: Transformer? = null
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    private var glTransitionRenderQueue: GlTransitionProductionRenderQueue? = null
+    private var glTransitionReadyAssets: Map<String, File>? = null
     // Penyalinan file dan pembacaan metadata hasil export tidak boleh membebani UI thread.
     private val exportFinalizeExecutor = Executors.newSingleThreadExecutor()
     private val gsProcessingExecutor = Executors.newSingleThreadExecutor()
@@ -9839,7 +9842,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun exportVideo() {
-        if (exportTransformer != null) {
+        if (exportTransformer != null || glTransitionRenderQueue != null) {
             showMessage("Ekspor sedang berjalan.")
             return
         }
@@ -9885,6 +9888,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         var glProductionPreflight: GlTransitionProductionExportPlan? = null
+        var glAssemblyPlan: GlTransitionProductionAssemblyPlan? = null
         if (glProductionEdits.isNotEmpty()) {
             val geometryFrameWidth = playerView.width.coerceAtLeast(1)
             val geometryFrameHeight = playerView.height.coerceAtLeast(1)
@@ -9927,23 +9931,78 @@ class MainActivity : AppCompatActivity() {
                 return
             }
 
-            overlayPreviewSuspendedForExport = false
-            handler.post { syncOverlayVideoPreview() }
+            val readyAssets = glTransitionReadyAssets
+            if (readyAssets == null) {
+                recordPlaybackDiagnostic(
+                    "GL_TRANSITION_RENDER_START requests=${glProductionPreflight.renderRequests.size} " +
+                        "durationMs=${glProductionPreflight.timeline.durationMs}"
+                )
+                showMessage("Merender GL Transition…")
+                val queue = GlTransitionProductionRenderQueue(
+                    context = this,
+                    requests = glProductionPreflight.renderRequests,
+                    outputDirectory = File(cacheDir, "gl_transition_export"),
+                    onProgress = { completed, total ->
+                        recordPlaybackDiagnostic("GL_TRANSITION_RENDER_PROGRESS $completed/$total")
+                    },
+                    onCompleted = { assets ->
+                        handler.post {
+                            glTransitionRenderQueue = null
+                            if (isFinishing || isDestroyed) {
+                                assets.values.forEach { it.delete() }
+                                return@post
+                            }
+                            glTransitionReadyAssets = assets
+                            recordPlaybackDiagnostic(
+                                "GL_TRANSITION_RENDER_COMPLETED assets=${assets.size}"
+                            )
+                            startExportVideo(outputFps, outputWidth, outputHeight, exportCanvasAspect)
+                        }
+                    },
+                    onFailed = { error ->
+                        handler.post {
+                            glTransitionRenderQueue = null
+                            clearGlTransitionReadyAssets()
+                            overlayPreviewSuspendedForExport = false
+                            handler.post { syncOverlayVideoPreview() }
+                            recordPlaybackDiagnostic(
+                                "GL_TRANSITION_RENDER_FAILED ${error.javaClass.simpleName}: ${error.message}"
+                            )
+                            showMessage("Render GL Transition gagal: ${error.message ?: "kesalahan tidak diketahui"}")
+                        }
+                    }
+                )
+                glTransitionRenderQueue = queue
+                queue.start()
+                return
+            }
+
+            glAssemblyPlan = GlTransitionProductionAssemblyPlanner.plan(
+                timeline = glProductionPreflight.timeline,
+                requests = glProductionPreflight.renderRequests,
+                completedAssetKeys = readyAssets.keys
+            )
+            if (glAssemblyPlan == null) {
+                clearGlTransitionReadyAssets()
+                overlayPreviewSuspendedForExport = false
+                handler.post { syncOverlayVideoPreview() }
+                recordPlaybackDiagnostic("EXPORT_BLOCKED reason=GL_ASSEMBLY_PLAN_INVALID")
+                showMessage("Penyusunan hasil GL Transition tidak valid. Silakan coba ekspor kembali.")
+                return
+            }
             recordPlaybackDiagnostic(
-                "EXPORT_BLOCKED reason=GL_TRANSITION_RENDERER_NOT_INTEGRATED " +
-                    "edits=${glProductionPreflight.renderRequests.size} " +
-                    "audioParts=${glProductionPreflight.audioParts.size} " +
-                    "durationMs=${glProductionPreflight.timeline.durationMs}"
+                "GL_TRANSITION_ASSEMBLY_READY parts=${glAssemblyPlan.parts.size} " +
+                    "durationMs=${glAssemblyPlan.durationMs}"
             )
-            showMessage(
-                "GL Transition sudah lolos validasi produksi, tetapi renderer dua tahap belum terhubung ke komposisi ekspor utama. Ekspor dihentikan agar hasil tidak kehilangan efek transisi."
-            )
-            return
         }
 
         var textOverlayImageFile: File? = null
+        val glSourceParts = glAssemblyPlan?.parts
+            ?.filterIsInstance<GlTransitionProductionAssemblyPart.Source>()
+        val exportClipSnapshots = glSourceParts?.map { it.exportClip }
+            ?: videoClipManager.clips.toList()
         val editedItems = try {
-            videoClipManager.clips.map { clip ->
+            exportClipSnapshots.map { clip ->
                 val exportSourceUri = Uri.parse(clip.sourceUri)
                 val exportSourceStart = clip.sourceStartMs
                 val exportSourceEnd = clip.sourceStartMs + clip.durationMs
@@ -9974,7 +10033,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 val editedBuilder = EditedMediaItem.Builder(mediaItem)
-                    .setRemoveAudio(muteAudio)
+                    .setRemoveAudio(muteAudio || glAssemblyPlan != null)
                     .setSpeed(object : SpeedProvider {
                         override fun getSpeed(timeUs: Long): Float =
                             clip.speed.coerceIn(0.25f, 4f)
@@ -10221,6 +10280,9 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Batal") { _, _ ->
                 exportTransformer?.cancel()
                 exportTransformer = null
+                glTransitionRenderQueue?.cancel()
+                glTransitionRenderQueue = null
+                clearGlTransitionReadyAssets()
                 overlayPreviewSuspendedForExport = false
                 handler.post { syncOverlayVideoPreview() }
                 handler.removeCallbacks(exportProgressRunnable)
@@ -10232,6 +10294,7 @@ class MainActivity : AppCompatActivity() {
         val listener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                 exportTransformer = null
+                clearGlTransitionReadyAssets()
                 overlayPreviewSuspendedForExport = false
                 handler.post { syncOverlayVideoPreview() }
                 handler.removeCallbacks(exportProgressRunnable)
@@ -10295,6 +10358,7 @@ class MainActivity : AppCompatActivity() {
                 exportException: ExportException
             ) {
                 exportTransformer = null
+                clearGlTransitionReadyAssets()
                 overlayPreviewSuspendedForExport = false
                 handler.post { syncOverlayVideoPreview() }
                 handler.removeCallbacks(exportProgressRunnable)
@@ -10697,16 +10761,39 @@ class MainActivity : AppCompatActivity() {
             // addGap pada sequence video menghasilkan frame hitam, sehingga area
             // setelah video utama berakhir tetap memiliki background saat layer lain
             // (overlay/text/audio/effect) masih berjalan.
-            val mainVideoSequence = EditedMediaItemSequence.Builder(
-                setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO)
-            )
-            editedItems.forEach { item -> mainVideoSequence.addItem(item) }
-            val mainTrailingGapMs = (projectDurationMs() - videoClipManager.durationMs)
-                .coerceAtLeast(0L)
-            if (mainTrailingGapMs > 0L) {
-                mainVideoSequence.addGap(mainTrailingGapMs * 1000L)
+            val mainTrailingGapMs = (projectDurationMs() -
+                (glAssemblyPlan?.durationMs ?: videoClipManager.durationMs)).coerceAtLeast(0L)
+            if (glAssemblyPlan != null) {
+                val sourceItemsByPart = glSourceParts.orEmpty()
+                    .zip(editedItems)
+                    .toMap()
+                val glMainVideoSequence = GlTransitionProductionVideoSequenceBuilder.build(
+                    plan = glAssemblyPlan,
+                    transitionAssets = glTransitionReadyAssets.orEmpty(),
+                    trailingGapMs = mainTrailingGapMs
+                ) { sourcePart ->
+                    sourceItemsByPart[sourcePart]
+                        ?: throw IllegalStateException("Source segment GL tidak memiliki EditedMediaItem")
+                } ?: throw IllegalStateException("Tidak dapat membangun sequence video GL Transition")
+                sequences.add(glMainVideoSequence)
+
+                if (!muteAudio) {
+                    val glMainAudioSequence = GlTransitionProductionAudioSequenceBuilder.build(
+                        glProductionPreflight?.audioParts.orEmpty(),
+                        trailingGapMs = mainTrailingGapMs
+                    ) ?: throw IllegalStateException("Tidak dapat membangun sequence audio GL Transition")
+                    sequences.add(glMainAudioSequence)
+                }
+            } else {
+                val mainVideoSequence = EditedMediaItemSequence.Builder(
+                    setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO)
+                )
+                editedItems.forEach { item -> mainVideoSequence.addItem(item) }
+                if (mainTrailingGapMs > 0L) {
+                    mainVideoSequence.addGap(mainTrailingGapMs * 1000L)
+                }
+                sequences.add(mainVideoSequence.build())
             }
-            sequences.add(mainVideoSequence.build())
 
             // Tambahkan audio overlay setelah seluruh sequence video agar inputId
             // VideoCompositor tetap sejajar dengan exportOverlayClips/compositorLayers.
@@ -10906,6 +10993,7 @@ class MainActivity : AppCompatActivity() {
             handler.post(exportProgressRunnable)
         } catch (error: Exception) {
             exportTransformer = null
+            clearGlTransitionReadyAssets()
             overlayPreviewSuspendedForExport = false
             handler.post { syncOverlayVideoPreview() }
             handler.removeCallbacks(exportProgressRunnable)
@@ -10914,6 +11002,13 @@ class MainActivity : AppCompatActivity() {
             exportDialog = null
             showMessage("Tidak dapat memulai ekspor: ${error.message}")
         }
+    }
+
+    private fun clearGlTransitionReadyAssets() {
+        glTransitionReadyAssets?.values?.forEach { asset ->
+            runCatching { if (asset.exists()) asset.delete() }
+        }
+        glTransitionReadyAssets = null
     }
 
     private fun readExportedVideoResolution(file: File): Pair<Int, Int>? {
