@@ -9881,7 +9881,7 @@ class MainActivity : AppCompatActivity() {
             overlayPreviewSuspendedForExport = false
             handler.post { syncOverlayVideoPreview() }
             showMessage(
-                "Ekspor GL Transition belum dapat diproses: pastikan Fade berada di antara dua klip berurutan dan tidak berbagi klip dengan transisi GL lain."
+                "Ekspor GL Transition belum dapat diproses: periksa urutan klip, durasi transisi, dan pastikan area sumber transisi yang berurutan tidak saling bertumpuk."
             )
             return
         }
