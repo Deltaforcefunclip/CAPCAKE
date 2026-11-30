@@ -96,6 +96,21 @@ class GlTransitionProductionTimelinePlannerTest {
     }
 
     @Test
+    fun rejectsTransitionWhenClipSnapshotChangedAfterPlanning() {
+        val a = clip("a", 0L)
+        val b = clip("b", 1_000L)
+        val edit = fade(a, b)
+        val changedIncoming = b.copy(durationMs = 900L, sourceDurationMs = 900L)
+
+        assertNull(
+            GlTransitionProductionTimelinePlanner.plan(
+                listOf(a, changedIncoming),
+                listOf(edit)
+            )
+        )
+    }
+
+    @Test
     fun keepsPlainTimelineUnchangedWhenNoGlEditsExist() {
         val a = clip("a", 0L, 800L)
         val b = clip("b", 800L, 1_200L)
