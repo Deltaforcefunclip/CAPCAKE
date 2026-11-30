@@ -10041,10 +10041,11 @@ class MainActivity : AppCompatActivity() {
         var textOverlayImageFile: File? = null
         val glSourceParts = glAssemblyPlan?.parts
             ?.filterIsInstance<GlTransitionProductionAssemblyPart.Source>()
-        val exportClipSnapshots = glSourceParts?.map { it.exportClip }
-            ?: videoClipManager.clips.toList()
+        val exportClipEntries: List<Pair<GlTransitionProductionAssemblyPart.Source?, VideoClip>> =
+            glSourceParts?.map { it to it.exportClip }
+                ?: videoClipManager.clips.map { null to it }
         val editedItems = try {
-            exportClipSnapshots.map { clip ->
+            exportClipEntries.map { (glSourcePart, clip) ->
                 val exportSourceUri = Uri.parse(clip.sourceUri)
                 val exportSourceStart = clip.sourceStartMs
                 val exportSourceEnd = clip.sourceStartMs + clip.durationMs
@@ -10194,18 +10195,22 @@ class MainActivity : AppCompatActivity() {
                                 }
 
                                 // Efek Dreamy mengikuti rentang klip pada timeline utama.
+                                val effectTimelineStartMs =
+                                    glSourcePart?.projectTimelineStartMs ?: clip.timelineStartMs
+                                val effectTimelineEndMs =
+                                    effectTimelineStartMs + clip.timelineDurationMs
                                 effectClipManager.clips
                                     .filter {
                                         (it.effectName == "Black & White" || it.effectName == "Cahaya Lembut") &&
                                             it.intensity * it.opacity > 0.001f
                                     }
                                     .forEach { effectClip ->
-                                        val overlapStart = maxOf(effectClip.startTimeMs, clip.timelineStartMs)
-                                        val overlapEnd = minOf(effectClip.endTimeMs, clip.timelineEndMs)
+                                        val overlapStart = maxOf(effectClip.startTimeMs, effectTimelineStartMs)
+                                        val overlapEnd = minOf(effectClip.endTimeMs, effectTimelineEndMs)
                                         if (overlapEnd > overlapStart) {
                                             val speed = clip.speed.coerceIn(0.25f, 4f)
-                                            val localStartUs = (((overlapStart - clip.timelineStartMs) / speed) * 1000.0).toLong()
-                                            val localEndUs = (((overlapEnd - clip.timelineStartMs) / speed) * 1000.0).toLong()
+                                            val localStartUs = (((overlapStart - effectTimelineStartMs) / speed) * 1000.0).toLong()
+                                            val localEndUs = (((overlapEnd - effectTimelineStartMs) / speed) * 1000.0).toLong()
                                             add(
                                                 DreamyGlEffect(
                                                     intensity = effectClip.intensity * effectClip.opacity,
