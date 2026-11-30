@@ -106,7 +106,8 @@ object GlTransitionFadeComposition {
                     listOf(GlTransitionFadeEffect(0L, transitionDurationUs)) +
                         GlTransitionMappedEffectRenderer.build(
                             mappedEffects,
-                            listOf(outgoingClipId, incomingClipId)
+                            listOf(outgoingClipId, incomingClipId),
+                            transitionDurationUs / 1_000L
                         )
                 )
             )
