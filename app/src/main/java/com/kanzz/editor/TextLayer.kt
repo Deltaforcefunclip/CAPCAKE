@@ -29,7 +29,11 @@ data class TextClip(
     var rotation: Float = 0f,
     var color: Int = Color.WHITE,
     var opacity: Float = 1f,
-    var bold: Boolean = true
+    var bold: Boolean = true,
+    var zoomInDurationMs: Long = 0L,
+    var zoomOutDurationMs: Long = 0L,
+    var zoomInMode: Int = 0,
+    var zoomOutMode: Int = 0
 ) {
     val endTimeMs: Long get() = startTimeMs + durationMs
 }
@@ -102,7 +106,8 @@ class TextTrackView(
     private val onChanged: () -> Unit,
     private val onTimelineScrolled: (Long) -> Unit,
     private val onClipDropped: (TextClip, Float) -> Unit,
-    private val onClipDrag: (TextClip, Float) -> Unit
+    private val onClipDrag: (TextClip, Float) -> Unit,
+    private val onClipTapped: (TextClip) -> Unit = {}
 ) : View(context) {
     private val clips: List<TextClip> get() = allClips().filter { it.trackIndex == laneIndex }
     private val density = resources.displayMetrics.density
@@ -357,6 +362,10 @@ class TextTrackView(
                     // Perubahan trim sudah diterapkan langsung selama jari bergerak.
                     if (mode == 2 || mode == 3) onChanged()
                 }
+                val tappedClip = touched
+                val isCleanTap = tappedClip != null && !isScrollingTimeline &&
+                    !longPressTriggered && abs(event.x - downX) <= 8f * density
+                if (isCleanTap) tappedClip?.let { onClipTapped(it) }
                 isScrollingTimeline = false
                 longPressTriggered = false
                 touched = null

@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "com.kanzz.editor"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "com.kanzz.editor"
@@ -13,6 +13,36 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
+        ndk { abiFilters += "arm64-v8a" }
+        externalNativeBuild { cmake { cppFlags += "-std=c++17"; arguments += listOf("-DANDROID_STL=c++_shared", "-DANDROID_ARM_NEON=ON") } }
+    }
+
+    ndkVersion = "26.1.10909125"
+    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
+    packaging { jniLibs.pickFirsts += "**/libc++_shared.so" }
+
+    // GitHub Actions can sign every debug APK with one persistent upload key.
+    // Without the four environment values, local/PR builds keep the standard debug key.
+    val stableStoreFile = System.getenv("CAPCAKE_SIGNING_STORE_FILE")
+    val stableStorePassword = System.getenv("CAPCAKE_SIGNING_STORE_PASSWORD")
+    val stableKeyAlias = System.getenv("CAPCAKE_SIGNING_KEY_ALIAS")
+    val stableKeyPassword = System.getenv("CAPCAKE_SIGNING_KEY_PASSWORD")
+    val hasStableSigning = !stableStoreFile.isNullOrBlank() &&
+        !stableStorePassword.isNullOrBlank() &&
+        !stableKeyAlias.isNullOrBlank() &&
+        !stableKeyPassword.isNullOrBlank() &&
+        file(stableStoreFile).exists()
+
+    if (hasStableSigning) {
+        signingConfigs.create("stable") {
+            storeFile = file(stableStoreFile!!)
+            storePassword = stableStorePassword
+            keyAlias = stableKeyAlias
+            keyPassword = stableKeyPassword
+        }
+        buildTypes.getByName("debug") {
+            signingConfig = signingConfigs.getByName("stable")
+        }
     }
 
     compileOptions {
@@ -26,10 +56,11 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
-    implementation("androidx.media3:media3-exoplayer:1.9.0")
-    implementation("androidx.media3:media3-ui:1.9.0")
-    implementation("androidx.media3:media3-transformer:1.9.0")
-    implementation("androidx.media3:media3-effect:1.9.0")
-    // On-device neural optical-flow inference for AI Motion Blur.
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
+    implementation("androidx.media3:media3-exoplayer:1.12.0-beta01")
+    implementation("androidx.media3:media3-ui:1.12.0-beta01")
+    implementation("androidx.media3:media3-transformer:1.12.0-beta01")
+    implementation("androidx.media3:media3-effect:1.12.0-beta01")
+    implementation("org.tensorflow:tensorflow-lite:2.17.0")
+
+    testImplementation("junit:junit:4.13.2")
 }
