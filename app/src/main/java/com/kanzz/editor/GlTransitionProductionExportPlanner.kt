@@ -11,7 +11,8 @@ data class GlTransitionProductionEdit(
     val outgoingClip: VideoClip,
     val incomingClip: VideoClip,
     val exportPlan: GlTransitionExportPlan,
-    val renderSegments: GlTransitionRenderSegments
+    val renderSegments: GlTransitionRenderSegments,
+    val transitionName: String = "Fade"
 )
 
 object GlTransitionProductionExportPlanner {
@@ -56,7 +57,8 @@ object GlTransitionProductionExportPlanner {
                 outgoingClip = outgoing.copy(),
                 incomingClip = incoming.copy(),
                 exportPlan = exportPlan,
-                renderSegments = segments
+                renderSegments = segments,
+                transitionName = transition.glTransitionName
             )
         }
 
