@@ -29,10 +29,15 @@ class GlTransitionProductionPreRenderer(
     private var started = false
     private var finished = false
 
-    @Synchronized
     fun start() {
-        if (started || finished) return
-        started = true
+        val shouldStart = synchronized(this) {
+            if (started || finished) false else {
+                started = true
+                true
+            }
+        }
+        if (!shouldStart) return
+
         if (requests.map { it.assetKey }.toSet().size != requests.size ||
             requests.any {
                 it.assetKey.isBlank() || it.outputWidth < 2 ||
@@ -49,29 +54,35 @@ class GlTransitionProductionPreRenderer(
         renderNext()
     }
 
-    @Synchronized
     fun cancel() {
-        if (finished) return
-        finished = true
-        activeTransformer?.cancel()
-        activeTransformer = null
-        completedFiles.values.forEach { it.delete() }
-        completedFiles.clear()
+        val transformer: Transformer?
+        val files: List<File>
+        synchronized(this) {
+            if (finished) return
+            finished = true
+            transformer = activeTransformer
+            activeTransformer = null
+            files = completedFiles.values.toList()
+            completedFiles.clear()
+        }
+        transformer?.cancel()
+        files.forEach { it.delete() }
     }
 
     private fun renderNext() {
-        // Never invoke client callbacks while holding this object's monitor.
-        // A callback may update UI, cancel the queue, or start final assembly.
         val request: GlTransitionProductionRenderRequest?
+        val currentIndex: Int
         val completedResult: Map<String, File>?
         synchronized(this) {
             if (finished) return
             if (requestIndex >= requests.size) {
                 finished = true
                 request = null
+                currentIndex = requestIndex
                 completedResult = completedFiles.toMap()
             } else {
-                request = requests[requestIndex]
+                currentIndex = requestIndex
+                request = requests[currentIndex]
                 completedResult = null
             }
         }
@@ -82,7 +93,6 @@ class GlTransitionProductionPreRenderer(
             return
         }
         val currentRequest = request ?: return
-        val currentIndex = synchronized(this) { requestIndex }
         val output = File(
             cacheDirectory,
             "capcake_transition_${currentIndex}_${currentRequest.assetKey.hashCode().toUInt().toString(16)}.mp4"
@@ -101,7 +111,8 @@ class GlTransitionProductionPreRenderer(
 
         val listener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                val progress: Int
+                var progress: Int? = null
+                var missingOutput = false
                 synchronized(this@GlTransitionProductionPreRenderer) {
                     if (finished) {
                         output.delete()
@@ -109,14 +120,18 @@ class GlTransitionProductionPreRenderer(
                     }
                     activeTransformer = null
                     if (!output.isFile || output.length() <= 0L) {
-                        fail("Render GL Transition selesai tanpa file video yang valid.", null)
-                        return
+                        missingOutput = true
+                    } else {
+                        completedFiles[currentRequest.assetKey] = output
+                        requestIndex++
+                        progress = requestIndex
                     }
-                    completedFiles[currentRequest.assetKey] = output
-                    requestIndex++
-                    progress = requestIndex
                 }
-                onProgress(progress, requests.size)
+                if (missingOutput) {
+                    fail("Render GL Transition selesai tanpa file video yang valid.", null)
+                    return
+                }
+                progress?.let { onProgress(it, requests.size) }
                 renderNext()
             }
 
@@ -125,10 +140,16 @@ class GlTransitionProductionPreRenderer(
                 exportResult: ExportResult,
                 exportException: ExportException
             ) {
-                synchronized(this@GlTransitionProductionPreRenderer) {
-                    if (finished) return
-                    activeTransformer = null
-                    output.delete()
+                val shouldFail = synchronized(this@GlTransitionProductionPreRenderer) {
+                    if (finished) {
+                        false
+                    } else {
+                        activeTransformer = null
+                        output.delete()
+                        true
+                    }
+                }
+                if (shouldFail) {
                     fail(
                         "Render GL Transition gagal pada ${currentRequest.assetKey}: " +
                             (exportException.cause?.message ?: exportException.message.orEmpty()),
@@ -143,10 +164,15 @@ class GlTransitionProductionPreRenderer(
                 .setVideoMimeType("video/avc")
                 .addListener(listener)
                 .build()
-            synchronized(this) {
-                if (finished) return
-                activeTransformer = transformer
+            val shouldRun = synchronized(this) {
+                if (finished) {
+                    false
+                } else {
+                    activeTransformer = transformer
+                    true
+                }
             }
+            if (!shouldRun) return
             transformer.start(composition, output.absolutePath)
         } catch (error: Exception) {
             output.delete()
@@ -168,14 +194,21 @@ class GlTransitionProductionPreRenderer(
         incomingGeometry = request.incomingGeometry
     )
 
-    @Synchronized
     private fun fail(message: String, error: Throwable?) {
-        if (finished) return
-        finished = true
-        activeTransformer?.cancel()
-        activeTransformer = null
-        completedFiles.values.forEach { it.delete() }
-        completedFiles.clear()
+        val transformer: Transformer?
+        val files: List<File>
+        val shouldNotify: Boolean
+        synchronized(this) {
+            shouldNotify = !finished
+            if (!shouldNotify) return
+            finished = true
+            transformer = activeTransformer
+            activeTransformer = null
+            files = completedFiles.values.toList()
+            completedFiles.clear()
+        }
+        transformer?.cancel()
+        files.forEach { it.delete() }
         onFailed(message, error)
     }
 }
