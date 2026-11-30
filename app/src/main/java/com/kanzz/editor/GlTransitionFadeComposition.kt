@@ -209,7 +209,8 @@ object GlTransitionFadeComposition {
             outgoingClipId = outgoing.id,
             incomingClipId = incoming.id,
             outgoingGeometry = outgoingGeometry,
-            incomingGeometry = incomingGeometry
+            incomingGeometry = incomingGeometry,
+            transitionName = transitionName
         )
     }
 }
