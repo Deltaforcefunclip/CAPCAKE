@@ -118,5 +118,7 @@ private class GlTransitionFadeShaderProgram(
 private fun shaderAssetFor(name: String): String = when (name) {
     "Fade" -> "transitions/gl_transition_fade.glsl"
     "DirectionalWipe" -> "transitions/gl_transition_directional_wipe.glsl"
+    "Pixelize" -> "transitions/gl_transition_pixelize.glsl"
+    "CrossZoom" -> "transitions/gl_transition_cross_zoom.glsl"
     else -> throw IllegalArgumentException("Unsupported GL transition shader: $name")
 }
