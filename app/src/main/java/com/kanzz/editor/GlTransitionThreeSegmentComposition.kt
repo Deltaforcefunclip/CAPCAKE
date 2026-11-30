@@ -104,18 +104,12 @@ object GlTransitionThreeSegmentComposition {
             )
         }
 
+        // The transition asset is rendered by GlTransitionFadeComposition,
+        // which already applies the transition-local mapped effects. Do not
+        // apply them a second time during final three-part assembly.
         val transitionItem = EditedMediaItem.Builder(MediaItem.fromUri(transitionUri))
             .setRemoveAudio(true)
-            .setEffects(
-                normalizeEffects(
-                    outputWidth,
-                    outputHeight,
-                    GlTransitionMappedEffectRenderer.build(
-                        mappedEffects,
-                        listOf(outgoing.id, incoming.id)
-                    )
-                )
-            )
+            .setEffects(normalizeEffects(outputWidth, outputHeight))
             .build()
         sequence.addItem(transitionItem)
 
