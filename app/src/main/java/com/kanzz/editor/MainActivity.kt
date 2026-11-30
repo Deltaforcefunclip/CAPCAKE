@@ -197,6 +197,7 @@ class MainActivity : AppCompatActivity() {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     private var glTransitionRenderQueue: GlTransitionProductionRenderQueue? = null
     private var glTransitionReadyAssets: Map<String, File>? = null
+    private var glTransitionRenderDialog: androidx.appcompat.app.AlertDialog? = null
     // Penyalinan file dan pembacaan metadata hasil export tidak boleh membebani UI thread.
     private val exportFinalizeExecutor = Executors.newSingleThreadExecutor()
     private val gsProcessingExecutor = Executors.newSingleThreadExecutor()
@@ -9870,10 +9871,8 @@ class MainActivity : AppCompatActivity() {
                 "height=${exportHeight ?: "source"} fps=${outputFps ?: "source"}"
         )
 
-        // GL transitions are validated before building any export sequences.
-        // Keep the production guard active until the two-stage renderer and its
-        // final composition are fully wired. Preflight now validates the exact
-        // video, audio, geometry, and mapped-effect snapshot used by that future path.
+        // Validate GL edits before rendering intermediates or constructing the
+        // production composition. The stable non-GL export path remains unchanged.
         val glProductionEdits = GlTransitionProductionExportPlanner.plan(
             videoClipManager.clips.toList(),
             videoClipManager.transitions.toList()
@@ -9938,16 +9937,57 @@ class MainActivity : AppCompatActivity() {
                         "durationMs=${glProductionPreflight.timeline.durationMs}"
                 )
                 showMessage("Merender GL Transition…")
+                val renderProgress = ProgressBar(
+                    this,
+                    null,
+                    android.R.attr.progressBarStyleHorizontal
+                ).apply {
+                    max = glProductionPreflight.renderRequests.size.coerceAtLeast(1)
+                    progress = 0
+                }
+                val renderStatus = TextView(this).apply {
+                    text = "Menyiapkan 0 dari ${glProductionPreflight.renderRequests.size} transisi…"
+                    setTextColor(Color.WHITE)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(12), dp(14), dp(12), dp(10))
+                }
+                val renderContent = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(20), dp(12), dp(20), dp(12))
+                    addView(renderStatus, LinearLayout.LayoutParams(-1, dp(48)))
+                    addView(renderProgress, LinearLayout.LayoutParams(-1, dp(18)))
+                }
+                glTransitionRenderDialog = androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle("Menyiapkan GL Transition")
+                    .setView(renderContent)
+                    .setNegativeButton("Batal") { _, _ ->
+                        glTransitionRenderQueue?.cancel()
+                        glTransitionRenderQueue = null
+                        clearGlTransitionReadyAssets()
+                        overlayPreviewSuspendedForExport = false
+                        handler.post { syncOverlayVideoPreview() }
+                        glTransitionRenderDialog = null
+                    }
+                    .setCancelable(false)
+                    .create()
+                glTransitionRenderDialog?.show()
                 val queue = GlTransitionProductionRenderQueue(
                     context = this,
                     requests = glProductionPreflight.renderRequests,
                     outputDirectory = File(cacheDir, "gl_transition_export"),
                     onProgress = { completed, total ->
                         recordPlaybackDiagnostic("GL_TRANSITION_RENDER_PROGRESS $completed/$total")
+                        handler.post {
+                            renderProgress.max = total.coerceAtLeast(1)
+                            renderProgress.progress = completed
+                            renderStatus.text = "Merender transisi $completed dari $total…"
+                        }
                     },
                     onCompleted = { assets ->
                         handler.post {
                             glTransitionRenderQueue = null
+                            glTransitionRenderDialog?.dismiss()
+                            glTransitionRenderDialog = null
                             if (isFinishing || isDestroyed) {
                                 assets.values.forEach { it.delete() }
                                 return@post
@@ -9962,6 +10002,8 @@ class MainActivity : AppCompatActivity() {
                     onFailed = { error ->
                         handler.post {
                             glTransitionRenderQueue = null
+                            glTransitionRenderDialog?.dismiss()
+                            glTransitionRenderDialog = null
                             clearGlTransitionReadyAssets()
                             overlayPreviewSuspendedForExport = false
                             handler.post { syncOverlayVideoPreview() }
@@ -10285,6 +10327,8 @@ class MainActivity : AppCompatActivity() {
                 exportTransformer = null
                 glTransitionRenderQueue?.cancel()
                 glTransitionRenderQueue = null
+                glTransitionRenderDialog?.dismiss()
+                glTransitionRenderDialog = null
                 clearGlTransitionReadyAssets()
                 overlayPreviewSuspendedForExport = false
                 handler.post { syncOverlayVideoPreview() }
