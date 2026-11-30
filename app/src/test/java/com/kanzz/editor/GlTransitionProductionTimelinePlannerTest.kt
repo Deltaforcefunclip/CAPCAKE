@@ -122,4 +122,53 @@ class GlTransitionProductionTimelinePlannerTest {
         assertEquals(2, result.parts.size)
         assertTrue(result.parts.all { it is GlTransitionProductionTimelinePart.Source })
     }
+
+    @Test
+    fun rejectsMalformedOutgoingSourceSegment() {
+        val a = clip("a", 0L)
+        val b = clip("b", 1_000L)
+        val edit = fade(a, b)
+        val before = requireNotNull(edit.renderSegments.before)
+        val malformed = edit.copy(
+            renderSegments = edit.renderSegments.copy(
+                before = before.copy(outgoingSourceStartMs = 1L)
+            )
+        )
+
+        assertNull(GlTransitionProductionTimelinePlanner.plan(listOf(a, b), listOf(malformed)))
+    }
+
+    @Test
+    fun rejectsMalformedIncomingRemainderSegment() {
+        val a = clip("a", 0L)
+        val b = clip("b", 1_000L)
+        val edit = fade(a, b)
+        val after = requireNotNull(edit.renderSegments.after)
+        val malformed = edit.copy(
+            renderSegments = edit.renderSegments.copy(
+                after = after.copy(
+                    incomingSourceDurationMs = after.incomingSourceDurationMs!! - 1L
+                )
+            )
+        )
+
+        assertNull(GlTransitionProductionTimelinePlanner.plan(listOf(a, b), listOf(malformed)))
+    }
+
+    @Test
+    fun rejectsTransitionSegmentThatDoesNotMatchExportPlan() {
+        val a = clip("a", 0L)
+        val b = clip("b", 1_000L)
+        val edit = fade(a, b)
+        val malformed = edit.copy(
+            renderSegments = edit.renderSegments.copy(
+                transition = edit.renderSegments.transition.copy(
+                    outgoingSourceStartMs = edit.exportPlan.outgoingSourceStartMs + 1L
+                )
+            )
+        )
+
+        assertNull(GlTransitionProductionTimelinePlanner.plan(listOf(a, b), listOf(malformed)))
+    }
+
 }
