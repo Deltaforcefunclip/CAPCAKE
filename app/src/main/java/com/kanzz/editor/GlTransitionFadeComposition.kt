@@ -39,7 +39,10 @@ object GlTransitionFadeComposition {
         transitionDurationUs: Long,
         outgoingSpeed: Float = 1f,
         incomingSpeed: Float = 1f,
-        targetFps: Int? = null
+        targetFps: Int? = null,
+        mappedEffects: List<GlTransitionMappedEffect> = emptyList(),
+        outgoingClipId: String = "",
+        incomingClipId: String = ""
     ): Composition {
         require(outputWidth >= 2 && outputHeight >= 2 &&
             outputWidth <= Int.MAX_VALUE / 2
@@ -100,7 +103,11 @@ object GlTransitionFadeComposition {
             .setEffects(
                 Effects(
                     emptyList(),
-                    listOf(GlTransitionFadeEffect(0L, transitionDurationUs))
+                    listOf(GlTransitionFadeEffect(0L, transitionDurationUs)) +
+                        GlTransitionMappedEffectRenderer.build(
+                            mappedEffects,
+                            listOf(outgoingClipId, incomingClipId)
+                        )
                 )
             )
         if (targetFps != null) {
@@ -124,7 +131,8 @@ object GlTransitionFadeComposition {
         outputWidth: Int,
         outputHeight: Int,
         requestedDurationMs: Long,
-        targetFps: Int? = null
+        targetFps: Int? = null,
+        mappedEffects: List<GlTransitionMappedEffect> = emptyList()
     ): Composition {
         val transition = VideoTransition(
             leftClipId = outgoing.id,
@@ -161,7 +169,10 @@ object GlTransitionFadeComposition {
             transitionDurationUs = plan.durationMs * 1_000L,
             outgoingSpeed = plan.outgoingSpeed,
             incomingSpeed = plan.incomingSpeed,
-            targetFps = targetFps
+            targetFps = targetFps,
+            mappedEffects = mappedEffects,
+            outgoingClipId = outgoing.id,
+            incomingClipId = incoming.id
         )
     }
 }
