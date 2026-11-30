@@ -57,8 +57,8 @@ class GlTransitionProductionTimelinePlannerTest {
 
     @Test
     fun supportsFadeAtBeginningWithoutOutgoingPreroll() {
-        val a = clip("a", 0L)
-        val b = clip("b", 1_000L)
+        val a = clip("a", 0L, 400L)
+        val b = clip("b", 400L, 1_000L)
 
         val result = GlTransitionProductionTimelinePlanner.plan(
             listOf(a, b),
@@ -75,12 +75,12 @@ class GlTransitionProductionTimelinePlannerTest {
     fun rejectsEditThatDoesNotMatchAdjacentClipSnapshot() {
         val a = clip("a", 0L)
         val b = clip("b", 1_000L)
-        val c = clip("c", 2_000L)
+        val c = clip("c", 1_000L)
 
         assertNull(
             GlTransitionProductionTimelinePlanner.plan(
-                listOf(a, b, c),
-                listOf(fade(a, c))
+                listOf(a, c),
+                listOf(fade(a, b))
             )
         )
     }
