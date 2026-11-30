@@ -55,6 +55,7 @@ private class GlTransitionFadeShaderProgram(
         "shaders/vertex_shader.glsl",
         shaderAssetFor(transitionName)
     )
+    private var outputRatio = 1f
 
     init {
         program.setBufferAttribute(
@@ -81,6 +82,7 @@ private class GlTransitionFadeShaderProgram(
                 )
             )
         }
+        outputRatio = (inputWidth / 2f) / inputHeight.toFloat()
         return Size(inputWidth / 2, inputHeight)
     }
 
@@ -94,6 +96,9 @@ private class GlTransitionFadeShaderProgram(
             program.use()
             program.setSamplerTexIdUniform("sTexture", inputTexId, 0)
             program.setFloatUniform("uProgress", progress)
+            if (transitionName in UPSTREAM_TRANSITIONS) {
+                program.setFloatUniform("ratio", outputRatio)
+            }
             program.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         } catch (e: VideoFrameProcessingException) {
@@ -113,6 +118,11 @@ private class GlTransitionFadeShaderProgram(
     }
 }
 
+
+private val UPSTREAM_TRANSITIONS = setOf(
+    "OutlineTear", "PaperLayers", "WhipPan", "ColorDistance",
+    "Doorway", "ZoomInOut", "SimpleZoom", "Stratify"
+)
 
 /** Selects only shaders with the shared packed-frame input/output contract. */
 private fun shaderAssetFor(name: String): String = when (name) {
