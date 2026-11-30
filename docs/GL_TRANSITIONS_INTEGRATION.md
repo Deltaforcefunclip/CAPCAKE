@@ -24,7 +24,7 @@ Media3's documented workaround for two-source GLSL transitions is a time-aligned
 6. Keep audio on the existing timeline/audio sequences; transition rendering must not alter global frame-rate aggregation or existing overlay input ordering.
 7. Reuse the same transition timing, shader source, parameters, and coordinate mapping in preview and export.
 
-Device validation update: the user confirmed both the isolated two-source Fade render and the debug-only three-segment full-timeline render on the device. The latter successfully concatenated outgoing pre-roll, the rendered 1-second Fade interval, and incoming remainder into one continuous video. The user then installed the audio-preservation diagnostic and confirmed that the complete timeline with original source audio works as expected. The diagnostic keeps outgoing audio through the transition window and switches to incoming audio at the transition end; it intentionally does not perform an audio crossfade. These tests validate the isolated three-segment video/audio assembly for the tested inputs. They do not validate production overlays/text, clip-level effects, multiple transitions, or final-export FPS.
+Device validation update: the user confirmed both the isolated two-source Fade render and the debug-only three-segment full-timeline render on the device. The latter successfully concatenated outgoing pre-roll, the rendered 1-second Fade interval, and incoming remainder into one continuous video. The user then installed the audio-preservation diagnostic and confirmed that the complete timeline with original source audio works as expected. The diagnostic keeps outgoing audio through the transition window and switches to incoming audio at the transition end; it intentionally does not perform an audio crossfade. These tests validate the isolated three-segment video/audio assembly for the tested inputs. The user has now also confirmed that the debug-only 60 FPS diagnostic succeeds for both mixed-source combinations (outgoing 30 FPS → incoming 60 FPS, and outgoing 60 FPS → incoming 30 FPS), with the selected 60 FPS output cadence. The intermediate GL transition remains at its native cadence; target-FPS aggregation is applied only during final assembly. This does not yet validate production overlays/text, clip-level effects, multiple transitions, or production export FPS.
 
 ## Implementation gates
 
@@ -39,6 +39,7 @@ Device validation update: the user confirmed both the isolated two-source Fade r
 - [x] Add export-planner tests for supported shader names and source-range validation.
 - [x] Verify the isolated Fade render on-device for the tested source pair and aspect ratio.
 - [ ] Verify packed-frame UV orientation and timeline timestamps at clip boundaries against Media3 1.12.0-beta01.
+- [x] Device-test the isolated final-assembly 60 FPS path with both mixed input-FPS combinations; user confirmed both exports succeed at the selected 60 FPS.
 - Preserve the current main-video/overlay compositor input ordering when no GL transition is active.
 
 ### Gate B — production timeline integration
