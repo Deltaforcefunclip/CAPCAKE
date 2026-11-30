@@ -86,7 +86,49 @@ object GlTransitionProductionTimelinePlanner {
                 edit.exportPlan.outgoingSpeed != outgoing.speed ||
                 edit.exportPlan.incomingSpeed != incoming.speed ||
                 edit.renderSegments.transition.durationMs != edit.exportPlan.durationMs ||
-                edit.renderSegments.transition.mode != GlTransitionFrameMode.PACKED_TRANSITION
+                edit.renderSegments.transition.mode != GlTransitionFrameMode.PACKED_TRANSITION ||
+                !edit.renderSegments.isContiguous
+            ) return null
+
+            // Validate the pair-local before/after source windows too. The global
+            // chained timeline below does not emit these pair-local remainders,
+            // but the transition renderer still relies on their metadata being sane.
+            val expectedBeforeDuration =
+                edit.exportPlan.timelineStartMs - outgoing.timelineStartMs
+            val expectedAfterDuration =
+                incoming.timelineDurationMs - edit.exportPlan.durationMs
+            val before = edit.renderSegments.before
+            val after = edit.renderSegments.after
+            if (expectedBeforeDuration < 0L || expectedAfterDuration < 0L ||
+                (expectedBeforeDuration == 0L) != (before == null) ||
+                (expectedAfterDuration == 0L) != (after == null)
+            ) return null
+            if (before != null && (
+                    before.mode != GlTransitionFrameMode.OUTGOING_ONLY ||
+                    before.timelineStartMs != outgoing.timelineStartMs ||
+                    before.timelineEndMs != edit.exportPlan.timelineStartMs ||
+                    before.outgoingSourceStartMs != outgoing.sourceStartMs ||
+                    before.outgoingSourceDurationMs !=
+                        outgoing.durationMs - edit.exportPlan.outgoingSourceDurationMs ||
+                    before.outgoingSpeed != outgoing.speed ||
+                    before.incomingSourceStartMs != null ||
+                    before.incomingSourceDurationMs != null ||
+                    before.incomingSpeed != null
+                )
+            ) return null
+            if (after != null && (
+                    after.mode != GlTransitionFrameMode.INCOMING_ONLY ||
+                    after.timelineStartMs != edit.exportPlan.timelineEndMs ||
+                    after.timelineEndMs != edit.exportPlan.timelineEndMs + expectedAfterDuration ||
+                    after.incomingSourceStartMs != edit.exportPlan.incomingSourceStartMs +
+                        edit.exportPlan.incomingSourceDurationMs ||
+                    after.incomingSourceDurationMs !=
+                        incoming.durationMs - edit.exportPlan.incomingSourceDurationMs ||
+                    after.incomingSpeed != incoming.speed ||
+                    after.outgoingSourceStartMs != null ||
+                    after.outgoingSourceDurationMs != null ||
+                    after.outgoingSpeed != null
+                )
             ) return null
         }
 
