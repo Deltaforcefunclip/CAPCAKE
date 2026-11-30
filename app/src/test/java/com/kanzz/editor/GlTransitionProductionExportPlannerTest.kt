@@ -58,7 +58,11 @@ class GlTransitionProductionExportPlannerTest {
     @Test
     fun acceptsEveryImplementedProductionShaderAndRejectsUnknownShader() {
         val clips = listOf(clip("a", 0L), clip("b", 1_000L))
-        listOf("Fade", "DirectionalWipe", "Pixelize", "CrossZoom").forEach { name ->
+        listOf(
+            "Fade", "DirectionalWipe", "Pixelize", "CrossZoom",
+            "OutlineTear", "PaperLayers", "WhipPan", "ColorDistance",
+            "Doorway", "ZoomInOut", "SimpleZoom", "Stratify"
+        ).forEach { name ->
             val result = GlTransitionProductionExportPlanner.plan(
                 clips, listOf(transition("a", "b", name))
             )
