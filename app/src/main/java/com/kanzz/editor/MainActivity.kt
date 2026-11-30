@@ -9867,6 +9867,33 @@ class MainActivity : AppCompatActivity() {
                 "height=${exportHeight ?: "source"} fps=${outputFps ?: "source"}"
         )
 
+        // GL transitions are validated before building any export sequences.
+        // The production two-stage renderer is not wired yet, so fail closed:
+        // never produce a silently transition-free file when GL metadata exists.
+        val glProductionEdits = GlTransitionProductionExportPlanner.plan(
+            videoClipManager.clips.toList(),
+            videoClipManager.transitions.toList()
+        )
+        if (glProductionEdits == null) {
+            overlayPreviewSuspendedForExport = false
+            handler.post { syncOverlayVideoPreview() }
+            showMessage(
+                "Ekspor GL Transition belum dapat diproses: pastikan Fade berada di antara dua klip berurutan dan tidak berbagi klip dengan transisi GL lain."
+            )
+            return
+        }
+        if (glProductionEdits.isNotEmpty()) {
+            overlayPreviewSuspendedForExport = false
+            handler.post { syncOverlayVideoPreview() }
+            recordPlaybackDiagnostic(
+                "EXPORT_BLOCKED reason=GL_TRANSITION_RENDERER_NOT_INTEGRATED edits=${glProductionEdits.size}"
+            )
+            showMessage(
+                "GL Transition sudah tersimpan, tetapi renderer belum terhubung ke ekspor utama. Ekspor dihentikan agar hasil tidak kehilangan efek transisi."
+            )
+            return
+        }
+
         var textOverlayImageFile: File? = null
         val editedItems = try {
             videoClipManager.clips.map { clip ->
