@@ -120,5 +120,13 @@ private fun shaderAssetFor(name: String): String = when (name) {
     "DirectionalWipe" -> "transitions/gl_transition_directional_wipe.glsl"
     "Pixelize" -> "transitions/gl_transition_pixelize.glsl"
     "CrossZoom" -> "transitions/gl_transition_cross_zoom.glsl"
+    "OutlineTear" -> "transitions/gl_transition_outline_tear.glsl"
+    "PaperLayers" -> "transitions/gl_transition_paper_layers.glsl"
+    "WhipPan" -> "transitions/gl_transition_whip_pan.glsl"
+    "ColorDistance" -> "transitions/gl_transition_color_distance.glsl"
+    "Doorway" -> "transitions/gl_transition_doorway.glsl"
+    "ZoomInOut" -> "transitions/gl_transition_zoom_in_out.glsl"
+    "SimpleZoom" -> "transitions/gl_transition_simple_zoom.glsl"
+    "Stratify" -> "transitions/gl_transition_stratify.glsl"
     else -> throw IllegalArgumentException("Unsupported GL transition shader: $name")
 }
