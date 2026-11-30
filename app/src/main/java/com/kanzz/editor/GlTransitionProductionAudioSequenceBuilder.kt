@@ -47,8 +47,10 @@ object GlTransitionProductionAudioSequenceBuilder {
     }
 
     fun build(
-        parts: List<GlTransitionProductionAudioPart>
+        parts: List<GlTransitionProductionAudioPart>,
+        trailingGapMs: Long = 0L
     ): EditedMediaItemSequence? {
+        if (trailingGapMs < 0L) return null
         if (!isValidPlan(parts)) return null
 
         val sequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
@@ -91,6 +93,7 @@ object GlTransitionProductionAudioSequenceBuilder {
                 .build()
             sequence.addItem(editedItem)
         }
+        if (trailingGapMs > 0L) sequence.addGap(trailingGapMs * 1000L)
         return sequence.build()
     }
 }
