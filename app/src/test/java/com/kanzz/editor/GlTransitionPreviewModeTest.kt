@@ -13,6 +13,14 @@ class GlTransitionPreviewModeTest {
         assertEquals(GlTransitionPreviewMode.DIRECTIONAL_WIPE, GlTransitionPreviewMode.fromName("DirectionalWipe"))
         assertEquals(GlTransitionPreviewMode.PIXELIZE, GlTransitionPreviewMode.fromName("Pixelize"))
         assertEquals(GlTransitionPreviewMode.CROSS_ZOOM, GlTransitionPreviewMode.fromName("CrossZoom"))
+        assertEquals(GlTransitionPreviewMode.OUTLINE_TEAR, GlTransitionPreviewMode.fromName("OutlineTear"))
+        assertEquals(GlTransitionPreviewMode.PAPER_LAYERS, GlTransitionPreviewMode.fromName("PaperLayers"))
+        assertEquals(GlTransitionPreviewMode.WHIP_PAN, GlTransitionPreviewMode.fromName("WhipPan"))
+        assertEquals(GlTransitionPreviewMode.COLOR_DISTANCE, GlTransitionPreviewMode.fromName("ColorDistance"))
+        assertEquals(GlTransitionPreviewMode.DOORWAY, GlTransitionPreviewMode.fromName("Doorway"))
+        assertEquals(GlTransitionPreviewMode.ZOOM_IN_OUT, GlTransitionPreviewMode.fromName("ZoomInOut"))
+        assertEquals(GlTransitionPreviewMode.SIMPLE_ZOOM, GlTransitionPreviewMode.fromName("SimpleZoom"))
+        assertEquals(GlTransitionPreviewMode.STRATIFY, GlTransitionPreviewMode.fromName("Stratify"))
     }
 
     @Test
@@ -22,6 +30,9 @@ class GlTransitionPreviewModeTest {
         assertEquals(GlTransitionPreviewMode.CROSSFADE, GlTransitionPreviewMode.fromName(null))
         assertFalse(GlTransitionPreviewMode.isNativePreviewSupported("Cube"))
         assertFalse(GlTransitionPreviewMode.isNativePreviewSupported("GlitchDisplace"))
+        listOf("OutlineTear", "PaperLayers", "WhipPan", "ColorDistance", "Doorway", "ZoomInOut", "SimpleZoom", "Stratify").forEach {
+            assertTrue("$it should have native preview", GlTransitionPreviewMode.isNativePreviewSupported(it))
+        }
     }
 
     @Test
