@@ -75,7 +75,7 @@ object GlTransitionProductionTimelinePlanner {
                 if (duration <= 0L || clip.durationMs <= 0L ||
                     !clip.speed.isFinite() || clip.speed !in 0.25f..4f
                 ) return null
-                parts += GlTransitionProductionTimelinePart.Source(
+                val sourcePart = GlTransitionProductionTimelinePart.Source(
                     clip = clip.copy(),
                     sourceStartMs = clip.sourceStartMs,
                     sourceDurationMs = clip.durationMs,
@@ -83,6 +83,8 @@ object GlTransitionProductionTimelinePlanner {
                     outputStartMs = outputCursorMs,
                     outputEndMs = outputCursorMs + duration
                 )
+                if (GlTransitionSourceClipFactory.toExportClip(sourcePart) == null) return null
+                parts += sourcePart
                 outputCursorMs += duration
                 index++
                 continue
@@ -156,7 +158,7 @@ object GlTransitionProductionTimelinePlanner {
             ) return null
             segments.before?.let { before ->
                 val duration = before.durationMs
-                parts += GlTransitionProductionTimelinePart.Source(
+                val sourcePart = GlTransitionProductionTimelinePart.Source(
                     clip = edit.outgoingClip.copy(),
                     sourceStartMs = requireNotNull(before.outgoingSourceStartMs),
                     sourceDurationMs = requireNotNull(before.outgoingSourceDurationMs),
@@ -164,6 +166,8 @@ object GlTransitionProductionTimelinePlanner {
                     outputStartMs = outputCursorMs,
                     outputEndMs = outputCursorMs + duration
                 )
+                if (GlTransitionSourceClipFactory.toExportClip(sourcePart) == null) return null
+                parts += sourcePart
                 outputCursorMs += duration
             }
             val transitionDuration = segments.transition.durationMs
@@ -175,7 +179,7 @@ object GlTransitionProductionTimelinePlanner {
             outputCursorMs += transitionDuration
             segments.after?.let { after ->
                 val duration = after.durationMs
-                parts += GlTransitionProductionTimelinePart.Source(
+                val sourcePart = GlTransitionProductionTimelinePart.Source(
                     clip = edit.incomingClip.copy(),
                     sourceStartMs = requireNotNull(after.incomingSourceStartMs),
                     sourceDurationMs = requireNotNull(after.incomingSourceDurationMs),
@@ -183,6 +187,8 @@ object GlTransitionProductionTimelinePlanner {
                     outputStartMs = outputCursorMs,
                     outputEndMs = outputCursorMs + duration
                 )
+                if (GlTransitionSourceClipFactory.toExportClip(sourcePart) == null) return null
+                parts += sourcePart
                 outputCursorMs += duration
             }
             index += 2
