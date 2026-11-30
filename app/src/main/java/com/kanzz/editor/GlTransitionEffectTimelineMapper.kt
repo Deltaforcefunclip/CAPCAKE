@@ -8,6 +8,7 @@ package com.kanzz.editor
  * outputStartMs/outputEndMs are absolute positions in the final sequence.
  */
 data class GlTransitionMappedEffect(
+    val sourceClipId: String,
     val sourceEffect: EffectClip,
     val localStartMs: Long,
     val localEndMs: Long,
@@ -53,6 +54,7 @@ object GlTransitionEffectTimelineMapper {
             val localEnd = (overlapEnd - originalStart).coerceIn(0L, part.durationMs)
             if (localEnd <= localStart) return@forEach
             mapped += GlTransitionMappedEffect(
+                sourceClipId = clip.id,
                 sourceEffect = effect.copy(),
                 localStartMs = localStart,
                 localEndMs = localEnd,
