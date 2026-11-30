@@ -80,6 +80,57 @@ object GlTransitionCatalog {
             shaderAsset = "transitions/Pixelize.glsl",
             parameterDefaults = mapOf("squaresMin" to "20,20", "steps" to "50")
         )
+
+        GlTransitionDefinition(
+            name = "OutlineTear",
+            description = "Tears the outgoing image along a ragged horizontal edge.",
+            author = "gre", license = "MIT", tags = listOf("tear", "paper", "split"),
+            shaderAsset = "transitions/OutlineTear.glsl"
+        ),
+        GlTransitionDefinition(
+            name = "PaperLayers",
+            description = "Rebuilds the incoming image from stacked paper layers.",
+            author = "gre", license = "MIT", tags = listOf("paper", "layers", "shadow"),
+            shaderAsset = "transitions/PaperLayers.glsl"
+        ),
+        GlTransitionDefinition(
+            name = "WhipPan",
+            description = "A fast directional camera pan with motion blur.",
+            author = "gre", license = "MIT", tags = listOf("slide", "motion-blur"),
+            shaderAsset = "transitions/WhipPan.glsl"
+        ),
+        GlTransitionDefinition(
+            name = "ColorDistance",
+            description = "Pixels switch in order of the distance between source colors.",
+            author = "P-Seebauer", license = "MIT", tags = listOf("blend", "color"),
+            shaderAsset = "transitions/ColorDistance.glsl"
+        ),
+        GlTransitionDefinition(
+            name = "Doorway",
+            description = "The outgoing image opens like double doors to reveal the incoming image.",
+            author = "gre", license = "MIT", tags = listOf("doors", "3d", "reflection"),
+            shaderAsset = "transitions/Doorway.glsl"
+        ),
+        GlTransitionDefinition(
+            name = "ZoomInOut",
+            description = "Both images zoom toward and away from the center.",
+            author = "OllyOllyOlly", license = "MIT", tags = listOf("zoom", "blur"),
+            shaderAsset = "transitions/ZoomInOut.glsl"
+        ),
+        GlTransitionDefinition(
+            name = "SimpleZoom",
+            description = "Zooms into the outgoing image before fading to the incoming image.",
+            author = "0gust1", license = "MIT", tags = listOf("zoom", "fade"),
+            shaderAsset = "transitions/SimpleZoom.glsl",
+            parameterDefaults = mapOf("zoom_quickness" to "0.8")
+        ),
+        GlTransitionDefinition(
+            name = "Stratify",
+            description = "Separates the outgoing image into light and dark layers.",
+            author = "gre", license = "MIT", tags = listOf("content", "luma", "layers"),
+            shaderAsset = "transitions/Stratify.glsl",
+            parameterDefaults = mapOf("shadow" to "0.5", "softness" to "0.04")
+        ),
     )
 
     fun find(name: String): GlTransitionDefinition? =
