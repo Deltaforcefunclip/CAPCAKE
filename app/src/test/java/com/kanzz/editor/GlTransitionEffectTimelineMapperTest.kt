@@ -33,6 +33,7 @@ class GlTransitionEffectTimelineMapperTest {
         )
         assertNotNull(result)
         assertEquals(1, result!!.size)
+        assertEquals("clip-a", result[0].sourceClipId)
         assertEquals(0L, result[0].localStartMs)
         assertEquals(2_000L, result[0].localEndMs)
         assertEquals(0L, result[0].outputStartMs)
