@@ -21,13 +21,16 @@ data class GlTransitionExportPlan(
 
 object GlTransitionExportPlanner {
 
-    /** Only Fade has a two-source export renderer proof-of-concept at present. */
+    /** Keep this list aligned with production shader assets and preview modes. */
+    val SUPPORTED_GL_TRANSITIONS = setOf("Fade", "DirectionalWipe", "Pixelize", "CrossZoom")
+
+    /** Plans a supported two-source GL transition for an adjacent clip pair. */
     fun plan(
         outgoing: VideoClip,
         incoming: VideoClip,
         transition: VideoTransition
     ): GlTransitionExportPlan? {
-        if (transition.glTransitionName != "Fade") return null
+        if (transition.glTransitionName !in SUPPORTED_GL_TRANSITIONS) return null
         if (transition.leftClipId != outgoing.id ||
             transition.rightClipId != incoming.id
         ) return null
