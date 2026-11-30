@@ -37,7 +37,9 @@ object GlTransitionThreeSegmentComposition {
         outputHeight: Int,
         preserveAudio: Boolean = false,
         targetFps: Int? = null,
-        mappedEffects: List<GlTransitionMappedEffect> = emptyList()
+        mappedEffects: List<GlTransitionMappedEffect> = emptyList(),
+        outgoingGeometry: GlTransitionClipGeometrySpec? = null,
+        incomingGeometry: GlTransitionClipGeometrySpec? = null
     ): Composition {
         require(targetFps == null || targetFps in 1..120) { "Target FPS must be between 1 and 120" }
         require(outputWidth >= 2 && outputHeight >= 2) {
@@ -65,7 +67,8 @@ object GlTransitionThreeSegmentComposition {
             sourceDurationMs: Long,
             speed: Float,
             sourceClipId: String,
-            segmentDurationMs: Long
+            segmentDurationMs: Long,
+            geometry: GlTransitionClipGeometrySpec?
         ): EditedMediaItem {
             require(sourceStartMs >= 0L && sourceDurationMs > 0L) {
                 "Invalid source range for GL transition segment"
@@ -90,7 +93,8 @@ object GlTransitionThreeSegmentComposition {
                             mappedEffects,
                             listOf(sourceClipId),
                             segmentDurationMs
-                        )
+                        ),
+                        geometry
                     )
                 )
                 .build()
@@ -105,7 +109,8 @@ object GlTransitionThreeSegmentComposition {
                     requireNotNull(segment.outgoingSourceDurationMs),
                     requireNotNull(segment.outgoingSpeed),
                     outgoing.id,
-                    segment.durationMs
+                    segment.durationMs,
+                    outgoingGeometry
                 )
             )
         }
@@ -127,7 +132,8 @@ object GlTransitionThreeSegmentComposition {
                     requireNotNull(segment.incomingSourceDurationMs),
                     requireNotNull(segment.incomingSpeed),
                     incoming.id,
-                    segment.durationMs
+                    segment.durationMs,
+                    incomingGeometry
                 )
             )
         }
@@ -210,15 +216,47 @@ object GlTransitionThreeSegmentComposition {
     private fun normalizeEffects(
         width: Int,
         height: Int,
-        segmentEffects: List<androidx.media3.effect.GlEffect> = emptyList()
+        segmentEffects: List<androidx.media3.effect.GlEffect> = emptyList(),
+        geometry: GlTransitionClipGeometrySpec? = null
     ) = Effects(
         emptyList(),
-        listOf(
-            Presentation.createForWidthAndHeight(
-                width,
-                height,
-                Presentation.LAYOUT_SCALE_TO_FIT
+        buildList {
+            add(
+                Presentation.createForWidthAndHeight(
+                    width,
+                    height,
+                    Presentation.LAYOUT_SCALE_TO_FIT
+                )
             )
-        ) + segmentEffects
+            if (geometry != null) {
+                require(
+                    geometry.matrixValues.size == 9 &&
+                        geometry.matrixValues.all { it.isFinite() } &&
+                        geometry.frameAspect.isFinite() && geometry.frameAspect > 0f &&
+                        geometry.outputAspect.isFinite() && geometry.outputAspect > 0f
+                ) { "Invalid GL transition source geometry" }
+                val matrix = android.graphics.Matrix().apply {
+                    setValues(geometry.matrixValues)
+                }
+                add(androidx.media3.effect.MatrixTransformation { android.graphics.Matrix(matrix) })
+                if (geometry.appliesCanvasCrop) {
+                    require(
+                        geometry.cropLeft.isFinite() && geometry.cropRight.isFinite() &&
+                            geometry.cropBottom.isFinite() && geometry.cropTop.isFinite() &&
+                            geometry.cropLeft < geometry.cropRight &&
+                            geometry.cropBottom < geometry.cropTop
+                    ) { "Invalid GL transition source crop" }
+                    add(
+                        androidx.media3.effect.Crop(
+                            geometry.cropLeft,
+                            geometry.cropRight,
+                            geometry.cropBottom,
+                            geometry.cropTop
+                        )
+                    )
+                }
+            }
+            addAll(segmentEffects)
+        }
     )
 }
