@@ -31,7 +31,6 @@ object GlTransitionProductionExportPlanner {
 
         val clipIndices = clips.mapIndexed { index, clip -> clip.id to index }.toMap()
         val edits = mutableListOf<GlTransitionProductionEdit>()
-        val participatingClipIds = mutableSetOf<String>()
 
         selected.forEach { transition ->
             val leftIndex = clipIndices[transition.leftClipId] ?: return null
@@ -40,12 +39,6 @@ object GlTransitionProductionExportPlanner {
 
             val outgoing = clips[leftIndex]
             val incoming = clips[rightIndex]
-            // The current production splice model replaces one adjacent pair at a time.
-            // Until cumulative source/timeline offsets are implemented, do not let a
-            // clip participate in two GL transitions in the same export.
-            if (!participatingClipIds.add(outgoing.id) ||
-                !participatingClipIds.add(incoming.id)
-            ) return null
             val exportPlan = GlTransitionExportPlanner.plan(
                 outgoing, incoming, transition
             ) ?: return null
@@ -66,8 +59,22 @@ object GlTransitionProductionExportPlanner {
         for (index in 1 until ordered.size) {
             val previous = ordered[index - 1]
             val current = ordered[index]
-            // Adjacent transition windows may touch, but must never overlap.
             if (current.exportPlan.timelineStartMs < previous.exportPlan.timelineEndMs) {
+                return null
+            }
+            // Consecutive transitions may share their middle clip, provided
+            // the incoming head and outgoing tail consume disjoint source ranges.
+            if (previous.incomingClip.id == current.outgoingClip.id) {
+                val middle = previous.incomingClip
+                val consumedHeadMs = previous.exportPlan.incomingSourceDurationMs
+                val consumedTailMs = current.exportPlan.outgoingSourceDurationMs
+                if (consumedHeadMs <= 0L || consumedTailMs <= 0L ||
+                    consumedHeadMs + consumedTailMs > middle.durationMs
+                ) return null
+            } else if (previous.incomingClip.id == current.incomingClip.id ||
+                previous.outgoingClip.id == current.outgoingClip.id ||
+                previous.outgoingClip.id == current.incomingClip.id
+            ) {
                 return null
             }
         }
