@@ -24,7 +24,7 @@ const float reflection = 0.4;
 
 const float perspective = 0.4;
 
-const float depth = 3;
+const float depth = 3.0;
 
 const float PI = 3.141592653589793;
 
