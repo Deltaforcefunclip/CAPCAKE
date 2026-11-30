@@ -111,8 +111,41 @@ class GlTransitionProductionTimelinePlannerTest {
         assertEquals(original.transformX, exportClip.transformX)
         assertEquals(original.transformY, exportClip.transformY)
         assertEquals(original.colorGrading, exportClip.colorGrading)
-        assertEquals(original.zoomInDurationMs, exportClip.zoomInDurationMs)
-        assertEquals(original.zoomOutDurationMs, exportClip.zoomOutDurationMs)
+        assertEquals(0L, exportClip.zoomInDurationMs)
+        assertEquals(0L, exportClip.zoomOutDurationMs)
+    }
+
+
+    @Test
+    fun sourceSegmentFactoryKeepsZoomOnlyWhenOriginalEdgeRemains() {
+        val original = clip("zoom", 0L, 1_000L).copy(
+            zoomInDurationMs = 200L,
+            zoomOutDurationMs = 300L
+        )
+        val outgoingRemainder = GlTransitionProductionTimelinePart.Source(
+            clip = original,
+            sourceStartMs = 0L,
+            sourceDurationMs = 600L,
+            speed = 1f,
+            outputStartMs = 0L,
+            outputEndMs = 600L
+        )
+        val incomingRemainder = GlTransitionProductionTimelinePart.Source(
+            clip = original,
+            sourceStartMs = 400L,
+            sourceDurationMs = 600L,
+            speed = 1f,
+            outputStartMs = 600L,
+            outputEndMs = 1_200L
+        )
+
+        val outgoing = requireNotNull(GlTransitionSourceClipFactory.toExportClip(outgoingRemainder))
+        val incoming = requireNotNull(GlTransitionSourceClipFactory.toExportClip(incomingRemainder))
+
+        assertEquals(200L, outgoing.zoomInDurationMs)
+        assertEquals(0L, outgoing.zoomOutDurationMs)
+        assertEquals(0L, incoming.zoomInDurationMs)
+        assertEquals(300L, incoming.zoomOutDurationMs)
     }
 
     @Test
