@@ -71,6 +71,65 @@ class GlTransitionProductionTimelinePlannerTest {
         assertTrue(result.parts.first() is GlTransitionProductionTimelinePart.RenderedTransition)
     }
 
+
+    @Test
+    fun sourceSegmentFactoryPreservesClipEditsAndUsesExactSourceWindow() {
+        val original = clip("styled", 0L, 1_000L).copy(
+            sourceStartMs = 200L,
+            sourceDurationMs = 2_000L,
+            volume = 0.65f,
+            speed = 1f,
+            rotationDegrees = 17f,
+            transformScale = 1.4f,
+            transformX = 12f,
+            transformY = -8f,
+            colorGrading = ColorGrading(exposure = 0.25f),
+            zoomInDurationMs = 150L,
+            zoomOutDurationMs = 100L
+        )
+        val part = GlTransitionProductionTimelinePart.Source(
+            clip = original,
+            sourceStartMs = 500L,
+            sourceDurationMs = 400L,
+            speed = 1f,
+            outputStartMs = 700L,
+            outputEndMs = 1_100L
+        )
+
+        val exportClip = GlTransitionSourceClipFactory.toExportClip(part)
+
+        assertNotNull(exportClip)
+        exportClip!!
+        assertEquals(500L, exportClip.sourceStartMs)
+        assertEquals(400L, exportClip.durationMs)
+        assertEquals(700L, exportClip.timelineStartMs)
+        assertEquals(2_000L, exportClip.sourceDurationMs)
+        assertEquals(original.volume, exportClip.volume)
+        assertEquals(original.speed, exportClip.speed)
+        assertEquals(original.rotationDegrees, exportClip.rotationDegrees)
+        assertEquals(original.transformScale, exportClip.transformScale)
+        assertEquals(original.transformX, exportClip.transformX)
+        assertEquals(original.transformY, exportClip.transformY)
+        assertEquals(original.colorGrading, exportClip.colorGrading)
+        assertEquals(original.zoomInDurationMs, exportClip.zoomInDurationMs)
+        assertEquals(original.zoomOutDurationMs, exportClip.zoomOutDurationMs)
+    }
+
+    @Test
+    fun sourceSegmentFactoryRejectsOutOfBoundsSourceWindow() {
+        val original = clip("bounded", 0L, 1_000L)
+        val part = GlTransitionProductionTimelinePart.Source(
+            clip = original,
+            sourceStartMs = 900L,
+            sourceDurationMs = 200L,
+            speed = 1f,
+            outputStartMs = 0L,
+            outputEndMs = 200L
+        )
+
+        assertNull(GlTransitionSourceClipFactory.toExportClip(part))
+    }
+
     @Test
     fun rejectsEditThatDoesNotMatchAdjacentClipSnapshot() {
         val a = clip("a", 0L)
