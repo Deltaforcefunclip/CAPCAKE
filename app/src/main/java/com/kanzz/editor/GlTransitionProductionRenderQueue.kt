@@ -24,6 +24,9 @@ class GlTransitionProductionRenderQueue(
 ) {
     private val appContext = context.applicationContext
     private val assets = linkedMapOf<String, File>()
+    // Track only files created by this queue instance. Never delete another
+    // export queue's intermediates from the shared cache directory.
+    private val ownedOutputs = linkedSetOf<File>()
     private var activeTransformer: Transformer? = null
     private var nextIndex = 0
     private var cancelled = false
@@ -60,10 +63,7 @@ class GlTransitionProductionRenderQueue(
         cancelled = true
         activeTransformer?.cancel()
         activeTransformer = null
-        assets.values.forEach { it.delete() }
-        outputDirectory.listFiles()
-            ?.filter { it.name.startsWith("gl_transition_") && it.extension == "mp4" }
-            ?.forEach { it.delete() }
+        cleanupOwnedOutputs()
         finished = true
     }
 
@@ -79,6 +79,12 @@ class GlTransitionProductionRenderQueue(
         val request = requests[nextIndex]
         val safeKey = request.assetKey.replace(Regex("[^A-Za-z0-9_.-]"), "_")
         val output = File(outputDirectory, "$safeKey.mp4")
+        ownedOutputs += output
+        // A deterministic key may be reused after a prior interrupted attempt.
+        if (output.exists() && !output.delete()) {
+            fail(IllegalStateException("Cannot replace stale GL transition asset: $safeKey"))
+            return
+        }
         val listener = object : Transformer.Listener {
             override fun onCompleted(
                 composition: androidx.media3.transformer.Composition,
@@ -133,7 +139,15 @@ class GlTransitionProductionRenderQueue(
         finished = true
         activeTransformer?.cancel()
         activeTransformer = null
-        assets.values.forEach { it.delete() }
+        cleanupOwnedOutputs()
         onFailed(error)
+    }
+
+    private fun cleanupOwnedOutputs() {
+        ownedOutputs.forEach { file ->
+            if (file.exists()) file.delete()
+        }
+        ownedOutputs.clear()
+        assets.clear()
     }
 }
