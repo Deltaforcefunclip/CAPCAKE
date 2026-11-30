@@ -206,10 +206,24 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
             val plan = requireNotNull(GlTransitionExportPlanner.plan(outgoing, incoming, transition))
             val segments = requireNotNull(GlTransitionRenderSegmentPlanner.plan(outgoing, incoming, plan))
             val size = resolveOutputSize(from)
+            val outputAspect = size.first.toFloat() / size.second.toFloat()
+            val outgoingGeometry = resolveClipGeometry(outgoing, from, outputAspect)
+            val incomingGeometry = resolveClipGeometry(incoming, to, outputAspect)
+                ?: error("Tidak dapat membaca geometri video masuk")
+            if (outgoingGeometry == null) error("Tidak dapat membaca geometri video keluar")
             // Keep the intermediate GL transition at its native/default cadence. Applying target-FPS
             // aggregation here can trigger Media3 frame-processing errors before final assembly.
-            val first = GlTransitionFadeComposition.buildForAdjacentClips(outgoing, incoming, size.first, size.second, plan.durationMs)
-            val second = GlTransitionThreeSegmentComposition.build(outgoing, incoming, plan, segments, Uri.fromFile(transitionFile), size.first, size.second, preserveAudio, targetFps)
+            val first = GlTransitionFadeComposition.buildForAdjacentClips(
+                outgoing, incoming, size.first, size.second, plan.durationMs,
+                outgoingGeometry = outgoingGeometry,
+                incomingGeometry = incomingGeometry
+            )
+            val second = GlTransitionThreeSegmentComposition.build(
+                outgoing, incoming, plan, segments, Uri.fromFile(transitionFile),
+                size.first, size.second, preserveAudio, targetFps,
+                outgoingGeometry = outgoingGeometry,
+                incomingGeometry = incomingGeometry
+            )
             fun launchStage(comp: androidx.media3.transformer.Composition, file: File, label: String, applyTargetFps: Boolean, next: () -> Unit) {
                 val listener = object : Transformer.Listener {
                     override fun onCompleted(composition: androidx.media3.transformer.Composition, exportResult: ExportResult) { transformer = null; next() }
@@ -428,6 +442,38 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
             val width = evenDimension(safeWidth * scale)
             val height = evenDimension(safeHeight * scale)
             return width to height
+        } finally {
+            retriever.release()
+        }
+    }
+
+    private fun resolveClipGeometry(
+        clip: VideoClip,
+        uri: Uri,
+        outputAspect: Float
+    ): GlTransitionClipGeometrySpec? {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(this, uri)
+            val rawWidth = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
+            )?.toIntOrNull() ?: return null
+            val rawHeight = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT
+            )?.toIntOrNull() ?: return null
+            val rotation = retriever.extractMetadata(
+                MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION
+            )?.toIntOrNull() ?: 0
+            val frameWidth = if (rotation % 180 != 0) rawHeight else rawWidth
+            val frameHeight = if (rotation % 180 != 0) rawWidth else rawHeight
+            GlTransitionClipGeometry.build(
+                clip = clip,
+                frameWidth = frameWidth,
+                frameHeight = frameHeight,
+                outputAspect = outputAspect
+            )
+        } catch (_: Exception) {
+            null
         } finally {
             retriever.release()
         }
