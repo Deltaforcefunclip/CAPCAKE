@@ -42,4 +42,18 @@ class GlTransitionPreviewModeTest {
         assertTrue(GlTransitionPreviewMode.isNativePreviewSupported("Pixelize"))
         assertTrue(GlTransitionPreviewMode.isNativePreviewSupported("CrossZoom"))
     }
+    @Test
+    fun requestedTransitionsExistInTheCatalogWithShaderAssets() {
+        val requested = listOf(
+            "OutlineTear", "PaperLayers", "WhipPan", "ColorDistance",
+            "Doorway", "ZoomInOut", "SimpleZoom", "Stratify"
+        )
+        requested.forEach { name ->
+            val definition = GlTransitionCatalog.find(name)
+            assertTrue("$name must exist in the GL catalog", definition != null)
+            assertTrue("$name must retain its upstream shader asset", definition!!.shaderAsset.endsWith("$name.glsl"))
+            assertEquals("MIT", definition.license)
+        }
+    }
+
 }
