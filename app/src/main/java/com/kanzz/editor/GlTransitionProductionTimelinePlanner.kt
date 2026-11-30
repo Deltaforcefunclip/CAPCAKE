@@ -201,7 +201,15 @@ object GlTransitionProductionTimelinePlanner {
                     speed = clip.speed,
                     outputStartMs = outputCursorMs,
                     outputEndMs = outputCursorMs + coreTimelineDurationMs,
-                    projectTimelineStartMs = clip.timelineStartMs + consumedHeadTimelineMs
+                    // Preserve the established incoming-tail clock for a clip
+                    // with only a preceding transition. For a middle clip in a
+                    // chain, anchor its retained centre after the consumed head so
+                    // effects remain continuous up to the following transition.
+                    projectTimelineStartMs = if (outgoingEdit != null) {
+                        clip.timelineStartMs + consumedHeadTimelineMs
+                    } else {
+                        clip.timelineStartMs
+                    }
                 )
                 if (GlTransitionSourceClipFactory.toExportClip(sourcePart) == null) return null
                 parts += sourcePart
