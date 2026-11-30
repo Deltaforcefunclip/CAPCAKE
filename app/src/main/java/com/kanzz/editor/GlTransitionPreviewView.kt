@@ -424,6 +424,11 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
                     float reveal = smoothstep(edge - 0.015, edge + 0.015, vTexCoord.y);
                     gl_FragColor = mix(mix(lower, upper, reveal), toColor, smoothstep(0.82, 1.0, p));
                 } else if (uTransitionType == 5) {
+                    if (p <= 0.001) {
+                        gl_FragColor = fromColor;
+                    } else if (p >= 0.999) {
+                        gl_FragColor = toColor;
+                    } else {
                     float lum = dot(toColor.rgb, vec3(0.299, 0.587, 0.114));
                     float band = floor(lum * 5.0) / 5.0;
                     float stagger = clamp(p * 1.55 - band * 0.72, 0.0, 1.0);
@@ -433,6 +438,7 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
                     vec3 paper = mix(vec3(0.22 + 0.78 * band), sheet.rgb, 0.68);
                     gl_FragColor = mix(fromColor, vec4(paper, sheet.a), smoothstep(band - 0.12, band + 0.12, p));
                     gl_FragColor = mix(gl_FragColor, toColor, smoothstep(0.72, 1.0, p));
+                    }
                 } else if (uTransitionType == 6) {
                     float h = 1.0 - abs(2.0 * p - 1.0);
                     float shift = p < 0.5 ? h * 0.48 : -h * 0.48;
