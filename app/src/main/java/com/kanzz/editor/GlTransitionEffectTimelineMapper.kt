@@ -1,0 +1,64 @@
+package com.kanzz.editor
+
+/**
+ * Effect interval projected from the original project timeline onto one
+ * source-backed segment of a GL-spliced export sequence.
+ *
+ * localStartMs/localEndMs are relative to this segment's first frame;
+ * outputStartMs/outputEndMs are absolute positions in the final sequence.
+ */
+data class GlTransitionMappedEffect(
+    val sourceEffect: EffectClip,
+    val localStartMs: Long,
+    val localEndMs: Long,
+    val outputStartMs: Long,
+    val outputEndMs: Long
+)
+
+object GlTransitionEffectTimelineMapper {
+    fun map(
+        part: GlTransitionProductionTimelinePart.Source,
+        effects: List<EffectClip>
+    ): List<GlTransitionMappedEffect>? {
+        val clip = part.clip
+        val speed = part.speed
+        if (!speed.isFinite() || speed !in 0.25f..4f ||
+            part.sourceStartMs < clip.sourceStartMs ||
+            part.sourceDurationMs <= 0L ||
+            part.sourceStartMs > Long.MAX_VALUE - part.sourceDurationMs ||
+            part.sourceStartMs + part.sourceDurationMs > clip.sourceEndMs ||
+            part.outputEndMs <= part.outputStartMs
+        ) return null
+
+        // Convert the retained source window to the original project's clock.
+        // Clip timeline duration is source duration / speed, matching VideoClip.
+        val originalStart = clip.timelineStartMs +
+            ((part.sourceStartMs - clip.sourceStartMs) / speed).toLong()
+        val originalEnd = originalStart + (part.sourceDurationMs / speed).toLong()
+        if (originalEnd <= originalStart) return null
+
+        val mapped = mutableListOf<GlTransitionMappedEffect>()
+        effects.forEach { effect ->
+            if (effect.durationMs <= 0L || effect.startTimeMs < 0L ||
+                effect.startTimeMs > Long.MAX_VALUE - effect.durationMs
+            ) return@forEach
+            val overlapStart = maxOf(effect.startTimeMs, originalStart)
+            val overlapEnd = minOf(effect.endTimeMs, originalEnd)
+            if (overlapEnd <= overlapStart) return@forEach
+
+            val localStart = (((overlapStart - originalStart) / speed).toDouble())
+                .toLong().coerceIn(0L, part.durationMs)
+            val localEnd = (((overlapEnd - originalStart) / speed).toDouble())
+                .toLong().coerceIn(0L, part.durationMs)
+            if (localEnd <= localStart) return@forEach
+            mapped += GlTransitionMappedEffect(
+                sourceEffect = effect.copy(),
+                localStartMs = localStart,
+                localEndMs = localEnd,
+                outputStartMs = part.outputStartMs + localStart,
+                outputEndMs = part.outputStartMs + localEnd
+            )
+        }
+        return mapped
+    }
+}
