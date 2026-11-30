@@ -79,8 +79,7 @@ object GlTransitionCatalog {
             tags = listOf("pixelate", "blend"),
             shaderAsset = "transitions/Pixelize.glsl",
             parameterDefaults = mapOf("squaresMin" to "20,20", "steps" to "50")
-        )
-
+        ),
         GlTransitionDefinition(
             name = "OutlineTear",
             description = "Tears the outgoing image along a ragged horizontal edge.",
