@@ -211,7 +211,7 @@ class GlTransitionDiagnosticActivity : AppCompatActivity() {
             fun launchStage(comp: androidx.media3.transformer.Composition, file: File, label: String, applyTargetFps: Boolean, next: () -> Unit) {
                 val listener = object : Transformer.Listener {
                     override fun onCompleted(composition: androidx.media3.transformer.Composition, exportResult: ExportResult) { transformer = null; next() }
-                    override fun onError(composition: androidx.media3.transformer.Composition, exportResult: ExportResult, exportException: ExportException) { transformer = null; transitionFile.delete(); finalFile.delete(); status.text = label + " gagal: " + exportException.message + "\\nPenyebab: " + (exportException.cause?.toString() ?: "tidak tersedia") }
+                    override fun onError(composition: androidx.media3.transformer.Composition, exportResult: ExportResult, exportException: ExportException) { transformer = null; transitionFile.delete(); finalFile.delete(); status.text = label + " gagal: " + exportException.message + "\nPenyebab: " + (exportException.cause?.toString() ?: "tidak tersedia") }
                 }
                 transformer = if (applyTargetFps && targetFps != null) buildFpsDiagnosticTransformer(targetFps, listener) else Transformer.Builder(this).addListener(listener).build()
                 transformer?.start(comp, file.absolutePath)
