@@ -27,10 +27,22 @@ object GlTransitionSourceClipFactory {
         val outputDuration = part.outputEndMs - part.outputStartMs
         if (kotlin.math.abs(expectedTimelineDuration - outputDuration) > 1L) return null
 
+        val keepsOriginalStart = part.sourceStartMs == original.sourceStartMs
+        val keepsOriginalEnd =
+            part.sourceStartMs + part.sourceDurationMs == original.sourceEndMs
+
         return original.copy(
             sourceStartMs = part.sourceStartMs,
             durationMs = part.sourceDurationMs,
-            timelineStartMs = part.outputStartMs
+            timelineStartMs = part.outputStartMs,
+            // A transition consumes the adjacent clip edge. Do not replay a
+            // zoom animation whose source frames were consumed by that transition.
+            zoomInDurationMs = if (keepsOriginalStart) {
+                original.zoomInDurationMs.coerceAtMost(expectedTimelineDuration)
+            } else 0L,
+            zoomOutDurationMs = if (keepsOriginalEnd) {
+                original.zoomOutDurationMs.coerceAtMost(expectedTimelineDuration)
+            } else 0L
         )
     }
 }
