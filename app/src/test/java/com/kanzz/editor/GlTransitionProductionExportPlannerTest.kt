@@ -56,19 +56,32 @@ class GlTransitionProductionExportPlannerTest {
     }
 
     @Test
-    fun rejectsUnsupportedShaderAndNonAdjacentReferences() {
-        val clips = listOf(clip("a", 0L), clip("b", 1_000L), clip("c", 2_000L))
-
+    fun acceptsEveryImplementedProductionShaderAndRejectsUnknownShader() {
+        val clips = listOf(clip("a", 0L), clip("b", 1_000L))
+        listOf("Fade", "DirectionalWipe", "Pixelize", "CrossZoom").forEach { name ->
+            val result = GlTransitionProductionExportPlanner.plan(
+                clips, listOf(transition("a", "b", name))
+            )
+            assertNotNull("Expected $name to be supported", result)
+            assertEquals(name, result!!.single().transitionName)
+        }
         assertNull(
-            GlTransitionProductionExportPlanner.plan(clips, listOf(transition("a", "b", "CrossZoom")))
+            GlTransitionProductionExportPlanner.plan(
+                clips, listOf(transition("a", "b", "UnknownShader"))
+            )
         )
+    }
+
+    @Test
+    fun rejectsNonAdjacentReferences() {
+        val clips = listOf(clip("a", 0L), clip("b", 1_000L), clip("c", 2_000L))
         assertNull(
             GlTransitionProductionExportPlanner.plan(clips, listOf(transition("a", "c")))
         )
     }
 
     @Test
-    fun rejectsTwoGlTransitionsSharingOneClipUntilCumulativeOffsetsAreSupported() {
+    fun acceptsTwoAdjacentTransitionsSharingMiddleClipWhenSourceWindowsDoNotOverlap() {
         val clips = listOf(clip("a", 0L), clip("b", 1_000L), clip("c", 2_000L))
 
         val result = GlTransitionProductionExportPlanner.plan(
@@ -76,7 +89,24 @@ class GlTransitionProductionExportPlannerTest {
             listOf(transition("a", "b"), transition("b", "c"))
         )
 
-        assertNull(result)
+        assertNotNull(result)
+        assertEquals(2, result!!.size)
+    }
+
+    @Test
+    fun rejectsSharedMiddleClipWhenTransitionSourceWindowsOverlap() {
+        val clips = listOf(clip("a", 0L), clip("b", 1_000L), clip("c", 2_000L))
+        val longTransition = VideoTransition(
+            leftClipId = "a", rightClipId = "b", durationMs = 700L,
+            glTransitionName = "Fade"
+        )
+        val secondLongTransition = VideoTransition(
+            leftClipId = "b", rightClipId = "c", durationMs = 400L,
+            glTransitionName = "Fade"
+        )
+        assertNull(
+            GlTransitionProductionExportPlanner.plan(clips, listOf(longTransition, secondLongTransition))
+        )
     }
 
     @Test
