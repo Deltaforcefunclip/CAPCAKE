@@ -118,7 +118,7 @@ object GlTransitionProductionTimelinePlanner {
             // duplicate source frames in the production timeline.
             val expectedBeforeDuration = expectedTransitionStart - edit.outgoingClip.timelineStartMs
             val expectedAfterDuration = edit.incomingClip.timelineDurationMs -
-                (expectedTransitionEnd - edit.incomingClip.timelineStartMs)
+                segments.transition.durationMs
             val before = segments.before
             if (expectedBeforeDuration < 0L ||
                 (expectedBeforeDuration == 0L) != (before == null)
@@ -143,7 +143,7 @@ object GlTransitionProductionTimelinePlanner {
             if (after != null && (
                     after.mode != GlTransitionFrameMode.INCOMING_ONLY ||
                     after.timelineStartMs != expectedTransitionEnd ||
-                    after.timelineEndMs != edit.incomingClip.timelineEndMs ||
+                    after.timelineEndMs != expectedTransitionEnd + expectedAfterDuration ||
                     after.incomingSourceStartMs != edit.exportPlan.incomingSourceStartMs +
                         edit.exportPlan.incomingSourceDurationMs ||
                     after.incomingSourceDurationMs !=
