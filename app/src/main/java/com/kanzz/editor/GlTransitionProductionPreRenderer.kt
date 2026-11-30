@@ -74,7 +74,7 @@ class GlTransitionProductionPreRenderer(
 
         val output = File(
             cacheDirectory,
-            "capcake_\${request.assetKey.hashCode().toUInt().toString(16)}.mp4"
+            "capcake_transition_${requestIndex}_${request.assetKey.hashCode().toUInt().toString(16)}.mp4"
         )
         if (output.exists() && !output.delete()) {
             fail("Tidak dapat mengganti file sementara transisi.", null)
