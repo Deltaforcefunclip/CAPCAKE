@@ -46,10 +46,11 @@ object GlTransitionEffectTimelineMapper {
             val overlapEnd = minOf(effect.endTimeMs, originalEnd)
             if (overlapEnd <= overlapStart) return@forEach
 
-            val localStart = (((overlapStart - originalStart) / speed).toDouble())
-                .toLong().coerceIn(0L, part.durationMs)
-            val localEnd = (((overlapEnd - originalStart) / speed).toDouble())
-                .toLong().coerceIn(0L, part.durationMs)
+            // EffectClip timestamps already use the project timeline clock.
+            // The source-to-timeline conversion above accounts for clip speed;
+            // dividing this intersection by speed again would stretch effects.
+            val localStart = (overlapStart - originalStart).coerceIn(0L, part.durationMs)
+            val localEnd = (overlapEnd - originalStart).coerceIn(0L, part.durationMs)
             if (localEnd <= localStart) return@forEach
             mapped += GlTransitionMappedEffect(
                 sourceEffect = effect.copy(),
