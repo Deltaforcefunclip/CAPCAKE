@@ -668,25 +668,47 @@ class MainActivity : AppCompatActivity() {
         }
 
     private fun openPicsartBackgroundRemover() {
-        if (selectedOverlayVideoClipId == null) {
+        val selectedId = selectedOverlayVideoClipId
+        if (selectedId == null) {
             showMessage("Pilih klip overlay terlebih dahulu.")
             return
         }
-        val clip = overlayVideoClips.firstOrNull { it.id == selectedOverlayVideoClipId }
-        if (clip == null) {
+        val selectedClip = overlayVideoClips.firstOrNull { it.id == selectedId }
+        if (selectedClip == null) {
             showMessage("Klip overlay yang dipilih tidak ditemukan.")
             return
         }
-        val sourceUri = runCatching { Uri.parse(clip.sourceUri) }.getOrNull()
-        if (sourceUri == null || sourceUri == Uri.EMPTY) {
-            showMessage("Sumber video klip ini tidak valid.")
+        if (selectedClip.isImage) {
+            showMessage("GS hanya mendukung klip video, bukan gambar.")
             return
         }
-        val intent = android.content.Intent(this, PicsartBackgroundActivity::class.java).apply {
-            putExtra(PicsartBackgroundActivity.EXTRA_PRESELECTED_VIDEO_URI, sourceUri.toString())
-            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+
+        // Render dari snapshot agar perubahan timeline saat proses berjalan tidak
+        // mengubah sumber/durasi yang sedang disiapkan untuk Picsart.
+        val clipSnapshot = selectedClip.copy()
+        val progress = android.app.ProgressDialog(this).apply {
+            setMessage("Merender klip overlay sesuai potongan dan transformasi…")
+            setCancelable(false)
+            show()
         }
-        picsartBackgroundResult.launch(intent)
+        PicsartOverlayClipRenderer.render(
+            context = this,
+            clip = clipSnapshot,
+            onCompleted = { renderedUri ->
+                if (isFinishing || isDestroyed) return@render
+                progress.dismiss()
+                val intent = android.content.Intent(this, PicsartBackgroundActivity::class.java).apply {
+                    putExtra(PicsartBackgroundActivity.EXTRA_PRESELECTED_VIDEO_URI, renderedUri.toString())
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                picsartBackgroundResult.launch(intent)
+            },
+            onError = { message ->
+                if (isFinishing || isDestroyed) return@render
+                progress.dismiss()
+                showMessage("Gagal menyiapkan klip untuk Picsart: $message")
+            }
+        )
     }
 
     private val pickAdditionalVideo =
