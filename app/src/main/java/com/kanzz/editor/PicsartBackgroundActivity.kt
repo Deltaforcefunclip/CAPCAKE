@@ -143,21 +143,16 @@ class PicsartBackgroundActivity : AppCompatActivity() {
                   const response = await fetch(url, {credentials:'include'});
                   if (!response.ok) throw new Error('HTTP ' + response.status);
                   const blob = await response.blob();
-                  const reader = new FileReader();
-                  reader.onload = function() {
-                    const bytes = new Uint8Array(reader.result);
-                    CAPCAKE_BLOB.begin(filename || 'picsart-result.mp4');
-                    const size = 256 * 1024;
-                    for (let offset = 0; offset < bytes.length; offset += size) {
-                      const part = bytes.subarray(offset, Math.min(offset + size, bytes.length));
-                      let binary = '';
-                      for (let i = 0; i < part.length; i++) binary += String.fromCharCode(part[i]);
-                      CAPCAKE_BLOB.writeChunk(btoa(binary));
-                    }
-                    CAPCAKE_BLOB.complete();
-                  };
-                  reader.onerror = function() { CAPCAKE_BLOB.error('Tidak dapat membaca hasil video.'); };
-                  reader.readAsArrayBuffer(blob);
+                  CAPCAKE_BLOB.begin(filename || 'picsart-result.mp4');
+                  const size = 256 * 1024;
+                  for (let offset = 0; offset < blob.size; offset += size) {
+                    const part = await blob.slice(offset, Math.min(offset + size, blob.size)).arrayBuffer();
+                    const bytes = new Uint8Array(part);
+                    let binary = '';
+                    for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+                    CAPCAKE_BLOB.writeChunk(btoa(binary));
+                  }
+                  CAPCAKE_BLOB.complete();
                 } catch (e) { CAPCAKE_BLOB.error(String(e)); }
               };
               document.addEventListener('click', function(e) {
@@ -222,7 +217,7 @@ class PicsartBackgroundActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface fun error(message: String) {
-            error(message)
+            this@PicsartBackgroundActivity.error(message)
         }
     }
 
