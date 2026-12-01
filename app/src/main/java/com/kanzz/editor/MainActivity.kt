@@ -189,6 +189,47 @@ class MainActivity : AppCompatActivity() {
     private var textDragUndoSaved = false
     private var activeLayerGroup = "AUDIO"
     private val audioTrackViews = mutableMapOf<String, AudioTrackView>()
+    private val lockedTimelineLayers = linkedSetOf<String>()
+    private fun layerLockKey(type: String, lane: String) = "$type#$lane"
+    private fun isTimelineLayerLocked(type: String, lane: String) = layerLockKey(type, lane) in lockedTimelineLayers
+
+    private fun createLayerLockRow(content: View, lockKey: String, heightPx: Int = -1): FrameLayout {
+        val row = FrameLayout(this)
+        row.addView(content, FrameLayout.LayoutParams(-1, heightPx))
+        val button = object : View(this) {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                val locked = lockKey in lockedTimelineLayers
+                paint.color = if (locked) Color.rgb(255, 65, 75) else Color.WHITE
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = dp(2).toFloat()
+                paint.strokeCap = Paint.Cap.ROUND
+                val cx = width / 2f
+                val cy = height / 2f
+                canvas.drawRoundRect(RectF(cx-dp(7), cy-dp(1), cx+dp(7), cy+dp(10)), dp(2).toFloat(), dp(2).toFloat(), paint)
+                val shackle = Path().apply {
+                    moveTo(cx-dp(5), cy-dp(1)); lineTo(cx-dp(5), cy-dp(5))
+                    quadTo(cx-dp(5), cy-dp(11), cx, cy-dp(11))
+                    quadTo(cx+dp(5), cy-dp(11), cx+dp(5), cy-dp(5))
+                    lineTo(cx+dp(5), cy-dp(1))
+                }
+                canvas.drawPath(shackle, paint)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(cx, cy+dp(4), dp(2).toFloat(), paint)
+            }
+        }.apply {
+            isClickable = true; isFocusable = true
+            contentDescription = if (lockKey in lockedTimelineLayers) "Buka kunci layer" else "Kunci layer"
+            setOnClickListener {
+                if (!lockedTimelineLayers.add(lockKey)) lockedTimelineLayers.remove(lockKey)
+                contentDescription = if (lockKey in lockedTimelineLayers) "Buka kunci layer" else "Kunci layer"
+                invalidate(); saveCurrentProject()
+            }
+        }
+        row.addView(button, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER).apply { leftMargin = -dp(72) })
+        return row
+    }
     private val audioPlayers = mutableMapOf<String, ExoPlayer>()
     private val audioGainProcessors = mutableMapOf<String, GainAudioProcessor>()
     private var volumePreviewPlayer: ExoPlayer? = null
@@ -1126,6 +1167,7 @@ class MainActivity : AppCompatActivity() {
                     .remove("text_timeline_${project.id}")
                     .remove("effect_timeline_${project.id}")
                     .remove("overlay_video_timeline_${project.id}")
+                    .remove("timeline_layer_locks_${project.id}")
                     .apply()
 
                 saveProjects()
@@ -1195,6 +1237,9 @@ class MainActivity : AppCompatActivity() {
     private fun openProject(project: VideoProject) {
 
         currentProject = project
+        lockedTimelineLayers.clear()
+        prefs.getString("timeline_layer_locks_${project.id}", null)?.split(",")
+            ?.filter { it.isNotBlank() }?.let { lockedTimelineLayers.addAll(it) }
 
         // Audio clip belum disimpan ke data project.
         audioClipManager.clear()
@@ -2279,7 +2324,7 @@ class MainActivity : AppCompatActivity() {
             clearAudioTrackSelection()
             if (::thisTextTracksContainer.isInitialized) {
                 for (i in 0 until thisTextTracksContainer.childCount) {
-                    (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(null)
+                    ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(null)
                 }
             }
             playerView.foreground = null
@@ -2429,7 +2474,7 @@ class MainActivity : AppCompatActivity() {
                 selectedEffectClipId = null
                 if (::thisEffectTracksContainer.isInitialized) {
                     for (i in 0 until thisEffectTracksContainer.childCount) {
-                        (thisEffectTracksContainer.getChildAt(i) as? EffectTrackView)?.select(null)
+                        ((thisEffectTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? EffectTrackView)?.select(null)
                     }
                 }
                 if (::thisTextTracksContainer.isInitialized) {
@@ -4193,40 +4238,42 @@ class MainActivity : AppCompatActivity() {
                                     // Clip yang menyentuh rentang waktu terhapus dibuang utuh,
                                     // sedangkan clip setelahnya bergeser ke kiri sebesar durasi
                                     // clip video utama yang dihapus.
-                                    val removedOverlayIds = overlayVideoClips.filter { clip ->
-                                        clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
-                                    }.map { it.id }.toSet()
-                                    overlayVideoClips.removeAll { it.id in removedOverlayIds }
-                                    overlayVideoClips.forEach { clip ->
-                                        if (clip.startTimeMs >= removedEndMs) {
-                                            clip.startTimeMs = (clip.startTimeMs - removedDurationMs).coerceAtLeast(0L)
+                                    if (!isTimelineLayerLocked("OVERLAY", "0")) {
+                                        val removedOverlayIds = overlayVideoClips.filter { clip ->
+                                            clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
+                                        }.map { it.id }.toSet()
+                                        overlayVideoClips.removeAll { it.id in removedOverlayIds }
+                                        overlayVideoClips.forEach { clip ->
+                                            if (clip.startTimeMs >= removedEndMs) clip.startTimeMs = (clip.startTimeMs - removedDurationMs).coerceAtLeast(0L)
                                         }
                                     }
 
                                     val removedTextIds = textClipManager.clips.filter { clip ->
-                                        clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
+                                        !isTimelineLayerLocked("TEXT", clip.trackIndex.toString()) &&
+                                            clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
                                     }.map { it.id }.toSet()
                                     textClipManager.clips.removeAll { it.id in removedTextIds }
                                     textClipManager.clips.forEach { clip ->
-                                        if (clip.startTimeMs >= removedEndMs) {
+                                        if (!isTimelineLayerLocked("TEXT", clip.trackIndex.toString()) && clip.startTimeMs >= removedEndMs)
                                             clip.startTimeMs = (clip.startTimeMs - removedDurationMs).coerceAtLeast(0L)
-                                        }
                                     }
-                                    textClipManager.compactLanes()
+                                    if (textClipManager.clips.none { isTimelineLayerLocked("TEXT", it.trackIndex.toString()) }) textClipManager.compactLanes()
 
                                     val removedEffectIds = effectClipManager.clips.filter { clip ->
-                                        clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
+                                        !isTimelineLayerLocked("EFFECT", clip.trackIndex.toString()) &&
+                                            clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
                                     }.map { it.id }.toSet()
                                     effectClipManager.clips.removeAll { it.id in removedEffectIds }
                                     effectClipManager.clips.forEach { clip ->
-                                        if (clip.startTimeMs >= removedEndMs) {
+                                        if (!isTimelineLayerLocked("EFFECT", clip.trackIndex.toString()) && clip.startTimeMs >= removedEndMs)
                                             clip.startTimeMs = (clip.startTimeMs - removedDurationMs).coerceAtLeast(0L)
-                                        }
                                     }
-                                    effectClipManager.compactLanes()
+                                    if (effectClipManager.clips.none { isTimelineLayerLocked("EFFECT", it.trackIndex.toString()) }) effectClipManager.compactLanes()
 
                                     val removedAudioIds = audioClipManager.clips.filter { clip ->
-                                        clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
+                                        val laneId = audioClipManager.lanes.firstOrNull { lane -> lane.clips.any { it.id == clip.id } }?.id
+                                        laneId != null && !isTimelineLayerLocked("AUDIO", laneId) &&
+                                            clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
                                     }.map { it.id }.toSet()
                                     removedAudioIds.forEach { id ->
                                         audioClipManager.removeClip(id)
@@ -4234,9 +4281,9 @@ class MainActivity : AppCompatActivity() {
                                         audioGainProcessors.remove(id)
                                     }
                                     audioClipManager.clips.forEach { clip ->
-                                        if (clip.startTimeMs >= removedEndMs) {
+                                        val laneId = audioClipManager.lanes.firstOrNull { lane -> lane.clips.any { it.id == clip.id } }?.id
+                                        if (laneId != null && !isTimelineLayerLocked("AUDIO", laneId) && clip.startTimeMs >= removedEndMs)
                                             clip.startTimeMs = (clip.startTimeMs - removedDurationMs).coerceAtLeast(0L)
-                                        }
                                     }
 
                                     selectedOverlayVideoClipId = null
@@ -7139,7 +7186,7 @@ class MainActivity : AppCompatActivity() {
             }
         )
         view.select(selectedOverlayVideoClipId)
-        overlayVideoTracksContainer.addView(view, LinearLayout.LayoutParams(-1, -2))
+        overlayVideoTracksContainer.addView(createLayerLockRow(view, layerLockKey("OVERLAY", "0"), -2), LinearLayout.LayoutParams(-1, -2))
         overlayVideoTracksContainer.requestLayout()
         overlayVideoTracksContainer.postInvalidateOnAnimation()
         overlaySelectionOverlay?.postInvalidateOnAnimation()
@@ -7248,7 +7295,7 @@ class MainActivity : AppCompatActivity() {
                 }
             )
             view.select(selectedEffectClipId)
-            thisEffectTracksContainer.addView(view, LinearLayout.LayoutParams(-1, dp(36)))
+            thisEffectTracksContainer.addView(createLayerLockRow(view, layerLockKey("EFFECT", lane.toString()), dp(36)), LinearLayout.LayoutParams(-1, dp(36)))
         }
         updateLayerGroupVisibility()
     }
@@ -7355,7 +7402,7 @@ class MainActivity : AppCompatActivity() {
                 }
             )
             view.select(selectedTextClipId)
-            thisTextTracksContainer.addView(view, LinearLayout.LayoutParams(-1, dp(36)))
+            thisTextTracksContainer.addView(createLayerLockRow(view, layerLockKey("TEXT", lane.toString()), dp(36)), LinearLayout.LayoutParams(-1, dp(36)))
         }
         updateLayerGroupVisibility()
     }
@@ -8944,10 +8991,7 @@ class MainActivity : AppCompatActivity() {
 
             audioTrackViews[lane.id] = trackView
             trackView.selectClip(selectedAudioClipId)
-            audioTracksContainer.addView(
-                trackView,
-                LinearLayout.LayoutParams(-1, dp(32))
-            )
+            audioTracksContainer.addView(createLayerLockRow(trackView, layerLockKey("AUDIO", lane.id), dp(32)), LinearLayout.LayoutParams(-1, dp(32)))
         }
         // Muat pola amplitudo audio di background agar UI tidak tersendat.
         audioClipManager.clips.forEach { clip ->
@@ -9674,6 +9718,7 @@ class MainActivity : AppCompatActivity() {
                 .putString("effect_timeline_${it.id}", encodeEffectClips())
                 .putString("overlay_video_timeline_${it.id}", OverlayVideoCodec.encode(overlayVideoClips))
                 .putString("visual_layer_order_${it.id}", visualLayerOrder.joinToString(","))
+                .putString("timeline_layer_locks_${it.id}", lockedTimelineLayers.joinToString(","))
                 .apply()
         }
 
