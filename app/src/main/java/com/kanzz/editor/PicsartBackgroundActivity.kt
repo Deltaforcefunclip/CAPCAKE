@@ -163,6 +163,10 @@ class PicsartBackgroundActivity : AppCompatActivity() {
 
         dialog = AlertDialog.Builder(this).setView(root).create()
         dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnCancelListener {
+            setResult(RESULT_CANCELED)
+            finish()
+        }
         dialog.setOnDismissListener {
             pendingFileChooser?.onReceiveValue(null)
             pendingFileChooser = null
