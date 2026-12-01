@@ -21,11 +21,12 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.app.AlertDialog
+import android.app.Dialog
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import java.io.File
 import java.io.FileOutputStream
@@ -43,7 +44,7 @@ class PicsartBackgroundActivity : AppCompatActivity() {
     private var output: FileOutputStream? = null
     private var savedUri: Uri? = null
     private var failed = false
-    private lateinit var dialog: AlertDialog
+    private lateinit var dialog: Dialog
     private lateinit var web: WebView
     private lateinit var status: TextView
     private lateinit var importButton: Button
@@ -67,7 +68,13 @@ class PicsartBackgroundActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), dp(8), dp(10), dp(10))
-            setBackgroundColor(Color.rgb(15, 15, 15))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(15, 15, 15))
+                setStroke(dp(1), Color.rgb(55, 55, 55))
+                cornerRadius = dp(12).toFloat()
+            }
+            clipToOutline = true
+            layoutParams = ViewGroup.LayoutParams(-1, -1)
         }
         val title = TextView(this).apply {
             text = "PICSART • REMOVE BACKGROUND"
@@ -161,7 +168,12 @@ class PicsartBackgroundActivity : AppCompatActivity() {
         actions.addView(importButton, LinearLayout.LayoutParams(0, dp(46), 1f))
         root.addView(actions, LinearLayout.LayoutParams(-1, -2))
 
-        dialog = AlertDialog.Builder(this).setView(root).create()
+        // Use a plain Dialog instead of AlertDialog.setView(): AlertDialog wraps
+        // custom content in its own scroll panel, which can measure the weighted
+        // WebView at zero height and displace the action row.
+        dialog = Dialog(this)
+        dialog.setContentView(root)
+        dialog.setCancelable(false)
         dialog.setCanceledOnTouchOutside(false)
         dialog.setOnCancelListener {
             setResult(RESULT_CANCELED)
@@ -175,11 +187,8 @@ class PicsartBackgroundActivity : AppCompatActivity() {
             }
         }
         dialog.show()
-        dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
-            setColor(Color.rgb(15, 15, 15))
-            setStroke(dp(1), Color.rgb(55, 55, 55))
-            cornerRadius = dp(12).toFloat()
-        })
+        dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+        dialog.window?.setGravity(Gravity.CENTER)
         dialog.window?.setLayout(
             (resources.displayMetrics.widthPixels * 0.94f).toInt(),
             (resources.displayMetrics.heightPixels * 0.84f).toInt()
