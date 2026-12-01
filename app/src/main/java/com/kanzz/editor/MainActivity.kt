@@ -3962,6 +3962,7 @@ class MainActivity : AppCompatActivity() {
             listOf(
                 "♫" to "Volume",
                 "◷" to "Kecepatan",
+                "◒" to "PUDAR",
                 "▤" to "Duplikat",
                 "✂" to "Pisah",
                 "⌫" to "Hapus"
@@ -4422,6 +4423,12 @@ class MainActivity : AppCompatActivity() {
                             selectAudioClip(selectedAudioClipId)
                         } else {
                             showMessage("Geser playhead ke dalam klip audio terpilih untuk memisahkannya.")
+                        }
+                    }
+
+                    "PUDAR" -> {
+                        selectedAudioClipId?.let { id ->
+                            audioClipManager.clips.firstOrNull { it.id == id }?.let { showAudioFadeDialog(it) }
                         }
                     }
 
@@ -8976,6 +8983,120 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showAudioFadeDialog(clip: AudioClip) {
+        val dialog = android.app.Dialog(this)
+        val duration = clip.durationMs.coerceAtLeast(0L)
+        var draftFadeIn = clip.fadeInMs.coerceIn(0L, duration)
+        var draftFadeOut = clip.fadeOutMs.coerceIn(0L, duration)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(14))
+            setBackground(android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(25, 27, 29))
+                cornerRadii = floatArrayOf(dp(18).toFloat(), dp(18).toFloat(),
+                    dp(18).toFloat(), dp(18).toFloat(), 0f, 0f, 0f, 0f)
+            })
+        }
+        root.addView(TextView(this).apply {
+            text = "PUDAR AUDIO"
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        }, LinearLayout.LayoutParams(-1, dp(30)))
+
+        fun formatTime(ms: Long): String = String.format(java.util.Locale.US, "%.2f detik", ms / 1000.0)
+
+        val inLabel = TextView(this).apply {
+            text = "Pudar masuk  •  ${formatTime(draftFadeIn)}"
+            textSize = 13f
+            setTextColor(Color.LTGRAY)
+        }
+        val inSlider = SeekBar(this).apply { max = 1000 }
+        val outLabel = TextView(this).apply {
+            text = "Pudar keluar  •  ${formatTime(draftFadeOut)}"
+            textSize = 13f
+            setTextColor(Color.LTGRAY)
+        }
+        val outSlider = SeekBar(this).apply { max = 1000 }
+
+        fun toProgress(ms: Long): Int =
+            if (duration <= 0L) 0 else ((ms.toDouble() / duration) * 1000.0).toInt().coerceIn(0, 1000)
+        fun fromProgress(progress: Int): Long = duration * progress.coerceIn(0, 1000) / 1000L
+
+        inSlider.progress = toProgress(draftFadeIn)
+        outSlider.progress = toProgress(draftFadeOut)
+        inSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                draftFadeIn = fromProgress(value)
+                inLabel.text = "Pudar masuk  •  ${formatTime(draftFadeIn)}"
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {}
+        })
+        outSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                draftFadeOut = fromProgress(value)
+                outLabel.text = "Pudar keluar  •  ${formatTime(draftFadeOut)}"
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {}
+        })
+        root.addView(inLabel)
+        root.addView(inSlider, LinearLayout.LayoutParams(-1, dp(42)))
+        root.addView(outLabel)
+        root.addView(outSlider, LinearLayout.LayoutParams(-1, dp(42)))
+
+        val actions = LinearLayout(this).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val cancel = TextView(this).apply {
+            text = "BATAL"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.LTGRAY)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setOnClickListener { dialog.dismiss() }
+        }
+        val confirm = TextView(this).apply {
+            text = "✓"
+            textSize = 24f
+            gravity = Gravity.CENTER
+            setTextColor(Color.BLACK)
+            setPadding(dp(18), dp(4), dp(18), dp(4))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(0, 210, 125))
+                cornerRadius = dp(10).toFloat()
+            }
+            setOnClickListener {
+                pushUndoSnapshot()
+                clip.fadeInMs = draftFadeIn.coerceIn(0L, duration)
+                clip.fadeOutMs = draftFadeOut.coerceIn(0L, duration)
+                refreshAudioTracks()
+                saveCurrentProject()
+                updateToolMenu()
+                dialog.dismiss()
+            }
+        }
+        actions.addView(cancel)
+        actions.addView(confirm, LinearLayout.LayoutParams(dp(58), dp(44)))
+        root.addView(actions, LinearLayout.LayoutParams(-1, dp(52)))
+
+        dialog.setContentView(root)
+        dialog.setCancelable(true)
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setLayout(-1, -2)
+            setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            attributes = attributes.apply { y = dp(94) }
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.18f)
+        }
+        dialog.show()
+        dialog.window?.setLayout(-1, -2)
+    }
+
     private fun showAudioClipVolume(clip: AudioClip) {
         volumePreviewPlayer?.release()
         volumePreviewPlayer = null
@@ -9379,7 +9500,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            instance.volume = 1f
+            val clipTimelinePosition = (timelinePosition - clip.startTimeMs).coerceAtLeast(0L)
+            instance.volume = AudioFadeEnvelope.gain(
+                clipTimelinePosition, clip.durationMs, clip.fadeInMs, clip.fadeOutMs
+            )
             instance.playbackParameters = PlaybackParameters(clip.speed.coerceIn(0.25f, 3.25f))
 
             // Setelah satu klip audio selesai, ExoPlayer masuk STATE_ENDED.
@@ -11124,6 +11248,14 @@ class MainActivity : AppCompatActivity() {
                                     )
                                 }
                                 add(mixer)
+                            }
+                            if (clip.fadeInMs > 0L || clip.fadeOutMs > 0L) {
+                                add(AudioFadeProcessor(
+                                    durationMs = clip.durationMs,
+                                    fadeInMs = clip.fadeInMs,
+                                    fadeOutMs = clip.fadeOutMs,
+                                    speed = clip.speed
+                                ))
                             }
                         }
 
