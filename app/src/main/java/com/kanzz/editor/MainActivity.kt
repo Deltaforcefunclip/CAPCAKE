@@ -8991,20 +8991,13 @@ class MainActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(14))
+            setPadding(dp(18), dp(8), dp(18), dp(8))
             setBackground(android.graphics.drawable.GradientDrawable().apply {
                 setColor(Color.rgb(25, 27, 29))
                 cornerRadii = floatArrayOf(dp(18).toFloat(), dp(18).toFloat(),
                     dp(18).toFloat(), dp(18).toFloat(), 0f, 0f, 0f, 0f)
             })
         }
-        root.addView(TextView(this).apply {
-            text = "PUDAR AUDIO"
-            textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-        }, LinearLayout.LayoutParams(-1, dp(30)))
-
         fun formatTime(ms: Long): String = String.format(java.util.Locale.US, "%.2f detik", ms / 1000.0)
 
         val inLabel = TextView(this).apply {
@@ -9060,11 +9053,11 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { dialog.dismiss() }
         }
         val confirm = TextView(this).apply {
-            text = "✓"
-            textSize = 24f
+            text = "OKE"
+            textSize = 13f
             gravity = Gravity.CENTER
             setTextColor(Color.BLACK)
-            setPadding(dp(18), dp(4), dp(18), dp(4))
+            setPadding(dp(14), dp(4), dp(14), dp(4))
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(Color.rgb(0, 210, 125))
                 cornerRadius = dp(10).toFloat()
@@ -9080,8 +9073,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         actions.addView(cancel)
-        actions.addView(confirm, LinearLayout.LayoutParams(dp(58), dp(44)))
-        root.addView(actions, LinearLayout.LayoutParams(-1, dp(52)))
+        actions.addView(confirm, LinearLayout.LayoutParams(dp(66), dp(38)))
+        root.addView(actions, LinearLayout.LayoutParams(-1, dp(44)))
 
         dialog.setContentView(root)
         dialog.setCancelable(true)
@@ -9089,12 +9082,23 @@ class MainActivity : AppCompatActivity() {
             setBackgroundDrawableResource(android.R.color.transparent)
             setLayout(-1, -2)
             setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
-            attributes = attributes.apply { y = dp(94) }
+            attributes = attributes.apply { y = 0 }
             addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             setDimAmount(0.18f)
         }
         dialog.show()
-        dialog.window?.setLayout(-1, -2)
+        dialog.window?.apply {
+            setLayout(-1, -2)
+            setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        }
+        // Samakan animasi dengan popup Effect: naik dari bawah layar.
+        root.post {
+            root.translationY = root.height.toFloat().coerceAtLeast(dp(220).toFloat())
+            root.animate().translationY(0f)
+                .setDuration(260L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
+        }
     }
 
     private fun showAudioClipVolume(clip: AudioClip) {
