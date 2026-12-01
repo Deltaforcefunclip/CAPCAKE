@@ -6,6 +6,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.URLUtil
@@ -31,6 +33,7 @@ import java.io.File
 class PicsartBackgroundActivity : AppCompatActivity() {
     private var pendingFileChooser: ValueCallback<Array<Uri>>? = null
     private var downloadId: Long = -1L
+    private val mainHandler = Handler(Looper.getMainLooper())
     private lateinit var returnButton: Button
     private lateinit var status: TextView
 
@@ -121,6 +124,8 @@ class PicsartBackgroundActivity : AppCompatActivity() {
                 downloadId = manager.enqueue(request)
                 status.text = "Mengunduh hasil Picsart… Setelah selesai, tekan tombol kembali & impor."
                 returnButton.isEnabled = false
+                mainHandler.removeCallbacks(downloadStatusCheck)
+                mainHandler.postDelayed(downloadStatusCheck, 700L)
             }.onFailure {
                 status.text = "Unduhan gagal dimulai: ${it.message}"
             }
@@ -128,6 +133,30 @@ class PicsartBackgroundActivity : AppCompatActivity() {
         root.addView(webView, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
         webView.loadUrl("https://picsart.com/video-background-remover/")
+    }
+
+    private val downloadStatusCheck = object : Runnable {
+        override fun run() {
+            if (downloadId < 0L || isFinishing) return
+            val query = DownloadManager.Query().setFilterById(downloadId)
+            val cursor = (getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).query(query)
+            cursor.use {
+                if (it != null && it.moveToFirst()) {
+                    when (it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))) {
+                        DownloadManager.STATUS_SUCCESSFUL -> {
+                            returnButton.isEnabled = true
+                            status.text = "Unduhan selesai. Tekan tombol di atas untuk memasukkan video ke overlay."
+                            return
+                        }
+                        DownloadManager.STATUS_FAILED -> {
+                            status.text = "Unduhan Picsart gagal. Coba unduh ulang dari halaman Picsart."
+                            return
+                        }
+                    }
+                }
+            }
+            mainHandler.postDelayed(this, 900L)
+        }
     }
 
     private fun returnDownloadedVideo() {
@@ -164,6 +193,7 @@ class PicsartBackgroundActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(downloadStatusCheck)
         pendingFileChooser?.onReceiveValue(null)
         pendingFileChooser = null
         super.onDestroy()
