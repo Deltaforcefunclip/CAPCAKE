@@ -100,10 +100,13 @@ class AudioClipManager {
             name = clip.name,
             volume = clip.volume,
             speed = clip.speed,
-            sourceDurationMs = clip.sourceDurationMs
+            sourceDurationMs = clip.sourceDurationMs,
+            fadeInMs = 0L,
+            fadeOutMs = clip.fadeOutMs
         )
 
         clip.durationMs = firstDuration
+        clip.fadeOutMs = 0L
         clips.add(secondClip)
         lanes.firstOrNull { lane -> lane.clips.contains(clip) }
             ?.clips?.add(secondClip)
