@@ -11,7 +11,9 @@ data class AudioClip(
     var name: String = "Audio",
     var volume: Float = 1f,
     var speed: Float = 1f,
-    var sourceDurationMs: Long = durationMs
+    var sourceDurationMs: Long = durationMs,
+    var fadeInMs: Long = 0L,
+    var fadeOutMs: Long = 0L
 ) {
     val endTimeMs: Long
         get() = startTimeMs + durationMs
