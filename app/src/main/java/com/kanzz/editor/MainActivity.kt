@@ -663,9 +663,71 @@ class MainActivity : AppCompatActivity() {
                 addOverlayVideoClip(uri)
                 saveCurrentProject()
                 syncOverlayVideoPreview()
-                showMessage("Hasil Picsart berhasil ditambahkan sebagai overlay. Aktifkan Chroma Key secara manual jika diperlukan.")
+                showPreviewNotice("sukses di terapkan")
             }
         }
+
+    private var previewNoticeView: TextView? = null
+    private var previewNoticeRunnable: Runnable? = null
+
+    private fun showPreviewNotice(message: String, durationMs: Long = 2200L) {
+        if (!::previewFrameContainer.isInitialized) {
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+            return
+        }
+        runOnUiThread {
+            previewNoticeRunnable?.let { handler.removeCallbacks(it) }
+            val notice = previewNoticeView ?: TextView(this).apply {
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(dp(18), dp(11), dp(18), dp(11))
+                elevation = dp(12).toFloat()
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.rgb(28, 31, 32))
+                    setStroke(dp(1), Color.rgb(24, 213, 138))
+                    cornerRadius = dp(22).toFloat()
+                }
+                alpha = 0f
+                translationY = -dp(8).toFloat()
+                previewFrameContainer.addView(
+                    this,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    ).apply {
+                        topMargin = dp(22)
+                        marginStart = dp(16)
+                        marginEnd = dp(16)
+                    }
+                )
+                previewNoticeView = this
+            }
+            notice.text = message
+            notice.animate().cancel()
+            notice.visibility = View.VISIBLE
+            notice.animate().alpha(1f).translationY(0f).setDuration(180L).start()
+            if (durationMs > 0L) {
+                val dismiss = Runnable { hidePreviewNotice() }
+                previewNoticeRunnable = dismiss
+                handler.postDelayed(dismiss, durationMs)
+            }
+        }
+    }
+
+    private fun hidePreviewNotice() {
+        if (!::previewFrameContainer.isInitialized) return
+        runOnUiThread {
+            previewNoticeRunnable?.let { handler.removeCallbacks(it) }
+            previewNoticeRunnable = null
+            previewNoticeView?.animate()?.alpha(0f)?.translationY(-dp(8).toFloat())
+                ?.setDuration(150L)?.withEndAction {
+                    previewNoticeView?.visibility = View.GONE
+                }?.start()
+        }
+    }
 
     private fun openPicsartBackgroundRemover() {
         val selectedId = selectedOverlayVideoClipId
@@ -686,17 +748,13 @@ class MainActivity : AppCompatActivity() {
         // Render dari snapshot agar perubahan timeline saat proses berjalan tidak
         // mengubah sumber/durasi yang sedang disiapkan untuk Picsart.
         val clipSnapshot = selectedClip.copy()
-        val progress = android.app.ProgressDialog(this).apply {
-            setMessage("Merender klip overlay sesuai potongan dan transformasi…")
-            setCancelable(false)
-            show()
-        }
+        showPreviewNotice("Merender klip overlay…", durationMs = 0L)
         PicsartOverlayClipRenderer.render(
             context = this,
             clip = clipSnapshot,
             onCompleted = { renderedUri ->
                 if (isFinishing || isDestroyed) return@render
-                progress.dismiss()
+                hidePreviewNotice()
                 val intent = android.content.Intent(this, PicsartBackgroundActivity::class.java).apply {
                     putExtra(PicsartBackgroundActivity.EXTRA_PRESELECTED_VIDEO_URI, renderedUri.toString())
                     addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -705,8 +763,8 @@ class MainActivity : AppCompatActivity() {
             },
             onError = { message ->
                 if (isFinishing || isDestroyed) return@render
-                progress.dismiss()
-                showMessage("Gagal menyiapkan klip untuk Picsart: $message")
+                hidePreviewNotice()
+                showPreviewNotice("Gagal merender klip: $message")
             }
         )
     }
