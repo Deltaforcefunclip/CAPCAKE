@@ -174,6 +174,31 @@ class AudioTrackView(
                 canvas.drawPath(waveformPath, wavePaint)
             }
 
+            // Visual fade handles: shaded wedges show the exact fade duration on the clip.
+            val fadePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val fadeInWidth = (rect.width() * clip.fadeInMs.toFloat() /
+                clip.durationMs.coerceAtLeast(1L)).coerceIn(0f, rect.width())
+            val fadeOutWidth = (rect.width() * clip.fadeOutMs.toFloat() /
+                clip.durationMs.coerceAtLeast(1L)).coerceIn(0f, rect.width())
+            if (fadeInWidth > 0f) {
+                fadePaint.shader = android.graphics.LinearGradient(
+                    rect.left, 0f, rect.left + fadeInWidth, 0f,
+                    0xB8002018.toInt(), 0x00002018,
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(rect.left, rect.top, rect.left + fadeInWidth, rect.bottom, fadePaint)
+                fadePaint.shader = null
+            }
+            if (fadeOutWidth > 0f) {
+                fadePaint.shader = android.graphics.LinearGradient(
+                    rect.right - fadeOutWidth, 0f, rect.right, 0f,
+                    0x00002018, 0xB8002018.toInt(),
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(rect.right - fadeOutWidth, rect.top, rect.right, rect.bottom, fadePaint)
+                fadePaint.shader = null
+            }
+
             if (clip.id == selectedClipId) {
                 canvas.drawRoundRect(rect, 4f * density, 4f * density, selectedPaint)
                 val handleWidth = 10f * density
