@@ -209,10 +209,15 @@ class MainActivity : AppCompatActivity() {
                 val cy = height / 2f
                 canvas.drawRoundRect(RectF(cx-dp(7), cy-dp(1), cx+dp(7), cy+dp(10)), dp(2).toFloat(), dp(2).toFloat(), paint)
                 val shackle = Path().apply {
-                    moveTo(cx-dp(5), cy-dp(1)); lineTo(cx-dp(5), cy-dp(5))
+                    moveTo(cx-dp(5), cy-dp(1))
+                    lineTo(cx-dp(5), cy-dp(5))
                     quadTo(cx-dp(5), cy-dp(11), cx, cy-dp(11))
-                    quadTo(cx+dp(5), cy-dp(11), cx+dp(5), cy-dp(5))
-                    lineTo(cx+dp(5), cy-dp(1))
+                    if (locked) {
+                        quadTo(cx+dp(5), cy-dp(11), cx+dp(5), cy-dp(5))
+                        lineTo(cx+dp(5), cy-dp(1))
+                    } else {
+                        quadTo(cx+dp(5), cy-dp(11), cx+dp(5), cy-dp(6))
+                    }
                 }
                 canvas.drawPath(shackle, paint)
                 paint.style = Paint.Style.FILL
@@ -227,7 +232,10 @@ class MainActivity : AppCompatActivity() {
                 invalidate(); saveCurrentProject()
             }
         }
-        row.addView(button, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER).apply { leftMargin = -dp(72) })
+        row.addView(button, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER).apply {
+            leftMargin = 0
+        })
+        button.translationX = -dp(72).toFloat()
         return row
     }
     private val audioPlayers = mutableMapOf<String, ExoPlayer>()
@@ -2479,7 +2487,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (::thisTextTracksContainer.isInitialized) {
                     for (i in 0 until thisTextTracksContainer.childCount) {
-                        (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(null)
+                        ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(null)
                     }
                 }
                 selectedVideoClipId = tappedClip?.id
@@ -2531,12 +2539,12 @@ class MainActivity : AppCompatActivity() {
                     selectedEffectClipId = null
                     if (::thisTextTracksContainer.isInitialized) {
                         for (i in 0 until thisTextTracksContainer.childCount) {
-                            (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(null)
+                            ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(null)
                         }
                     }
                     if (::thisEffectTracksContainer.isInitialized) {
                         for (i in 0 until thisEffectTracksContainer.childCount) {
-                            (thisEffectTracksContainer.getChildAt(i) as? EffectTrackView)?.select(null)
+                            ((thisEffectTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? EffectTrackView)?.select(null)
                         }
                     }
                     videoSelected = true
@@ -2792,12 +2800,12 @@ class MainActivity : AppCompatActivity() {
                                 clearAudioTrackSelection()
                                 if (::thisTextTracksContainer.isInitialized) {
                                     for (i in 0 until thisTextTracksContainer.childCount) {
-                                        (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(null)
+                                        ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(null)
                                     }
                                 }
                                 if (::thisEffectTracksContainer.isInitialized) {
                                     for (i in 0 until thisEffectTracksContainer.childCount) {
-                                        (thisEffectTracksContainer.getChildAt(i) as? EffectTrackView)?.select(null)
+                                        ((thisEffectTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? EffectTrackView)?.select(null)
                                     }
                                 }
                                 playerView.foreground = null
@@ -7143,12 +7151,12 @@ class MainActivity : AppCompatActivity() {
                 clearAudioTrackSelection()
                 if (::thisTextTracksContainer.isInitialized) {
                     for (i in 0 until thisTextTracksContainer.childCount) {
-                        (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(null)
+                        ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(null)
                     }
                 }
                 if (::thisEffectTracksContainer.isInitialized) {
                     for (i in 0 until thisEffectTracksContainer.childCount) {
-                        (thisEffectTracksContainer.getChildAt(i) as? EffectTrackView)?.select(null)
+                        ((thisEffectTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? EffectTrackView)?.select(null)
                     }
                 }
                 timeline.selectClip(null)
@@ -7230,10 +7238,10 @@ class MainActivity : AppCompatActivity() {
                     timeline.selectClip(null)
                     timeline.updateSelection(false)
                     for (i in 0 until thisTextTracksContainer.childCount) {
-                        (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(null)
+                        ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(null)
                     }
                     for (i in 0 until thisEffectTracksContainer.childCount) {
-                        (thisEffectTracksContainer.getChildAt(i) as? EffectTrackView)?.select(clip?.id)
+                        ((thisEffectTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? EffectTrackView)?.select(clip?.id)
                     }
                     if (clip != null) {
                         activeLayerGroup = "EFFECT"
@@ -7331,7 +7339,7 @@ class MainActivity : AppCompatActivity() {
                     timeline.selectClip(null)
                     timeline.updateSelection(false)
                     for (i in 0 until thisTextTracksContainer.childCount) {
-                        (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(clip?.id)
+                        ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(clip?.id)
                     }
                     updateTextPreview()
                     updateToolMenu()
@@ -7395,7 +7403,7 @@ class MainActivity : AppCompatActivity() {
                         textClipManager.moveClipToLane(clip.id, targetLane)
                         selectedTextClipId = clip.id
                         for (i in 0 until thisTextTracksContainer.childCount) {
-                            (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(clip.id)
+                            ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(clip.id)
                         }
                         invalidateTextTrackViews()
                     }
@@ -8886,7 +8894,7 @@ class MainActivity : AppCompatActivity() {
                     playerView.foreground = null
                     if (::thisTextTracksContainer.isInitialized) {
                         for (i in 0 until thisTextTracksContainer.childCount) {
-                            (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(null)
+                            ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(null)
                         }
                     }
                     audioTrackViews.values.forEach { it.selectClip(clip?.id) }
