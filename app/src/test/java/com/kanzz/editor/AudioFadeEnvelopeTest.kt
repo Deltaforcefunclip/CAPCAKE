@@ -17,8 +17,8 @@ class AudioFadeEnvelopeTest {
     }
 
     @Test fun simultaneousFadesUseTheLowerEnvelope() {
-        assertEquals(0.25f, AudioFadeEnvelope.gain(250, 1_000, 500, 500), 0.0001f)
-        assertEquals(0.25f, AudioFadeEnvelope.gain(750, 1_000, 500, 500), 0.0001f)
+        assertEquals(0.5f, AudioFadeEnvelope.gain(250, 1_000, 500, 500), 0.0001f)
+        assertEquals(0.5f, AudioFadeEnvelope.gain(750, 1_000, 500, 500), 0.0001f)
     }
 
     @Test fun fadeDurationsAreClampedToClipLength() {
