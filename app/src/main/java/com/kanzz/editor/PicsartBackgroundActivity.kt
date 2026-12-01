@@ -242,7 +242,7 @@ class PicsartBackgroundActivity : AppCompatActivity() {
             }
         }
         val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
-            ?: error("Android tidak dapat membuat file di folder Movies/CAPCAKE/Picsart.")
+            ?: throw IllegalStateException("Android tidak dapat membuat file di folder Movies/CAPCAKE/Picsart.")
         try {
             contentResolver.openOutputStream(uri)?.use { stream ->
                 file.inputStream().use { input -> input.copyTo(stream) }
