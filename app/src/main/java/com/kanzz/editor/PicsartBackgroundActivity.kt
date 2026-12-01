@@ -190,7 +190,7 @@ class PicsartBackgroundActivity : AppCompatActivity() {
             synchronized(this@PicsartBackgroundActivity) {
                 if (failed) return
                 runCatching {
-                    val stream = output ?: error("Aliran file belum dimulai.")
+                    val stream = output ?: throw IllegalStateException("Aliran file belum dimulai.")
                     stream.write(Base64.decode(data, Base64.DEFAULT))
                 }.onFailure { error(it.message ?: "Gagal menulis data video.") }
             }
@@ -203,7 +203,7 @@ class PicsartBackgroundActivity : AppCompatActivity() {
                     output?.flush()
                     output?.close()
                     output = null
-                    val file = tempFile ?: error("File sementara tidak ditemukan.")
+                    val file = tempFile ?: throw IllegalStateException("File sementara tidak ditemukan.")
                     val uri = publishFile(file)
                     file.delete()
                     tempFile = null
