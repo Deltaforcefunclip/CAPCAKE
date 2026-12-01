@@ -659,7 +659,6 @@ class MainActivity : AppCompatActivity() {
             if (uri == null) {
                 Toast.makeText(this, "Pemilih video ditutup tanpa mengirim file.", Toast.LENGTH_LONG).show()
             } else {
-                Toast.makeText(this, "File diterima, sedang memasukkan ke timeline…", Toast.LENGTH_SHORT).show()
                 try {
                     addVideoClip(uri)
                 } catch (error: Exception) {
@@ -1642,7 +1641,6 @@ class MainActivity : AppCompatActivity() {
             }
 
             updateToolMenu()
-            Toast.makeText(this, "Video berhasil ditambahkan ke timeline.", Toast.LENGTH_SHORT).show()
         } catch (error: Exception) {
             android.util.Log.e("CAPCAKE_IMPORT", "Impor video gagal", error)
             showMessage("Impor gagal: ${error.localizedMessage ?: error.javaClass.simpleName}")
@@ -5649,7 +5647,8 @@ class MainActivity : AppCompatActivity() {
         var durationMs = transition.durationMs.coerceIn(100L, 3000L)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(4))
+            setPadding(dp(14), dp(6), dp(14), dp(4))
+            setBackgroundColor(Color.BLACK)
         }
         val choices = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
         types.forEachIndexed { index, type ->
@@ -5660,9 +5659,9 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.WHITE)
                 buttonTintList = android.content.res.ColorStateList.valueOf(green)
                 isChecked = selectedGlTransition.isBlank() && type == selectedType
-                setPadding(dp(4), dp(5), dp(4), dp(5))
+                setPadding(dp(8), dp(2), dp(8), dp(2))
             }
-            choices.addView(radio)
+            choices.addView(radio, RadioGroup.LayoutParams(-1, dp(40)))
             if (selectedGlTransition.isBlank() && type == selectedType) choices.check(radio.id)
             radio.setOnClickListener {
                 selectedType = type
@@ -5677,16 +5676,22 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.WHITE)
                 buttonTintList = android.content.res.ColorStateList.valueOf(green)
                 isChecked = name == selectedGlTransition
-                setPadding(dp(4), dp(5), dp(4), dp(5))
+                setPadding(dp(8), dp(2), dp(8), dp(2))
             }
-            choices.addView(radio)
+            choices.addView(radio, RadioGroup.LayoutParams(-1, dp(40)))
             if (name == selectedGlTransition) choices.check(radio.id)
             radio.setOnClickListener {
                 selectedGlTransition = name
                 selectedType = VideoTransition.Type.NONE
             }
         }
-        content.addView(choices)
+        // Maksimal 10 pilihan terlihat; pilihan berikutnya dapat diakses dengan scroll.
+        val choiceScroll = ScrollView(this).apply {
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(choices, android.view.ViewGroup.LayoutParams(-1, -2))
+        }
+        content.addView(choiceScroll, LinearLayout.LayoutParams(-1, dp(400)))
         val durationTitle = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.WHITE)
@@ -5712,13 +5717,32 @@ class MainActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
         content.addView(durationSeek)
+        val titleView = TextView(this).apply {
+            text = "DAFTAR TRANSISI"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(dp(20), dp(16), dp(20), dp(8))
+        }
         val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Transisi")
+            .setCustomTitle(titleView)
             .setView(content)
-            .setPositiveButton("Terapkan", null)
-            .setNegativeButton("Batal", null)
+            .setPositiveButton("TERAPKAN", null)
+            .setNegativeButton("BATAL", null)
             .create()
+        dialog.setCanceledOnTouchOutside(true)
         dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(
+                android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.rgb(15, 15, 15))
+                    setStroke(dp(1), Color.rgb(55, 55, 55))
+                    cornerRadius = dp(12).toFloat()
+                }
+            )
+            dialog.window?.setLayout(
+                (resources.displayMetrics.widthPixels * 0.94f).toInt(),
+                android.view.WindowManager.LayoutParams.WRAP_CONTENT
+            )
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)
                 .setTextColor(green)
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)
@@ -9961,12 +9985,20 @@ class MainActivity : AppCompatActivity() {
                 }
                 val renderContent = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(dp(20), dp(12), dp(20), dp(12))
-                    addView(renderStatus, LinearLayout.LayoutParams(-1, dp(48)))
-                    addView(renderProgress, LinearLayout.LayoutParams(-1, dp(18)))
+                    setPadding(dp(16), dp(10), dp(16), dp(12))
+                    setBackgroundColor(Color.BLACK)
+                    addView(renderStatus, LinearLayout.LayoutParams(-1, dp(42)))
+                    addView(renderProgress, LinearLayout.LayoutParams(-1, dp(16)))
+                }
+                val renderTitle = TextView(this).apply {
+                    text = "MENYIAPKAN GL TRANSITION"
+                    textSize = 17f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(20), dp(16), dp(20), dp(8))
                 }
                 glTransitionRenderDialog = androidx.appcompat.app.AlertDialog.Builder(this)
-                    .setTitle("Menyiapkan GL Transition")
+                    .setCustomTitle(renderTitle)
                     .setView(renderContent)
                     .setNegativeButton("Batal") { _, _ ->
                         glTransitionRenderQueue?.cancel()
@@ -9978,6 +10010,21 @@ class MainActivity : AppCompatActivity() {
                     }
                     .setCancelable(false)
                     .create()
+                glTransitionRenderDialog?.setOnShowListener {
+                    glTransitionRenderDialog?.window?.setBackgroundDrawable(
+                        android.graphics.drawable.GradientDrawable().apply {
+                            setColor(Color.rgb(15, 15, 15))
+                            setStroke(dp(1), Color.rgb(55, 55, 55))
+                            cornerRadius = dp(12).toFloat()
+                        }
+                    )
+                    glTransitionRenderDialog?.window?.setLayout(
+                        (resources.displayMetrics.widthPixels * 0.94f).toInt(),
+                        android.view.WindowManager.LayoutParams.WRAP_CONTENT
+                    )
+                    glTransitionRenderDialog?.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)
+                        ?.setTextColor(Color.LTGRAY)
+                }
                 glTransitionRenderDialog?.show()
                 val queue = GlTransitionProductionRenderQueue(
                     context = this,
@@ -10350,7 +10397,8 @@ class MainActivity : AppCompatActivity() {
         val output = File(cacheDir, "CAPCAKE_${System.currentTimeMillis()}.mp4")
         val progressContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(18), dp(22), dp(10))
+            setPadding(dp(16), dp(10), dp(16), dp(12))
+            setBackgroundColor(Color.BLACK)
         }
         exportProgressText = TextView(this).apply {
             text = "Menyiapkan ekspor…"
@@ -10364,8 +10412,15 @@ class MainActivity : AppCompatActivity() {
         }
         progressContent.addView(exportProgressText, LinearLayout.LayoutParams(-1, dp(38)))
         progressContent.addView(exportProgressBar, LinearLayout.LayoutParams(-1, dp(18)))
+        val exportProgressTitle = TextView(this).apply {
+            text = "EXPORT CAPCAKE"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(dp(20), dp(16), dp(20), dp(8))
+        }
         exportDialog = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Export CAPCAKE")
+            .setCustomTitle(exportProgressTitle)
             .setView(progressContent)
             .setCancelable(false)
             .setNegativeButton("Batal") { _, _ ->
@@ -10382,6 +10437,21 @@ class MainActivity : AppCompatActivity() {
                 output.delete()
             }
             .create()
+        exportDialog?.setOnShowListener {
+            exportDialog?.window?.setBackgroundDrawable(
+                android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.rgb(15, 15, 15))
+                    setStroke(dp(1), Color.rgb(55, 55, 55))
+                    cornerRadius = dp(12).toFloat()
+                }
+            )
+            exportDialog?.window?.setLayout(
+                (resources.displayMetrics.widthPixels * 0.94f).toInt(),
+                android.view.WindowManager.LayoutParams.WRAP_CONTENT
+            )
+            exportDialog?.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)
+                ?.setTextColor(Color.LTGRAY)
+        }
         exportDialog?.show()
 
         val listener = object : Transformer.Listener {
