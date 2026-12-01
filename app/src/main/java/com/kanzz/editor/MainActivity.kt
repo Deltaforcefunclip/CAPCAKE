@@ -653,6 +653,34 @@ class MainActivity : AppCompatActivity() {
         if (uri != null) addOverlayVideoClip(uri)
     }
 
+    // Hasil unduhan Picsart kembali sebagai klip overlay melalui Activity Result.
+    private val picsartBackgroundResult =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val uri = result.data?.data
+            if (result.resultCode == RESULT_OK && uri != null) {
+                addOverlayVideoClip(uri)
+                overlayVideoClips.firstOrNull { it.id == selectedOverlayVideoClipId }?.let { clip ->
+                    clip.chromaKeyEnabled = true
+                    clip.chromaKeyColor = Color.rgb(0, 255, 0)
+                    clip.chromaKeyThreshold = 0.22f
+                    clip.chromaKeySoftness = 0.08f
+                    updateOverlayChromaKeyShader(clip)
+                    saveCurrentProject()
+                    syncOverlayVideoPreview()
+                }
+                showMessage("Hasil Picsart ditambahkan sebagai overlay. Buka Chroma Key untuk menyempurnakan warna hijau.")
+            }
+        }
+
+    private fun openPicsartBackgroundRemover() {
+        if (selectedOverlayVideoClipId == null) {
+            showMessage("Pilih klip overlay terlebih dahulu.")
+            return
+        }
+        val intent = android.content.Intent(this, PicsartBackgroundActivity::class.java)
+        picsartBackgroundResult.launch(intent)
+    }
+
     private val pickAdditionalVideo =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             android.util.Log.i("CAPCAKE_IMPORT", "Picker result diterima: $uri")
@@ -4001,7 +4029,7 @@ class MainActivity : AppCompatActivity() {
                         if (selectedOverlayVideoClipId != null) showOverlayVideoModifyDialog()
                         else if (selectedTextClipId != null) showTextColorPicker()
                     }
-                    "GS" -> showOverlayGsPopup()
+                    "GS" -> openPicsartBackgroundRemover()
                     "Chroma Key" -> showOverlayChromaKeyDialog()
                     "Crop", "Selesai Crop" -> toggleOverlayCropMode()
                     "Edit Text" -> editSelectedText()
