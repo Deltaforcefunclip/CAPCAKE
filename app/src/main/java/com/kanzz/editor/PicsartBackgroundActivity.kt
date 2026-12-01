@@ -5,8 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
@@ -19,12 +17,16 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.view.ViewGroup
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AlertDialog
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
 import java.io.File
 import java.io.FileOutputStream
 
@@ -41,7 +43,7 @@ class PicsartBackgroundActivity : AppCompatActivity() {
     private var output: FileOutputStream? = null
     private var savedUri: Uri? = null
     private var failed = false
-    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var dialog: AlertDialog
     private lateinit var web: WebView
     private lateinit var status: TextView
     private lateinit var importButton: Button
@@ -58,39 +60,35 @@ class PicsartBackgroundActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        preselectedUploadUri = intent.getStringExtra(EXTRA_PRESELECTED_VIDEO_URI)?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        preselectedUploadUri = intent.getStringExtra(EXTRA_PRESELECTED_VIDEO_URI)?.let {
+            runCatching { Uri.parse(it) }.getOrNull()
+        }
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(android.graphics.Color.rgb(16, 16, 16))
+            setPadding(dp(10), dp(8), dp(10), dp(10))
+            setBackgroundColor(Color.rgb(15, 15, 15))
         }
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            setBackgroundColor(android.graphics.Color.rgb(30, 30, 30))
-        }
-        header.addView(TextView(this).apply {
+        val title = TextView(this).apply {
             text = "PICSART • REMOVE BACKGROUND"
-            textSize = 15f
-            setTextColor(android.graphics.Color.WHITE)
-        })
+            textSize = 17f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(dp(8), dp(8), dp(8), dp(5))
+        }
+        root.addView(title, LinearLayout.LayoutParams(-1, -2))
+
         status = TextView(this).apply {
             text = if (preselectedUploadUri != null) {
-                "Klip overlay terpilih siap dikirim. Di Picsart tekan Upload/Pilih video; CAPCAKE akan memasukkan klip tersebut."
+                "Klip overlay terpilih siap dikirim. Tekan Upload di Picsart untuk memasukkannya."
             } else {
                 "Pilih video, hapus background, pilih latar hijau, lalu unduh hasilnya."
             }
             textSize = 11f
-            setTextColor(android.graphics.Color.LTGRAY)
-            setPadding(0, dp(4), 0, dp(6))
+            setTextColor(Color.LTGRAY)
+            setPadding(dp(8), dp(0), dp(8), dp(8))
         }
-        header.addView(status)
-        importButton = Button(this).apply {
-            text = "KEMBALI & IMPOR KE OVERLAY"
-            isEnabled = false
-            setOnClickListener { finishWithVideo() }
-        }
-        header.addView(importButton, LinearLayout.LayoutParams(-1, dp(44)))
-        root.addView(header, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(status, LinearLayout.LayoutParams(-1, -2))
 
         web = WebView(this)
         web.settings.javaScriptEnabled = true
@@ -109,12 +107,10 @@ class PicsartBackgroundActivity : AppCompatActivity() {
                 pendingFileChooser = filePathCallback
                 val selectedClipUri = preselectedUploadUri
                 if (selectedClipUri != null) {
-                    // User tetap menekan tombol Upload di halaman Picsart sendiri.
-                    // File chooser WebView kemudian menerima klip overlay yang dipilih.
                     preselectedUploadUri = null
                     filePathCallback?.onReceiveValue(arrayOf(selectedClipUri))
                     pendingFileChooser = null
-                    status.text = "Klip overlay sudah dikirim ke pemilih file Picsart. Lanjutkan proses di halaman Picsart."
+                    status.text = "Klip overlay sudah dimasukkan. Lanjutkan pengeditan di Picsart."
                     return true
                 }
                 return runCatching { chooseUpload.launch(arrayOf("video/*")); true }.getOrElse {
@@ -132,24 +128,58 @@ class PicsartBackgroundActivity : AppCompatActivity() {
             }
         }
         web.setDownloadListener(DownloadListener { url, _, disposition, mime, _ ->
-            if (url.startsWith("blob:", true)) {
-                status.text = "Mengambil file video dari Picsart…"
-                val filename = URLUtil.guessFileName(url, disposition, mime).ifBlank { "picsart-result.mp4" }
-                val script = "window.CAPCAKE_DOWNLOAD_BLOB && window.CAPCAKE_DOWNLOAD_BLOB(" +
-                    org.json.JSONObject.quote(url) + "," + org.json.JSONObject.quote(filename) + "," +
-                    org.json.JSONObject.quote(mime ?: "video/mp4") + ");"
-                web.evaluateJavascript(script, null)
-            } else {
-                status.text = "Picsart memberikan tautan unduhan biasa. Sedang menyiapkan file…"
-                val script = "window.CAPCAKE_DOWNLOAD_BLOB && window.CAPCAKE_DOWNLOAD_BLOB(" +
-                    org.json.JSONObject.quote(url) + "," +
-                    org.json.JSONObject.quote(URLUtil.guessFileName(url, disposition, mime)) + "," +
-                    org.json.JSONObject.quote(mime ?: "video/mp4") + ");"
-                web.evaluateJavascript(script, null)
-            }
+            status.text = "Mengunduh hasil dari Picsart…"
+            val filename = URLUtil.guessFileName(url, disposition, mime).ifBlank { "picsart-result.mp4" }
+            val script = "window.CAPCAKE_DOWNLOAD_BLOB && window.CAPCAKE_DOWNLOAD_BLOB(" +
+                org.json.JSONObject.quote(url) + "," + org.json.JSONObject.quote(filename) + "," +
+                org.json.JSONObject.quote(mime ?: "video/mp4") + ");"
+            web.evaluateJavascript(script, null)
         })
         root.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
-        setContentView(root)
+
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        val cancelButton = Button(this).apply {
+            text = "CANCEL"
+            setTextColor(Color.LTGRAY)
+            setOnClickListener {
+                setResult(RESULT_CANCELED)
+                dialog.dismiss()
+                finish()
+            }
+        }
+        importButton = Button(this).apply {
+            text = "IMPOR KE OVERLAY"
+            isEnabled = false
+            setTextColor(Color.WHITE)
+            setOnClickListener { finishWithVideo() }
+        }
+        actions.addView(cancelButton, LinearLayout.LayoutParams(0, dp(46), 1f))
+        actions.addView(importButton, LinearLayout.LayoutParams(0, dp(46), 1f))
+        root.addView(actions, LinearLayout.LayoutParams(-1, -2))
+
+        dialog = AlertDialog.Builder(this).setView(root).create()
+        dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnDismissListener {
+            pendingFileChooser?.onReceiveValue(null)
+            pendingFileChooser = null
+            if (isFinishing) {
+                runCatching { web.removeJavascriptInterface("CAPCAKE_BLOB"); web.destroy() }
+            }
+        }
+        dialog.show()
+        dialog.window?.setBackgroundDrawable(GradientDrawable().apply {
+            setColor(Color.rgb(15, 15, 15))
+            setStroke(dp(1), Color.rgb(55, 55, 55))
+            cornerRadius = dp(12).toFloat()
+        })
+        dialog.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.94f).toInt(),
+            (resources.displayMetrics.heightPixels * 0.84f).toInt()
+        )
         web.loadUrl("https://picsart.com/video-background-remover/")
     }
 
@@ -200,6 +230,7 @@ class PicsartBackgroundActivity : AppCompatActivity() {
                     failed = false
                     runOnUiThread {
                         importButton.isEnabled = false
+                        importButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.DKGRAY))
                         status.text = "Menyimpan hasil video Picsart…"
                     }
                 }.onFailure { error(it.message ?: "Gagal menyiapkan file.") }
@@ -230,7 +261,9 @@ class PicsartBackgroundActivity : AppCompatActivity() {
                     runOnUiThread {
                         savedUri = uri
                         importButton.isEnabled = true
-                        status.text = "Selesai. Tersimpan di Movies/CAPCAKE/Picsart. Tekan tombol impor."
+                        importButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.rgb(24, 213, 138)))
+                        importButton.setTextColor(Color.BLACK)
+                        status.text = "Unduhan selesai. Tekan Impor ke Overlay."
                     }
                 }.onFailure { error(it.message ?: "Gagal menyimpan video.") }
             }
@@ -247,6 +280,7 @@ class PicsartBackgroundActivity : AppCompatActivity() {
         output = null
         runOnUiThread {
             importButton.isEnabled = false
+            importButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(Color.DKGRAY))
             status.text = "Unduhan gagal: $message"
         }
     }
@@ -292,12 +326,12 @@ class PicsartBackgroundActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
         pendingFileChooser?.onReceiveValue(null)
         pendingFileChooser = null
         runCatching { output?.close() }
         web.removeJavascriptInterface("CAPCAKE_BLOB")
-        web.destroy()
+        if (::dialog.isInitialized && dialog.isShowing) dialog.dismiss()
+        runCatching { web.destroy() }
         super.onDestroy()
     }
 
