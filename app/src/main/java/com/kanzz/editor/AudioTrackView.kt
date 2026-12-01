@@ -183,7 +183,7 @@ class AudioTrackView(
             if (fadeInWidth > 0f) {
                 fadePaint.shader = android.graphics.LinearGradient(
                     rect.left, 0f, rect.left + fadeInWidth, 0f,
-                    0xB8002018.toInt(), 0x00002018,
+                    0xE6000806.toInt(), 0x00002018,
                     android.graphics.Shader.TileMode.CLAMP
                 )
                 canvas.drawRect(rect.left, rect.top, rect.left + fadeInWidth, rect.bottom, fadePaint)
@@ -192,7 +192,7 @@ class AudioTrackView(
             if (fadeOutWidth > 0f) {
                 fadePaint.shader = android.graphics.LinearGradient(
                     rect.right - fadeOutWidth, 0f, rect.right, 0f,
-                    0x00002018, 0xB8002018.toInt(),
+                    0x00002018, 0xE6000806.toInt(),
                     android.graphics.Shader.TileMode.CLAMP
                 )
                 canvas.drawRect(rect.right - fadeOutWidth, rect.top, rect.right, rect.bottom, fadePaint)
