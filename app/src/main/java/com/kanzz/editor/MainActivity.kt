@@ -235,7 +235,7 @@ class MainActivity : AppCompatActivity() {
         row.addView(button, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER).apply {
             leftMargin = 0
         })
-        button.translationX = -dp(72).toFloat()
+        button.translationX = -dp(38).toFloat()
         return row
     }
     private val audioPlayers = mutableMapOf<String, ExoPlayer>()
