@@ -658,17 +658,12 @@ class MainActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val uri = result.data?.data
             if (result.resultCode == RESULT_OK && uri != null) {
+                // Impor hasil Picsart sebagai overlay biasa. Chroma Key tetap
+                // sepenuhnya manual melalui menu Chroma Key, sesuai pilihan pengguna.
                 addOverlayVideoClip(uri)
-                overlayVideoClips.firstOrNull { it.id == selectedOverlayVideoClipId }?.let { clip ->
-                    clip.chromaKeyEnabled = true
-                    clip.chromaKeyColor = Color.rgb(0, 255, 0)
-                    clip.chromaKeyThreshold = 0.22f
-                    clip.chromaKeySoftness = 0.08f
-                    updateOverlayChromaKeyShader(clip)
-                    saveCurrentProject()
-                    syncOverlayVideoPreview()
-                }
-                showMessage("Hasil Picsart ditambahkan sebagai overlay. Buka Chroma Key untuk menyempurnakan warna hijau.")
+                saveCurrentProject()
+                syncOverlayVideoPreview()
+                showMessage("Hasil Picsart berhasil ditambahkan sebagai overlay. Aktifkan Chroma Key secara manual jika diperlukan.")
             }
         }
 
