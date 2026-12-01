@@ -31,7 +31,12 @@ import java.io.FileOutputStream
 /** Manual Picsart workflow. Blob video downloads are streamed to app cache and
  * then published to Movies/CAPCAKE/Picsart using MediaStore. */
 class PicsartBackgroundActivity : AppCompatActivity() {
+    companion object {
+        const val EXTRA_PRESELECTED_VIDEO_URI = "picsart_preselected_video_uri"
+    }
+
     private var pendingFileChooser: ValueCallback<Array<Uri>>? = null
+    private var preselectedUploadUri: Uri? = null
     private var tempFile: File? = null
     private var output: FileOutputStream? = null
     private var savedUri: Uri? = null
@@ -53,6 +58,7 @@ class PicsartBackgroundActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        preselectedUploadUri = intent.getStringExtra(EXTRA_PRESELECTED_VIDEO_URI)?.let { runCatching { Uri.parse(it) }.getOrNull() }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(android.graphics.Color.rgb(16, 16, 16))
@@ -68,7 +74,11 @@ class PicsartBackgroundActivity : AppCompatActivity() {
             setTextColor(android.graphics.Color.WHITE)
         })
         status = TextView(this).apply {
-            text = "Pilih video, hapus background, pilih latar hijau, lalu unduh hasilnya."
+            text = if (preselectedUploadUri != null) {
+                "Klip overlay terpilih siap dikirim. Di Picsart tekan Upload/Pilih video; CAPCAKE akan memasukkan klip tersebut."
+            } else {
+                "Pilih video, hapus background, pilih latar hijau, lalu unduh hasilnya."
+            }
             textSize = 11f
             setTextColor(android.graphics.Color.LTGRAY)
             setPadding(0, dp(4), 0, dp(6))
@@ -97,6 +107,16 @@ class PicsartBackgroundActivity : AppCompatActivity() {
             ): Boolean {
                 pendingFileChooser?.onReceiveValue(null)
                 pendingFileChooser = filePathCallback
+                val selectedClipUri = preselectedUploadUri
+                if (selectedClipUri != null) {
+                    // User tetap menekan tombol Upload di halaman Picsart sendiri.
+                    // File chooser WebView kemudian menerima klip overlay yang dipilih.
+                    preselectedUploadUri = null
+                    filePathCallback?.onReceiveValue(arrayOf(selectedClipUri))
+                    pendingFileChooser = null
+                    status.text = "Klip overlay sudah dikirim ke pemilih file Picsart. Lanjutkan proses di halaman Picsart."
+                    return true
+                }
                 return runCatching { chooseUpload.launch(arrayOf("video/*")); true }.getOrElse {
                     pendingFileChooser = null
                     filePathCallback?.onReceiveValue(null)
