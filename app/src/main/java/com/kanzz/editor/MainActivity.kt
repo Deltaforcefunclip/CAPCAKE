@@ -672,7 +672,20 @@ class MainActivity : AppCompatActivity() {
             showMessage("Pilih klip overlay terlebih dahulu.")
             return
         }
-        val intent = android.content.Intent(this, PicsartBackgroundActivity::class.java)
+        val clip = overlayVideoClips.firstOrNull { it.id == selectedOverlayVideoClipId }
+        if (clip == null) {
+            showMessage("Klip overlay yang dipilih tidak ditemukan.")
+            return
+        }
+        val sourceUri = runCatching { Uri.parse(clip.sourceUri) }.getOrNull()
+        if (sourceUri == null || sourceUri == Uri.EMPTY) {
+            showMessage("Sumber video klip ini tidak valid.")
+            return
+        }
+        val intent = android.content.Intent(this, PicsartBackgroundActivity::class.java).apply {
+            putExtra(PicsartBackgroundActivity.EXTRA_PRESELECTED_VIDEO_URI, sourceUri.toString())
+            addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
         picsartBackgroundResult.launch(intent)
     }
 
