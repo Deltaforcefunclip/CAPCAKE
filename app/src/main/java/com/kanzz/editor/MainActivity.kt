@@ -6158,6 +6158,41 @@ class MainActivity : AppCompatActivity() {
     // Preview crop dilakukan pada TextureView, bukan lewat Media3 Effect.
     // Dengan begitu perubahan koordinat crop tidak membangun ulang GL pipeline/decoder.
     // Efek Crop Media3 tetap digunakan pada jalur export.
+    /**
+     * ExoPlayer menampilkan still image melalui ImageView milik PlayerView,
+     * bukan jalur video-effect GL. Karena itu efek Black & White perlu
+     * diterapkan langsung ke ImageView agar gambar overlay mengikuti efek
+     * timeline seperti video overlay.
+     */
+    private fun applyOverlayImagePreviewEffect(
+        clip: OverlayVideoClip,
+        view: PlayerView,
+        timelinePositionMs: Long
+    ) {
+        if (!clip.isImage) return
+        val imageView = view.findViewById<android.widget.ImageView>(
+            androidx.media3.ui.R.id.exo_image
+        ) ?: return
+        val activeEffect = if (isVisualGroupAbove("EFFECT", "OVERLAY")) {
+            effectClipManager.clips.firstOrNull {
+                it.effectName == "Black & White" &&
+                    timelinePositionMs >= it.startTimeMs &&
+                    timelinePositionMs < it.endTimeMs &&
+                    timelinePositionMs >= clip.startTimeMs &&
+                    timelinePositionMs < clip.endTimeMs
+            }
+        } else null
+        val intensity = ((activeEffect?.intensity ?: 0f) *
+            (activeEffect?.opacity ?: 0f)).coerceIn(0f, 1f)
+        imageView.colorFilter = if (intensity > 0.001f) {
+            android.graphics.ColorMatrix().apply {
+                setSaturation(1f - intensity)
+            }.let(::android.graphics.ColorMatrixColorFilter)
+        } else {
+            null
+        }
+    }
+
     private fun buildOverlayColorMatrix(clip: OverlayVideoClip): RgbMatrix {
         val saturation = clip.saturation.coerceIn(0f, 2f)
         val contrast = clip.contrast.coerceIn(0f, 2f)
@@ -6292,6 +6327,7 @@ class MainActivity : AppCompatActivity() {
             overlayView.visibility = View.VISIBLE
             overlayView.elevation = visualGroupElevation("OVERLAY") + clip.trackIndex * 0.01f
             applyOverlayPreviewTransform(clip)
+            applyOverlayImagePreviewEffect(clip, overlayView, position)
 
             // Crop tidak lagi menjadi bagian signature efek preview.
             // Perubahan crop cukup memperbarui Matrix TextureView, bukan memasang ulang efek.
