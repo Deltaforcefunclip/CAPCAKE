@@ -11223,8 +11223,20 @@ class MainActivity : AppCompatActivity() {
                 val overlayEditedBuilder = EditedMediaItem.Builder(overlayItem)
                     .setRemoveAudio(true)
                     .setEffects(Effects(emptyList(), overlayEffects))
-                // Cadence overlay ditangani bersama video utama oleh aggregator global.
-                // Cap per-item di sini dapat menyebabkan frame dibuang dua kali.
+                // Media3 ImageAssetLoader juga membutuhkan frame rate eksplisit
+                // pada EditedMediaItem gambar. Tanpanya, ImageAssetLoader gagal
+                // saat konstruksi (IllegalStateException di ImageAssetLoader).
+                // Frame rate ini hanya cadence sumber gambar; output tetap disinkronkan
+                // oleh aggregator global komposisi seperti sebelumnya.
+                if (overlayIsImage) {
+                    val imageSourceFps = (outputFps?.toInt() ?: 30).coerceIn(1, 120)
+                    overlayEditedBuilder.setFrameRate(imageSourceFps)
+                    recordPlaybackDiagnostic(
+                        "EXPORT_IMAGE_FRAME_RATE id=" + overlayClip.id.take(8) + " fps=" + imageSourceFps
+                    )
+                }
+                // Cadence overlay video ditangani bersama video utama oleh aggregator global.
+                // Jangan membatasi FPS video per-item karena dapat membuang frame dua kali.
                 val overlayEdited = overlayEditedBuilder.build()
                 val overlaySequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
                 if (overlayStart > 0L) overlaySequence.addGap(overlayStart * 1000L)
