@@ -2285,7 +2285,11 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onGestureEnd = { saveCurrentProject() }
-        ).apply { elevation = dp(18).toFloat() }
+        ).apply {
+            elevation = dp(24).toFloat()
+            isClickable = true
+            isFocusable = true
+        }
         previewFrame.addView(overlaySelectionOverlay, FrameLayout.LayoutParams(-1, -1))
         setupPreviewTransformGesture(ratioOverlay)
         applyPreviewTransform()
@@ -6047,19 +6051,21 @@ class MainActivity : AppCompatActivity() {
         val exportW = canvasWidth.coerceAtLeast(2).toFloat()
         val exportH = canvasHeight.coerceAtLeast(2).toFloat()
 
-        // Crop menggeser pusat area yang tersisa dari pusat frame sumber.
-        // Samakan pergeseran ini pada anchor compositor agar preview dan export cocok.
+        // Hitung pusat dan ukuran sumber setelah FIT pada kanvas EKSPOR.
+        // Translasi preview dikonversi menjadi fraksi kanvas ekspor, bukan
+        // dipakai sebagai piksel mentah (resolusi ekspor bisa berbeda).
         val sourceAspect = if (clip.videoWidth > 0 && clip.videoHeight > 0) {
             clip.videoWidth.toFloat() / clip.videoHeight.toFloat()
         } else previewW / previewH
+        val exportAspect = exportW / exportH
         val fittedW: Float
         val fittedH: Float
-        if (sourceAspect >= previewW / previewH) {
-            fittedW = previewW
-            fittedH = previewW / sourceAspect
+        if (sourceAspect >= exportAspect) {
+            fittedW = exportW
+            fittedH = exportW / sourceAspect
         } else {
-            fittedH = previewH
-            fittedW = previewH * sourceAspect
+            fittedH = exportH
+            fittedW = exportH * sourceAspect
         }
         val cropOffsetX = (clip.cropLeft - clip.cropRight).coerceIn(-0.97f, 0.97f) * fittedW / 2f
         val cropOffsetY = (clip.cropTop - clip.cropBottom).coerceIn(-0.97f, 0.97f) * fittedH / 2f
@@ -6067,8 +6073,10 @@ class MainActivity : AppCompatActivity() {
         val scale = clip.transformScale.coerceIn(0.2f, 4f)
         val rotatedOffsetX = scale * (cropOffsetX * kotlin.math.cos(radians) - cropOffsetY * kotlin.math.sin(radians)).toFloat()
         val rotatedOffsetY = scale * (cropOffsetX * kotlin.math.sin(radians) + cropOffsetY * kotlin.math.cos(radians)).toFloat()
-        val anchorX = (2f * (clip.transformX + rotatedOffsetX) / previewW).coerceIn(-4f, 4f)
-        val anchorY = (-2f * (clip.transformY + rotatedOffsetY) / previewH).coerceIn(-4f, 4f)
+        val exportTranslateX = clip.transformX * exportW / previewW
+        val exportTranslateY = clip.transformY * exportH / previewH
+        val anchorX = (2f * (exportTranslateX + rotatedOffsetX) / exportW).coerceIn(-4f, 4f)
+        val anchorY = (-2f * (exportTranslateY + rotatedOffsetY) / exportH).coerceIn(-4f, 4f)
 
         recordPlaybackDiagnostic(
             "OVERLAY_CANONICAL id=${clip.id.take(8)} " +
@@ -6355,11 +6363,16 @@ class MainActivity : AppCompatActivity() {
         val activeClips = overlayVideoClips
             .filter { position >= it.startTimeMs && position < it.endTimeMs }
             .sortedBy { it.trackIndex }
-        // Preview diam saat playhead berada SEBELUM overlay terpilih, agar pengguna
-        // tetap dapat mengatur overlay yang belum mulai. Setelah melewati endTimeMs,
-        // jangan hidupkan kembali PlayerView dari frame awal: itu meninggalkan
-        // tekstur/frame kecil di tengah kanvas setelah overlay selesai.
-        val desiredClips = activeClips
+        // Overlay terpilih tetap ditampilkan dalam keadaan pause ketika playhead
+        // masih sebelum waktu mulai. Ini memungkinkan pengguna menggeser/rotasi
+        // overlay langsung dari preview tanpa harus memindahkan playhead dahulu.
+        // Setelah melewati akhir klip, preview tetap dilepas agar frame lama tidak tertinggal.
+        val selectedBeforeStart = overlayVideoClips.firstOrNull {
+            it.id == selectedOverlayVideoClipId && position < it.startTimeMs
+        }
+        val desiredClips = (activeClips + listOfNotNull(selectedBeforeStart))
+            .distinctBy { it.id }
+            .sortedBy { it.trackIndex }
         val desiredIds = desiredClips.map { it.id }.toSet()
 
         // Batasi decoder/tekstur hanya untuk clip yang sedang tampil.
@@ -6380,6 +6393,9 @@ class MainActivity : AppCompatActivity() {
             overlayView.visibility = View.VISIBLE
             overlayView.elevation = visualGroupElevation("OVERLAY") + clip.trackIndex * 0.01f
             applyOverlayPreviewTransform(clip)
+            // Bingkai seleksi harus selalu berada di atas PlayerView overlay
+            // agar event sentuh drag/rotate tidak tertangkap permukaan video.
+            overlaySelectionOverlay?.bringToFront()
             applyOverlayImagePreviewEffect(clip, overlayView, position)
             updateOverlayPreviewEffectState(clip, session.dreamyPreviewState, position)
 
@@ -6388,7 +6404,7 @@ class MainActivity : AppCompatActivity() {
             // Shader color values remain live uniforms. Track only timeline effects/order
             // so edits refresh the overlay effect pipeline without rebuilding on every frame.
             val effectSignature = overlayEffectPipelineSignature(clip)
-            val localPosition = (position - clip.startTimeMs).coerceAtLeast(0L)
+            val localPosition = (position - clip.startTimeMs).coerceIn(0L, clip.durationMs.coerceAtLeast(0L))
             if (session.preparedClipId != clip.id) {
                 val itemBuilder = MediaItem.Builder().setUri(Uri.parse(clip.sourceUri))
                 if (clip.isImage) {
@@ -6487,7 +6503,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             if (!session.failed) {
-                val shouldPlay = player.isPlaying && !isTimelineScrubbing
+                val isInsideClip = position >= clip.startTimeMs && position < clip.endTimeMs
+                val shouldPlay = player.isPlaying && !isTimelineScrubbing && isInsideClip
                 overlayPlayer.playWhenReady = shouldPlay
                 if (!shouldPlay) overlayPlayer.pause()
             }
@@ -11290,12 +11307,34 @@ class MainActivity : AppCompatActivity() {
                     if (overlayClip.cropLeft > 0f || overlayClip.cropTop > 0f ||
                         overlayClip.cropRight > 0f || overlayClip.cropBottom > 0f
                     ) {
-                        val cropLeft = -1f + 2f * overlayClip.cropLeft.coerceIn(0f, 0.97f)
-                        val cropRight = 1f - 2f * overlayClip.cropRight.coerceIn(0f, 0.97f)
-                        val cropBottom = -1f + 2f * overlayClip.cropBottom.coerceIn(0f, 0.97f)
-                        val cropTop = 1f - 2f * overlayClip.cropTop.coerceIn(0f, 0.97f)
+                        // Presentation FIT menambahkan ruang kosong (letterbox) bila
+                        // rasio sumber berbeda dari kanvas. Crop harus dihitung hanya
+                        // di dalam kotak gambar sumber, bukan terhadap seluruh kanvas.
+                        val sourceAspect = if (overlayClip.videoWidth > 0 && overlayClip.videoHeight > 0) {
+                            overlayClip.videoWidth.toFloat() / overlayClip.videoHeight.toFloat()
+                        } else frameW / frameH
+                        val outputAspect = canvasWidth.toFloat() / canvasHeight.toFloat()
+                        val contentHalfX = if (sourceAspect < outputAspect) {
+                            (sourceAspect / outputAspect).coerceIn(0.001f, 1f)
+                        } else 1f
+                        val contentHalfY = if (sourceAspect > outputAspect) {
+                            (outputAspect / sourceAspect).coerceIn(0.001f, 1f)
+                        } else 1f
+                        val cropLeft = -contentHalfX +
+                            2f * contentHalfX * overlayClip.cropLeft.coerceIn(0f, 0.97f)
+                        val cropRight = contentHalfX -
+                            2f * contentHalfX * overlayClip.cropRight.coerceIn(0f, 0.97f)
+                        val cropBottom = -contentHalfY +
+                            2f * contentHalfY * overlayClip.cropBottom.coerceIn(0f, 0.97f)
+                        val cropTop = contentHalfY -
+                            2f * contentHalfY * overlayClip.cropTop.coerceIn(0f, 0.97f)
                         if (cropLeft < cropRight && cropBottom < cropTop) {
                             add(Crop(cropLeft, cropRight, cropBottom, cropTop))
+                            recordPlaybackDiagnostic(
+                                "EXPORT_OVERLAY_CROP id=${overlayClip.id.take(8)} " +
+                                    "bounds=${cropLeft},${cropRight},${cropBottom},${cropTop} " +
+                                    "sourceAspect=$sourceAspect outputAspect=$outputAspect"
+                            )
                         }
                     }
                     if (overlayClip.zoomInDurationMs > 0L || overlayClip.zoomOutDurationMs > 0L) {
