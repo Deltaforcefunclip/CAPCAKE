@@ -6185,9 +6185,10 @@ class MainActivity : AppCompatActivity() {
         val intensity = ((activeEffect?.intensity ?: 0f) *
             (activeEffect?.opacity ?: 0f)).coerceIn(0f, 1f)
         imageView.colorFilter = if (intensity > 0.001f) {
-            android.graphics.ColorMatrix().apply {
+            val matrix = android.graphics.ColorMatrix().apply {
                 setSaturation(1f - intensity)
-            }.let(::android.graphics.ColorMatrixColorFilter)
+            }
+            android.graphics.ColorMatrixColorFilter(matrix)
         } else {
             null
         }
