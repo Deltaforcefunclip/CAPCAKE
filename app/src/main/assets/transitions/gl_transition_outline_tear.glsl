@@ -9,101 +9,56 @@ vec4 getFromColor(vec2 uv) {
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0);
     return texture2D(sTexture, vec2(uv.x * 0.5, uv.y));
 }
+
 vec4 getToColor(vec2 uv) {
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0);
     return texture2D(sTexture, vec2(0.5 + uv.x * 0.5, uv.y));
 }
 
-
-
-
-
-
-const float rim = 0.012;
-
-const float roughness = 0.025;
-
-const vec4 paper = vec4(1.0, 0.98, 0.94, 1.0);
-
-const vec4 shadow = vec4(0.0, 0.0, 0.0, 0.4);
-
-const float SPACING = 0.2;
-const float LO = 0.15;
-const float HI = 0.85;
-
-float luma(vec2 p) {
-  return dot(getFromColor(p).rgb, vec3(0.299, 0.587, 0.114));
-}
-
-float knot(float i) {
-  float x = clamp(i * SPACING / ratio, 0.0, 1.0);
-  float prev = luma(vec2(x, LO));
-
-  float sw = 1e-4, sy = 0.5e-4;
-  for (int j = 1; j < 9; j++) {
-    float y = mix(LO, HI, float(j) / 8.0);
-    float cur = luma(vec2(x, y));
-    float m = y - 0.5 * (HI - LO) / 8.0;
-    float d = 4.0 * abs(cur - prev) * (1.0 - 1.2 * abs(m - 0.5));
-    float w = d * d * d * d;
-    sw += w;
-    sy += w * m;
-    prev = cur;
-  }
-  return sy / sw;
-}
-
-float tri(float x) {
-  return abs(fract(x) - 0.5) - 0.25;
-}
-
-float outline(float x) {
-  float u = x * ratio / SPACING;
-  float i = floor(u + 0.5);
-  float f = u - i + 0.5;
-  float a = knot(i - 1.0), b = knot(i), c = knot(i + 1.0);
-  return 0.5 * (1.0 - f) * (1.0 - f) * a + (0.5 + f - f * f) * b + 0.5 * f * f * c;
-}
-
-float jag(float x) {
-  return roughness * (0.2 * sin(x * 13.0 + 1.1) + 0.5 * tri(x * 23.0 + sin(x * 7.0)) + 0.25 * tri(x * 61.0 + 0.6 * sin(x * 17.0)));
-}
-
-float fibers(float x, float seed) {
-  return rim * (0.7 + 0.3 * sin(x * 41.0 + seed) + 0.4 * tri(x * 89.0 + seed));
-}
-
-vec4 torn(vec4 bg, vec4 col, float e, float limit, float aa, float fiber) {
-  vec4 c = vec4(mix(col.rgb, paper.rgb, clamp(0.5 + e / aa, 0.0, 1.0) * paper.a * fiber), col.a);
-  return mix(bg, c, clamp(0.5 - (e - limit) / aa, 0.0, 1.0));
+// Procedural torn-paper edge. Unlike the original content-aware outline,
+// this requires no repeated image sampling or nested per-pixel loops.
+float tearEdge(float x) {
+    return 0.5
+        + 0.045 * sin(x * 7.5 + 0.4)
+        + 0.018 * sin(x * 19.0 + 1.2)
+        + 0.007 * sin(x * 43.0 + 0.7);
 }
 
 vec4 transition(vec2 uv) {
-  float p = progress;
-  float xr = uv.x * ratio;
-  float y0 = outline(uv.x);
-  float edge = y0 + jag(xr);
+    float p = clamp(progress, 0.0, 1.0);
+    float x = uv.x * ratio;
+    float edge = tearEdge(x);
+    float eased = p * p * (3.0 - 2.0 * p);
+    float travel = 0.78 * eased;
+    float signedDistance = uv.y - edge;
+    float direction = signedDistance >= 0.0 ? 1.0 : -1.0;
 
-  float reach = HI + 0.5 * roughness + 2.0 * rim + 0.02;
+    // One outgoing sample is enough: the two paper halves move away from
+    // the tear line in opposite directions.
+    vec2 sourceUv = vec2(uv.x, clamp(uv.y + direction * travel, 0.0, 1.0));
+    vec4 tornSource = getFromColor(sourceUv);
+    vec4 incoming = getToColor(uv);
 
-  float move = reach * p * p * (0.2 + 0.8 * p);
-  float up = move * (1.0 + 0.12 * (1.0 - uv.x) * (1.0 - p));
-  float down = move * (1.0 + 0.12 * uv.x * (1.0 - p));
-  float fiber = smoothstep(0.0, 0.15, p);
-  float aa = 0.0015;
+    float distanceFromTear = abs(signedDistance);
+    float gapHalfWidth = travel * 0.82;
+    float gap = (1.0 - smoothstep(
+        max(0.0, gapHalfWidth - 0.006),
+        gapHalfWidth + 0.006,
+        distanceFromTear
+    )) * smoothstep(0.01, 0.22, p);
 
-  float ty = uv.y - up;
-  float by = uv.y + down;
-  vec4 to = getToColor(uv);
-  float d = min(0.7 * (y0 - ty), 1.5 * (by - y0));
-  float sh = shadow.a * fiber * (1.0 - smoothstep(0.7, 1.0, p)) * (1.0 - smoothstep(-0.02, 0.07, d));
-  vec4 c = vec4(mix(to.rgb, shadow.rgb, sh), to.a);
+    float edgeDistance = abs(distanceFromTear - gapHalfWidth);
+    float paperEdge = (1.0 - smoothstep(0.002, 0.014, edgeDistance))
+        * smoothstep(0.02, 0.16, p);
+    float shadowEdge = (1.0 - smoothstep(
+        0.012, 0.055, abs(edgeDistance - 0.025)
+    )) * smoothstep(0.02, 0.16, p);
 
-  c = torn(c, getFromColor(vec2(uv.x, min(by, 1.0))), by - edge, fibers(xr, 2.0) * 1.4 * fiber + 0.003, aa, fiber);
-  c = torn(c, getFromColor(vec2(uv.x, max(ty, 0.0))), edge - ty, fibers(xr, 0.0) * fiber, aa, fiber);
-  return c;
+    vec4 color = mix(tornSource, incoming, gap);
+    color.rgb = mix(color.rgb, vec3(0.0), shadowEdge * 0.24);
+    color.rgb = mix(color.rgb, vec3(1.0, 0.98, 0.94), paperEdge * 0.92);
+    return mix(color, incoming, smoothstep(0.94, 1.0, p));
 }
-
 
 void main() {
     gl_FragColor = transition(vTextureCoord);
