@@ -7144,7 +7144,12 @@ class MainActivity : AppCompatActivity() {
     private fun updateOverlayColorPreview(clip: OverlayVideoClip) {
         val session = overlayPreviewSessions[clip.id] ?: return
         runCatching {
-            session.player.setVideoEffects(buildOverlayPreviewEffects(clip, session.chromaKeyEffect))
+            session.player.setVideoEffects(
+                buildOverlayPreviewEffects(
+                    clip, session.chromaKeyEffect,
+                    previewState = session.dreamyPreviewState
+                )
+            )
             session.effectSignature = "persistent-gl"
             if (!player.isPlaying && session.player.playbackState == Player.STATE_READY) {
                 session.player.seekTo(session.player.currentPosition)
