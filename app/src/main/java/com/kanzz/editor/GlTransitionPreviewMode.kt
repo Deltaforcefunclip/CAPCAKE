@@ -3,8 +3,8 @@ package com.kanzz.editor
 /**
  * Shader modes currently implemented by [GlTransitionPreviewView].
  *
- * This registry is intentionally pure Kotlin so the preview's supported
- * transition names can be tested without creating an EGL context.
+ * Preset availability is owned by [TransitionEngineCatalog]; this object only
+ * maps a registered GL preset to the shader mode consumed by the preview.
  */
 object GlTransitionPreviewMode {
     const val CROSSFADE = 0
@@ -36,12 +36,5 @@ object GlTransitionPreviewMode {
     }
 
     fun isNativePreviewSupported(name: String?): Boolean =
-        name == "Fade" ||
-            name == "DirectionalWipe" ||
-            name == "Pixelize" ||
-            name == "CrossZoom" ||
-            name == "OutlineTear" || name == "PaperLayers" ||
-            name == "WhipPan" || name == "ColorDistance" ||
-            name == "Doorway" || name == "ZoomInOut" ||
-            name == "SimpleZoom" || name == "Stratify"
+        TransitionEngineCatalog.isSupportedGlPreset(name)
 }
