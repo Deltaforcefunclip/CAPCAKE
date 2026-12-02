@@ -39,6 +39,6 @@ class TransitionEngineCatalogTest {
     fun unsupportedCatalogEntriesAreNotSelectableYet() {
         assertNull(TransitionEngineCatalog.find("gl.Cube"))
         assertNull(TransitionEngineCatalog.find("gl.GlitchDisplace"))
-        assertTrue(TransitionEngineCatalog.presets.size == 13)
+        assertTrue(TransitionEngineCatalog.presets.size == 14)
     }
 }
