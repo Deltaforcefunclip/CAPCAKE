@@ -145,6 +145,7 @@ class MainActivity : AppCompatActivity() {
         var lastMasterSpeed: Float = 1f,
         var effectSignature: String? = null,
         var chromaKeyEffect: ChromaKeyGlEffect? = null,
+        val dreamyPreviewState: DreamyPreviewState = DreamyPreviewState(),
         var lastChromaRefreshAtMs: Long = 0L,
         var failed: Boolean = false
     )
@@ -6230,10 +6231,43 @@ class MainActivity : AppCompatActivity() {
         return "${visualLayerOrder.joinToString(",")}#${relevantEffects}"
     }
 
+    private fun updateOverlayPreviewEffectState(
+        clip: OverlayVideoClip,
+        state: DreamyPreviewState,
+        timelinePositionMs: Long
+    ) {
+        val activeEffect = if (isVisualGroupAbove("EFFECT", "OVERLAY")) {
+            effectClipManager.clips
+                .filter {
+                    (it.effectName == "Black & White" || it.effectName == "Cahaya Lembut") &&
+                        timelinePositionMs >= it.startTimeMs &&
+                        timelinePositionMs < it.endTimeMs &&
+                        timelinePositionMs >= clip.startTimeMs &&
+                        timelinePositionMs < clip.endTimeMs &&
+                        it.intensity * it.opacity > 0.001f
+                }
+                .maxByOrNull { it.trackIndex }
+        } else null
+
+        // Overlay preview mengikuti jam timeline utama, bukan PTS sumber video.
+        // Ini tetap akurat untuk klip yang dipotong dari sourceStartMs tertentu.
+        state.intensity = ((activeEffect?.intensity ?: 0f) *
+            (activeEffect?.opacity ?: 0f)).coerceIn(0f, 1f)
+        state.glowSpread = activeEffect?.glowSpread?.coerceIn(0f, 1f) ?: 0.35f
+        state.warmth = activeEffect?.warmth?.coerceIn(0f, 1f) ?: 0.5f
+        state.softFocus = activeEffect?.softFocus?.coerceIn(0f, 1f) ?: 0.35f
+        state.effectMode = when (activeEffect?.effectName) {
+            "Black & White" -> 1f
+            "Cahaya Lembut" -> 2f
+            else -> 0f
+        }
+    }
+
     private fun buildOverlayPreviewEffects(
         clip: OverlayVideoClip,
         chromaEffect: ChromaKeyGlEffect? = null,
-        includeCrop: Boolean = true
+        includeCrop: Boolean = true,
+        previewState: DreamyPreviewState? = null
     ): List<androidx.media3.common.Effect> {
         val effects = mutableListOf<androidx.media3.common.Effect>()
         // Chroma key harus membaca warna sumber asli sebelum penyesuaian warna.
@@ -6245,8 +6279,23 @@ class MainActivity : AppCompatActivity() {
             clip.chromaKeyColor, clip.chromaKeyThreshold, clip.chromaKeySoftness,
             clip.chromaKeyEnabled, clip.brightness, clip.contrast, clip.saturation
         ))
-        // Apply EFFECT above OVERLAY using the overlay player's local clock.
-        effects.addAll(buildEffectsForOverlayLayer(clip, clip.startTimeMs))
+        // Preview memakai state live dari timeline utama. Jangan bergantung pada
+        // presentationTimeUs video sumber karena klip overlay dapat memiliki
+        // sourceStartMs/cut yang berbeda dari waktu timeline.
+        if (previewState != null) {
+            effects.add(
+                DreamyGlEffect(
+                    intensity = 1f,
+                    glowSpread = 0.35f,
+                    warmth = 0.5f,
+                    startTimeUs = 0L,
+                    endTimeUs = Long.MAX_VALUE,
+                    previewState = previewState
+                )
+            )
+        } else {
+            effects.addAll(buildEffectsForOverlayLayer(clip, clip.startTimeMs))
+        }
         if (includeCrop && (
                 clip.cropLeft > 0f || clip.cropTop > 0f ||
                 clip.cropRight > 0f || clip.cropBottom > 0f
@@ -6329,6 +6378,7 @@ class MainActivity : AppCompatActivity() {
             overlayView.elevation = visualGroupElevation("OVERLAY") + clip.trackIndex * 0.01f
             applyOverlayPreviewTransform(clip)
             applyOverlayImagePreviewEffect(clip, overlayView, position)
+            updateOverlayPreviewEffectState(clip, session.dreamyPreviewState, position)
 
             // Crop tidak lagi menjadi bagian signature efek preview.
             // Perubahan crop cukup memperbarui Matrix TextureView, bukan memasang ulang efek.
@@ -6355,7 +6405,12 @@ class MainActivity : AppCompatActivity() {
                         clip.chromaKeyColor, clip.chromaKeyThreshold, clip.chromaKeySoftness,
                         clip.chromaKeyEnabled, clip.brightness, clip.contrast, clip.saturation
                     )
-                    overlayPlayer.setVideoEffects(buildOverlayPreviewEffects(clip, session.chromaKeyEffect))
+                    overlayPlayer.setVideoEffects(
+                        buildOverlayPreviewEffects(
+                            clip, session.chromaKeyEffect,
+                            previewState = session.dreamyPreviewState
+                        )
+                    )
                     session.effectSignature = effectSignature
                     overlayPlayer.volume = clip.volume.coerceIn(0f, 2f)
                     overlayPlayer.prepare()
@@ -6380,7 +6435,10 @@ class MainActivity : AppCompatActivity() {
                 // list only when effect clips or visual group ordering actually change.
                 if (session.effectSignature != effectSignature) {
                     overlayPlayer.setVideoEffects(
-                        buildOverlayPreviewEffects(clip, session.chromaKeyEffect)
+                        buildOverlayPreviewEffects(
+                            clip, session.chromaKeyEffect,
+                            previewState = session.dreamyPreviewState
+                        )
                     )
                     session.effectSignature = effectSignature
                     recordPlaybackDiagnostic(
@@ -6446,7 +6504,8 @@ class MainActivity : AppCompatActivity() {
             session?.let {
                 runCatching {
                     it.player.setVideoEffects(buildOverlayPreviewEffects(
-                        clip, it.chromaKeyEffect, includeCrop = false
+                        clip, it.chromaKeyEffect, includeCrop = false,
+                        previewState = it.dreamyPreviewState
                     ))
                 }
             }
@@ -6457,7 +6516,8 @@ class MainActivity : AppCompatActivity() {
             session?.let {
                 runCatching {
                     it.player.setVideoEffects(buildOverlayPreviewEffects(
-                        clip, it.chromaKeyEffect, includeCrop = true
+                        clip, it.chromaKeyEffect, includeCrop = true,
+                        previewState = it.dreamyPreviewState
                     ))
                 }.onFailure { error ->
                     recordPlaybackDiagnostic("OVERLAY_CROP_PREVIEW_ERROR clip=${clip.id.take(8)} ${error.message}")
