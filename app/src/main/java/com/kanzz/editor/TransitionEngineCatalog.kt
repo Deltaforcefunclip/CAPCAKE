@@ -8,6 +8,7 @@ package com.kanzz.editor
  * until both adapters can be switched together without changing export timing.
  */
 enum class TransitionBackend {
+    NONE,
     BUILT_IN_CLIP_EFFECT,
     GL_TWO_SOURCE
 }
@@ -42,6 +43,14 @@ object TransitionEngineCatalog {
 
     val presets: List<TransitionPreset> by lazy {
         buildList {
+            add(
+                TransitionPreset(
+                    id = "none",
+                    title = "Tanpa transisi",
+                    backend = TransitionBackend.NONE,
+                    defaultDurationMs = 500L
+                )
+            )
             add(
                 TransitionPreset(
                     id = BUILT_IN_ZOOM_IN_FADE,
