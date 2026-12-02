@@ -2423,7 +2423,20 @@ class MainActivity : AppCompatActivity() {
         // SHARED TIMELINE
         // =====================================
 
-        timelineController = SharedTimelineController()
+        val timelineProjectId = currentProject?.id ?: "default"
+        timelineController = SharedTimelineController().apply {
+            // Simpan tingkat renggang/rapat timeline per project.
+            pixelsPerMs = prefs.getFloat(
+                "timeline_zoom_$timelineProjectId", 0.0005f
+            ).takeIf { it.isFinite() && it > 0f }?.coerceIn(0.00005f, 0.05f) ?: 0.0005f
+            onZoomChanged = { zoom ->
+                currentProject?.let { project ->
+                    prefs.edit()
+                        .putFloat("timeline_zoom_" + project.id, zoom)
+                        .apply()
+                }
+            }
+        }
 
         // DYNAMIC AUDIO TRACKS CONTAINER
         audioTracksContainer = LinearLayout(this).apply {
