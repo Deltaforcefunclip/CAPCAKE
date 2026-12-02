@@ -6051,21 +6051,26 @@ class MainActivity : AppCompatActivity() {
         val exportW = canvasWidth.coerceAtLeast(2).toFloat()
         val exportH = canvasHeight.coerceAtLeast(2).toFloat()
 
-        // Hitung pusat dan ukuran sumber setelah FIT pada kanvas EKSPOR.
-        // Translasi preview dikonversi menjadi fraksi kanvas ekspor, bukan
-        // dipakai sebagai piksel mentah (resolusi ekspor bisa berbeda).
+        // Overlay memakai bidang referensi dengan rasio yang sama seperti Preview.
+        // Ukurannya mengikuti kepadatan piksel sisi terpanjang kanvas ekspor,
+        // bukan dipaksa FIT ke rasio ekspor (yang membuat skala berubah pada 4:3/3:4).
+        val referenceSize = OverlayExportCoordinateSpace.referenceFrameSize(
+            canvasWidth, canvasHeight
+        )
+        val referenceW = referenceSize.width.toFloat()
+        val referenceH = referenceSize.height.toFloat()
         val sourceAspect = if (clip.videoWidth > 0 && clip.videoHeight > 0) {
             clip.videoWidth.toFloat() / clip.videoHeight.toFloat()
         } else previewW / previewH
-        val exportAspect = exportW / exportH
+        val referenceAspect = referenceW / referenceH
         val fittedW: Float
         val fittedH: Float
-        if (sourceAspect >= exportAspect) {
-            fittedW = exportW
-            fittedH = exportW / sourceAspect
+        if (sourceAspect >= referenceAspect) {
+            fittedW = referenceW
+            fittedH = referenceW / sourceAspect
         } else {
-            fittedH = exportH
-            fittedW = exportH * sourceAspect
+            fittedH = referenceH
+            fittedW = referenceH * sourceAspect
         }
         val cropOffsetX = (clip.cropLeft - clip.cropRight).coerceIn(-0.97f, 0.97f) * fittedW / 2f
         val cropOffsetY = (clip.cropTop - clip.cropBottom).coerceIn(-0.97f, 0.97f) * fittedH / 2f
@@ -6073,8 +6078,10 @@ class MainActivity : AppCompatActivity() {
         val scale = clip.transformScale.coerceIn(0.2f, 4f)
         val rotatedOffsetX = scale * (cropOffsetX * kotlin.math.cos(radians) - cropOffsetY * kotlin.math.sin(radians)).toFloat()
         val rotatedOffsetY = scale * (cropOffsetX * kotlin.math.sin(radians) + cropOffsetY * kotlin.math.cos(radians)).toFloat()
-        val exportTranslateX = clip.transformX * exportW / previewW
-        val exportTranslateY = clip.transformY * exportH / previewH
+        // Preview transform dipetakan ke kepadatan piksel referensi yang sama
+        // pada kedua sumbu. Anchor kemudian dinormalisasi terhadap kanvas output.
+        val exportTranslateX = clip.transformX * referenceW / previewW
+        val exportTranslateY = clip.transformY * referenceH / previewH
         val anchorX = (2f * (exportTranslateX + rotatedOffsetX) / exportW).coerceIn(-4f, 4f)
         val anchorY = (-2f * (exportTranslateY + rotatedOffsetY) / exportH).coerceIn(-4f, 4f)
 
@@ -11265,10 +11272,16 @@ class MainActivity : AppCompatActivity() {
                     val canvasHeight = (exportHeight
                         ?: player.videoSize.height.takeIf { it > 0 }
                         ?: frameH.toInt()).coerceAtLeast(2)
+                    // Render overlay pada bidang referensi berasio Preview.
+                    // Compositor tetap menghasilkan canvas ekspor yang dipilih dan
+                    // memotong hanya bagian yang benar-benar berada di luar canvas.
+                    val overlayReferenceSize = OverlayExportCoordinateSpace.referenceFrameSize(
+                        canvasWidth, canvasHeight
+                    )
                     add(
                         Presentation.createForWidthAndHeight(
-                            canvasWidth,
-                            canvasHeight,
+                            overlayReferenceSize.width,
+                            overlayReferenceSize.height,
                             Presentation.LAYOUT_SCALE_TO_FIT
                         )
                     )
@@ -11281,7 +11294,9 @@ class MainActivity : AppCompatActivity() {
                         "EXPORT_OVERLAY id=${overlayClip.id.take(8)} " +
                             "scale=${overlayClip.transformScale} exportScale=${geometry.scale} " +
                             "rotation=${overlayClip.rotationDegrees} x=${overlayClip.transformX} y=${overlayClip.transformY} " +
-                            "previewFrame=${frameW.toInt()}x${frameH.toInt()} canvas=${canvasWidth}x${canvasHeight} " +
+                            "previewFrame=${frameW.toInt()}x${frameH.toInt()} " +
+                        "reference=${overlayReferenceSize.width}x${overlayReferenceSize.height} " +
+                        "canvas=${canvasWidth}x${canvasHeight} " +
                             "compositorAnchor=$tx,$ty"
                     )
                     // Transformasi dipindahkan ke compositor. Ini menghindari satu
@@ -11334,7 +11349,8 @@ class MainActivity : AppCompatActivity() {
                         val sourceAspect = if (overlayClip.videoWidth > 0 && overlayClip.videoHeight > 0) {
                             overlayClip.videoWidth.toFloat() / overlayClip.videoHeight.toFloat()
                         } else frameW / frameH
-                        val outputAspect = canvasWidth.toFloat() / canvasHeight.toFloat()
+                        val outputAspect = overlayReferenceSize.width.toFloat() /
+                            overlayReferenceSize.height.toFloat()
                         val contentHalfX = if (sourceAspect < outputAspect) {
                             (sourceAspect / outputAspect).coerceIn(0.001f, 1f)
                         } else 1f
