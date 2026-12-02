@@ -190,6 +190,17 @@ class MainActivity : AppCompatActivity() {
     private var activeLayerGroup = "AUDIO"
     private val audioTrackViews = mutableMapOf<String, AudioTrackView>()
     private val lockedTimelineLayers = linkedSetOf<String>()
+    private val timelineLayerLockButtons = mutableMapOf<String, View>()
+
+    private fun updateTimelineLayerLockPositions() {
+        if (!::timelineController.isInitialized) return
+        // Ikon mengikuti koordinat waktu nol pada seluruh track, sama seperti isi klip.
+        val x = -timelineController.offsetPx -
+            timelineController.viewportWidthPx / 2f - dp(38)
+        timelineLayerLockButtons.values.forEach { button ->
+            button.translationX = x
+        }
+    }
     private fun layerLockKey(type: String, lane: String) = "$type#$lane"
     private fun isTimelineLayerLocked(type: String, lane: String) = layerLockKey(type, lane) in lockedTimelineLayers
 
@@ -232,10 +243,9 @@ class MainActivity : AppCompatActivity() {
                 invalidate(); saveCurrentProject()
             }
         }
-        row.addView(button, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER).apply {
-            leftMargin = 0
-        })
-        button.translationX = -dp(38).toFloat()
+        row.addView(button, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+        timelineLayerLockButtons[lockKey] = button
+        updateTimelineLayerLockPositions()
         return row
     }
     private val audioPlayers = mutableMapOf<String, ExoPlayer>()
@@ -2519,6 +2529,7 @@ class MainActivity : AppCompatActivity() {
                 updateToolMenu()
             },
             onViewportChanged = {
+                updateTimelineLayerLockPositions()
                 audioTrackViews.values.forEach { it.invalidate() }
                 invalidateTextTrackViews()
                 invalidateEffectTrackViews()
@@ -9791,6 +9802,7 @@ class MainActivity : AppCompatActivity() {
 
         if (::timeline.isInitialized) {
             timeline.updatePositionFromPlayer(position)
+            updateTimelineLayerLockPositions()
         }
         // Audio track memakai controller waktu yang sama; gambar ulang setiap frame
         // agar klip tetap melekat pada waktunya saat playhead bergerak.
