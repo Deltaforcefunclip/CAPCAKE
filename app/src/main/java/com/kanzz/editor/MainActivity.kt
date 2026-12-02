@@ -11241,9 +11241,17 @@ class MainActivity : AppCompatActivity() {
                     // sumber overlay diperkecil proporsional agar muat di dalam kanvas.
                     val frameW = previewFrameContainer.width.coerceAtLeast(1).toFloat()
                     val frameH = previewFrameContainer.height.coerceAtLeast(1).toFloat()
-                    // Ukuran kanvas export mengikuti rasio/resolusi yang dipilih pengguna.
-                    val canvasWidth = (exportWidth ?: frameW.toInt()).coerceAtLeast(2)
-                    val canvasHeight = (exportHeight ?: frameH.toInt()).coerceAtLeast(2)
+                    // Input overlay harus dirender pada ukuran kanvas yang sama dengan
+                    // input video utama di compositor. Saat pilihan ekspor = Original,
+                    // exportWidth/exportHeight null; memakai ukuran preview di sini membuat
+                    // frame overlay jauh lebih kecil daripada background (mis. 500x500
+                    // dibanding 1920x1080). Gunakan ukuran video utama sebagai target.
+                    val canvasWidth = (exportWidth
+                        ?: player.videoSize.width.takeIf { it > 0 }
+                        ?: frameW.toInt()).coerceAtLeast(2)
+                    val canvasHeight = (exportHeight
+                        ?: player.videoSize.height.takeIf { it > 0 }
+                        ?: frameH.toInt()).coerceAtLeast(2)
                     add(
                         Presentation.createForWidthAndHeight(
                             canvasWidth,
