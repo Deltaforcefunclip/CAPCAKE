@@ -417,12 +417,42 @@ class GlTransitionPreviewView(context: Context) : GLSurfaceView(context), GLSurf
                     vec4 zoomTo = fitSample(sIncoming, zoomUv, uIncomingAspect, uIncomingMatrix, uIncomingTransform);
                     gl_FragColor = mix(zoomFrom, zoomTo, p);
                 } else if (uTransitionType == 4) {
-                    float edge = 0.5 + 0.12 * sin(vTexCoord.x * 18.0) + 0.025 * sin(vTexCoord.x * 73.0);
-                    float travel = 1.15 * p * p;
-                    vec4 upper = fitSample(sOutgoing, vec2(vTexCoord.x, clamp(vTexCoord.y - travel, 0.0, 1.0)), uOutgoingAspect, uOutgoingMatrix, uOutgoingTransform);
-                    vec4 lower = fitSample(sOutgoing, vec2(vTexCoord.x, clamp(vTexCoord.y + travel, 0.0, 1.0)), uOutgoingAspect, uOutgoingMatrix, uOutgoingTransform);
-                    float reveal = smoothstep(edge - 0.015, edge + 0.015, vTexCoord.y);
-                    gl_FragColor = mix(mix(lower, upper, reveal), toColor, smoothstep(0.82, 1.0, p));
+                    // Lightweight paper tear: one shifted outgoing sample, a
+                    // procedural ragged edge, and a widening reveal gap.
+                    float x = vTexCoord.x * uOutputAspect;
+                    float edge = 0.5
+                        + 0.045 * sin(x * 7.5 + 0.4)
+                        + 0.018 * sin(x * 19.0 + 1.2)
+                        + 0.007 * sin(x * 43.0 + 0.7);
+                    float eased = p * p * (3.0 - 2.0 * p);
+                    float travel = 0.78 * eased;
+                    float signedDistance = vTexCoord.y - edge;
+                    float direction = signedDistance >= 0.0 ? 1.0 : -1.0;
+                    vec2 sourceUv = vec2(
+                        vTexCoord.x,
+                        clamp(vTexCoord.y + direction * travel, 0.0, 1.0)
+                    );
+                    vec4 tornSource = fitSample(
+                        sOutgoing, sourceUv, uOutgoingAspect,
+                        uOutgoingMatrix, uOutgoingTransform
+                    );
+                    float distanceFromTear = abs(signedDistance);
+                    float gapHalfWidth = travel * 0.82;
+                    float gap = (1.0 - smoothstep(
+                        max(0.0, gapHalfWidth - 0.006),
+                        gapHalfWidth + 0.006,
+                        distanceFromTear
+                    )) * smoothstep(0.01, 0.22, p);
+                    float edgeDistance = abs(distanceFromTear - gapHalfWidth);
+                    float paperEdge = (1.0 - smoothstep(0.002, 0.014, edgeDistance))
+                        * smoothstep(0.02, 0.16, p);
+                    float shadowEdge = (1.0 - smoothstep(
+                        0.012, 0.055, abs(edgeDistance - 0.025)
+                    )) * smoothstep(0.02, 0.16, p);
+                    vec4 base = mix(tornSource, toColor, gap);
+                    base.rgb = mix(base.rgb, vec3(0.0), shadowEdge * 0.24);
+                    base.rgb = mix(base.rgb, vec3(1.0, 0.98, 0.94), paperEdge * 0.92);
+                    gl_FragColor = mix(base, toColor, smoothstep(0.94, 1.0, p));
                 } else if (uTransitionType == 5) {
                     if (p <= 0.001) {
                         gl_FragColor = fromColor;
