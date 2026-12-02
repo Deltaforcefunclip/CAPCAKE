@@ -48,6 +48,13 @@ class OverlayVideoSelectionView(
     private var startCropRight = 0f
     private var startCropBottom = 0f
 
+    init {
+        // Memastikan Android mengirimkan ACTION_DOWN ke view ini walau
+        // permukaan TextureView overlay berada tepat di bawah bingkai seleksi.
+        isClickable = true
+        isFocusable = true
+    }
+
     fun setCropMode(enabled: Boolean) {
         cropMode = enabled
         mode = 0
