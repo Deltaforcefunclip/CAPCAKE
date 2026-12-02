@@ -10363,24 +10363,30 @@ class MainActivity : AppCompatActivity() {
         var glProductionPreflight: GlTransitionProductionExportPlan? = null
         var glAssemblyPlan: GlTransitionProductionAssemblyPlan? = null
         if (glProductionEdits.isNotEmpty()) {
-            val geometryFrameWidth = playerView.width.coerceAtLeast(1)
-            val geometryFrameHeight = playerView.height.coerceAtLeast(1)
+            val previewCoordinateWidth = playerView.width.coerceAtLeast(1)
+            val previewCoordinateHeight = playerView.height.coerceAtLeast(1)
             val geometryOutputWidth = (exportWidth
                 ?: player.videoSize.width.takeIf { it > 0 }
                 ?: previewFrameContainer.width).coerceAtLeast(2)
             val geometryOutputHeight = (exportHeight
                 ?: player.videoSize.height.takeIf { it > 0 }
                 ?: previewFrameContainer.height).coerceAtLeast(2)
+            // Transition inputs are normalized to the selected export canvas
+            // before this geometry is applied. Build the matrix in that same
+            // coordinate space, not in PlayerView's preview aspect ratio.
             val geometryByClipId = videoClipManager.clips.associate { clip ->
                 clip.id to GlTransitionClipGeometry.build(
                     clip = clip,
-                    frameWidth = geometryFrameWidth,
-                    frameHeight = geometryFrameHeight,
+                    frameWidth = geometryOutputWidth,
+                    frameHeight = geometryOutputHeight,
                     outputAspect = exportCanvasAspect,
                     previewScale = previewScale,
                     previewRotation = previewRotation,
                     previewTranslateX = previewTranslateX,
-                    previewTranslateY = previewTranslateY
+                    previewTranslateY = previewTranslateY,
+                    previewCoordinateWidth = previewCoordinateWidth,
+                    previewCoordinateHeight = previewCoordinateHeight,
+                    includePreviewTransform = selectedPreviewRatio.isNotBlank()
                 )
             }.filterValues { it != null }.mapValues { requireNotNull(it.value) }
 
