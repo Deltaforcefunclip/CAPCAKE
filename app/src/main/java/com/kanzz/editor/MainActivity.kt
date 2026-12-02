@@ -11248,9 +11248,10 @@ class MainActivity : AppCompatActivity() {
                     // Pertahankan skala visual relatif terhadap area preview.
                     // Preview overlay memakai frame preview (sering 1:1), bukan
                     // mengecilkan sumber agar seluruhnya muat pada rasio export.
-                    // WITH_CROP mengisi kanvas export seperti preview mengisi frame:
-                    // pada export 4:3, overlay 1:1 tetap selebar kanvas dan bagian
-                    // atas/bawah yang keluar dari frame dipotong.
+                    // FIT mempertahankan seluruh frame sumber overlay tanpa memotong
+                    // bagian atas/bawah hanya karena rasio kanvas ekspor berbeda.
+                    // Batas area video ditangani terpisah oleh compositor, bukan
+                    // dengan memangkas tekstur sumber pada tahap Presentation.
                     val frameW = previewFrameContainer.width.coerceAtLeast(1).toFloat()
                     val frameH = previewFrameContainer.height.coerceAtLeast(1).toFloat()
                     // Input overlay harus dirender pada ukuran kanvas yang sama dengan
@@ -11268,7 +11269,7 @@ class MainActivity : AppCompatActivity() {
                         Presentation.createForWidthAndHeight(
                             canvasWidth,
                             canvasHeight,
-                            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                            Presentation.LAYOUT_SCALE_TO_FIT
                         )
                     )
                     val geometry = calculateOverlayExportGeometry(
