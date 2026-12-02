@@ -11234,11 +11234,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 val overlayItem = overlayItemBuilder.build()
                 val overlayEffects = buildList {
-                    // Koordinat translasi berasal dari ukuran area preview, tetapi
-                    // geometri kanvas export wajib memakai rasio kanvas project yang
-                    // sudah dipastikan dari sumber utama (Original) atau rasio manual.
-                    // Presentation FIT meniru perilaku PlayerView overlay di preview:
-                    // sumber overlay diperkecil proporsional agar muat di dalam kanvas.
+                    // Pertahankan skala visual relatif terhadap area preview.
+                    // Preview overlay memakai frame preview (sering 1:1), bukan
+                    // mengecilkan sumber agar seluruhnya muat pada rasio export.
+                    // WITH_CROP mengisi kanvas export seperti preview mengisi frame:
+                    // pada export 4:3, overlay 1:1 tetap selebar kanvas dan bagian
+                    // atas/bawah yang keluar dari frame dipotong.
                     val frameW = previewFrameContainer.width.coerceAtLeast(1).toFloat()
                     val frameH = previewFrameContainer.height.coerceAtLeast(1).toFloat()
                     // Input overlay harus dirender pada ukuran kanvas yang sama dengan
@@ -11256,7 +11257,7 @@ class MainActivity : AppCompatActivity() {
                         Presentation.createForWidthAndHeight(
                             canvasWidth,
                             canvasHeight,
-                            Presentation.LAYOUT_SCALE_TO_FIT
+                            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
                         )
                     )
                     val geometry = calculateOverlayExportGeometry(
