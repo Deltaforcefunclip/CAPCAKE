@@ -11218,12 +11218,14 @@ class MainActivity : AppCompatActivity() {
                     }
                     // Keep export consistent with preview: effects reach overlay
                     // pixels only when EFFECT is above OVERLAY in the group order.
-                    // Effects on an EditedMediaItem use that item's local clock (0 at
-                    // the beginning of this overlay), not the composition clock.
-                    // Convert global effect/clip overlap into local item timestamps,
-                    // matching buildOverlayPreviewEffects() and making still images
-                    // receive the same timeline effects as video overlays.
-                    addAll(buildEffectsForOverlayLayer(overlayClip, overlayStart))
+                    // Overlay sequence diawali addGap(overlayStart), sehingga timestamp
+                    // yang diterima DreamyGlEffect pada jalur Transformer adalah waktu
+                    // komposisi/global, sama seperti jalur ekspor video utama.
+                    // Preview tetap memakai clock lokal player overlay melalui pemanggilan
+                    // buildOverlayPreviewEffects() yang mengurangi clip.startTimeMs.
+                    // Jangan kurangi overlayStart di sini: itu membuat efek bergeser
+                    // dan terpotong pada overlay yang dimulai setelah awal timeline.
+                    addAll(buildEffectsForOverlayLayer(overlayClip, 0L))
                     if (overlayClip.cropLeft > 0f || overlayClip.cropTop > 0f ||
                         overlayClip.cropRight > 0f || overlayClip.cropBottom > 0f
                     ) {
