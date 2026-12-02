@@ -6888,21 +6888,32 @@ class MainActivity : AppCompatActivity() {
             attributes = attributes.apply { y = dp(10); dimAmount = 0f }
         }
 
-        // Sampling langsung aktif begitu popup muncul. Tidak perlu menekan tombol.
-        sampleButton.text = "PILIH WARNA DI PREVIEW"
-        startOverlayChromaColorSampling(clip) { sampled ->
-            selectedColor = sampled
-            clip.chromaKeyColor = sampled
-            enabled.isChecked = true
-            clip.chromaKeyEnabled = true
-            sampleSwatch.background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(sampled)
-                cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), Color.WHITE)
+        // Jangan aktifkan sampling otomatis saat dialog dibuka.
+        // Sampling membuat lapisan sentuh transparan di atas preview; jika langsung
+        // aktif, lapisan itu menangkap gesture drag/rotate overlay dan memunculkan
+        // instruksi pemilihan warna setiap kali pengguna hanya membuka pengaturan.
+        sampleButton.text = "AMBIL WARNA DARI PREVIEW"
+        sampleButton.isClickable = true
+        sampleButton.isFocusable = true
+        sampleButton.setOnClickListener {
+            sampleButton.isClickable = false
+            sampleButton.text = "KETUK WARNA DI PREVIEW…"
+            sampleHint.text = "Mode sampling aktif. Ketuk warna latar pada overlay; tekan lama untuk batal."
+            startOverlayChromaColorSampling(clip) { sampled ->
+                selectedColor = sampled
+                clip.chromaKeyColor = sampled
+                enabled.isChecked = true
+                clip.chromaKeyEnabled = true
+                sampleSwatch.background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(sampled)
+                    cornerRadius = dp(8).toFloat()
+                    setStroke(dp(1), Color.WHITE)
+                }
+                sampleButton.text = "AMBIL ULANG SAMPLE"
+                sampleButton.isClickable = true
+                sampleHint.text = "Warna berhasil dipilih. Tekan TERAPKAN untuk mengaktifkan Chroma Key."
+                updateOverlayChromaKeyShader(clip)
             }
-            sampleButton.text = "WARNA SUDAH TERPILIH"
-            sampleHint.text = "Warna berhasil dipilih. Tekan TERAPKAN untuk mengaktifkan Chroma Key."
-            updateOverlayChromaKeyShader(clip)
         }
     }
 
