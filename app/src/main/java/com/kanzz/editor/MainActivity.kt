@@ -11550,8 +11550,17 @@ class MainActivity : AppCompatActivity() {
             if (exportOverlayClips.isNotEmpty() || textSequence != null) {
                 val frameW = previewFrameContainer.width.coerceAtLeast(1).toFloat()
                 val frameH = previewFrameContainer.height.coerceAtLeast(1).toFloat()
-                val canvasWidth = (exportWidth ?: frameW.toInt()).coerceAtLeast(2)
-                val canvasHeight = (exportHeight ?: frameH.toInt()).coerceAtLeast(2)
+                // Gunakan koordinat kanvas yang sama dengan frame input overlay.
+                // Saat ekspor Original/rasio tanpa resolusi eksplisit, ukuran compositor
+                // harus mengikuti video utama, bukan ukuran jendela preview (sering 1:1).
+                // Jika berbeda, compositor menafsirkan skala overlay pada kanvas yang
+                // berbeda dari kanvas tempat Presentation overlay dirender.
+                val canvasWidth = (exportWidth
+                    ?: player.videoSize.width.takeIf { it > 0 }
+                    ?: frameW.toInt()).coerceAtLeast(2)
+                val canvasHeight = (exportHeight
+                    ?: player.videoSize.height.takeIf { it > 0 }
+                    ?: frameH.toInt()).coerceAtLeast(2)
                 val overlayCompositorLayers = exportOverlayClips.map { overlayClip ->
                     val geometry = calculateOverlayExportGeometry(
                         overlayClip, canvasWidth, canvasHeight
