@@ -11181,7 +11181,12 @@ class MainActivity : AppCompatActivity() {
                     }
                     // Keep export consistent with preview: effects reach overlay
                     // pixels only when EFFECT is above OVERLAY in the group order.
-                    addAll(buildEffectsForOverlayLayer(overlayClip, 0L))
+                    // Effects on an EditedMediaItem use that item's local clock (0 at
+                    // the beginning of this overlay), not the composition clock.
+                    // Convert global effect/clip overlap into local item timestamps,
+                    // matching buildOverlayPreviewEffects() and making still images
+                    // receive the same timeline effects as video overlays.
+                    addAll(buildEffectsForOverlayLayer(overlayClip, overlayStart))
                     if (overlayClip.cropLeft > 0f || overlayClip.cropTop > 0f ||
                         overlayClip.cropRight > 0f || overlayClip.cropBottom > 0f
                     ) {
