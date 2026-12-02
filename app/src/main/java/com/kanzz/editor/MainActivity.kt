@@ -7120,7 +7120,11 @@ class MainActivity : AppCompatActivity() {
         // track yang benar-benar menggambar clip, bukan hanya parent container.
         // Parent invalidate saja tidak memaksa child custom View menjalankan onDraw().
         for (index in 0 until overlayVideoTracksContainer.childCount) {
-            overlayVideoTracksContainer.getChildAt(index).postInvalidateOnAnimation()
+            val row = overlayVideoTracksContainer.getChildAt(index)
+            // TrackView berada di dalam wrapper untuk menyediakan tombol gembok.
+            // Invalidate langsung custom View agar posisi clip dihitung ulang dari offset timeline.
+            (row as? FrameLayout)?.getChildAt(0)?.postInvalidateOnAnimation()
+            row.postInvalidateOnAnimation()
         }
         overlayVideoTracksContainer.postInvalidateOnAnimation()
         if (::overlayVideoTracksScroll.isInitialized) {
@@ -7228,7 +7232,9 @@ class MainActivity : AppCompatActivity() {
     private fun invalidateTextTrackViews() {
         if (!::thisTextTracksContainer.isInitialized) return
         for (i in 0 until thisTextTracksContainer.childCount) {
-            thisTextTracksContainer.getChildAt(i).postInvalidateOnAnimation()
+            val row = thisTextTracksContainer.getChildAt(i)
+            (row as? FrameLayout)?.getChildAt(0)?.postInvalidateOnAnimation()
+            row.postInvalidateOnAnimation()
         }
     }
 
@@ -7322,7 +7328,9 @@ class MainActivity : AppCompatActivity() {
     private fun invalidateEffectTrackViews() {
         if (!::thisEffectTracksContainer.isInitialized) return
         for (i in 0 until thisEffectTracksContainer.childCount) {
-            thisEffectTracksContainer.getChildAt(i).postInvalidateOnAnimation()
+            val row = thisEffectTracksContainer.getChildAt(i)
+            (row as? FrameLayout)?.getChildAt(0)?.postInvalidateOnAnimation()
+            row.postInvalidateOnAnimation()
         }
     }
 
