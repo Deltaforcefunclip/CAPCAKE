@@ -10277,8 +10277,10 @@ class MainActivity : AppCompatActivity() {
         }
         resolutionOptions.forEach { option ->
             tasks.add {
+                // Source resolution is always a valid export-canvas choice,
+                // even when the preview currently uses a different aspect ratio.
                 val optionEnabled = when {
-                    option.sourceVideo -> selectedPreviewRatio.isBlank()
+                    option.sourceVideo -> true
                     option.sourceRatio -> selectedPreviewRatio.isNotBlank()
                     else -> true
                 }
@@ -10603,14 +10605,16 @@ class MainActivity : AppCompatActivity() {
                                 val frameW = playerView.width.coerceAtLeast(1).toFloat()
                                 val frameH = playerView.height.coerceAtLeast(1).toFloat()
                                 val frameAspect = frameW / frameH
-                                val hasCanvasRatio = selectedPreviewRatio.isNotBlank()
+                                val hasPreviewCanvasRatio = selectedPreviewRatio.isNotBlank()
+                                // Export canvas is selected independently from the preview canvas.
+                                // Never let a 1:1 preview setting silently force a 1:1 export.
+                                val outputAspect = exportCanvasAspect.takeIf {
+                                    it.isFinite() && it > 0f
+                                } ?: frameAspect
+                                val hasCanvasRatio = hasPreviewCanvasRatio ||
+                                    abs(outputAspect - frameAspect) > 0.001f
                                 val hasClipRotation = abs(clip.rotationDegrees) > 0.001f
                                 if (hasCanvasRatio || hasClipRotation) {
-                                    val outputAspect = if (hasCanvasRatio) {
-                                        val ratioParts = selectedPreviewRatio.split(":")
-                                        (ratioParts[0].toFloatOrNull() ?: frameAspect) /
-                                            (ratioParts.getOrNull(1)?.toFloatOrNull() ?: 1f).coerceAtLeast(0.0001f)
-                                    } else frameAspect
 
                                     // Rasio kanvas dan transformasi proyek tetap global.
                                     // Rotasi clip ditambahkan secara individual untuk setiap segmen.
@@ -10623,8 +10627,8 @@ class MainActivity : AppCompatActivity() {
                                         )
                                     }
 
-                                    val scale = if (hasCanvasRatio) (previewScale * clip.transformScale).coerceIn(0.35f, 5f) else clip.transformScale
-                                    val rotation = (if (hasCanvasRatio) previewRotation else 0f) + clip.rotationDegrees
+                                    val scale = if (hasPreviewCanvasRatio) (previewScale * clip.transformScale).coerceIn(0.35f, 5f) else clip.transformScale
+                                    val rotation = (if (hasPreviewCanvasRatio) previewRotation else 0f) + clip.rotationDegrees
                                     val radians = Math.toRadians(rotation.toDouble())
                                     val cosA = kotlin.math.cos(radians).toFloat()
                                     val sinA = kotlin.math.sin(radians).toFloat()
