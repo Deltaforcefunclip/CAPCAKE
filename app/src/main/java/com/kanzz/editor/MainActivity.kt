@@ -5814,88 +5814,62 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showTransitionPicker(transition: VideoTransition) {
-        val types = arrayOf(
-            VideoTransition.Type.NONE,
-            VideoTransition.Type.FADE,
-            VideoTransition.Type.DISSOLVE,
-            VideoTransition.Type.WIPE_LEFT,
-            VideoTransition.Type.WIPE_RIGHT,
-            VideoTransition.Type.PULL_IN
-        )
-        val labels = arrayOf(
-            "Tanpa transisi", "Fade", "Dissolve",
-            "Wipe ke kiri", "Wipe ke kanan", "Zoom In + Fade"
-        )
-        // Hanya mode GL yang sudah memiliki renderer preview native yang ditampilkan.
-        val glTransitions = linkedMapOf(
-            "Fade" to "Fade (GL)",
-            "DirectionalWipe" to "Directional Wipe (GL)",
-            "Pixelize" to "Pixelize (GL)",
-            "CrossZoom" to "Cross Zoom (GL)",
-            "OutlineTear" to "Outline Tear (GL)",
-            "PaperLayers" to "Paper Layers (GL)",
-            "WhipPan" to "Whip Pan (GL)",
-            "ColorDistance" to "Color Distance (GL)",
-            "Doorway" to "Doorway (GL)",
-            "ZoomInOut" to "Zoom In Out (GL)",
-            "SimpleZoom" to "Simple Zoom (GL)",
-            "Stratify" to "Stratify (GL)"
-        )
-        var selectedGlTransition = transition.glTransitionName
-            .takeIf { it in glTransitions.keys } ?: ""
-        var selectedType = if (selectedGlTransition.isNotBlank()) {
-            VideoTransition.Type.NONE
-        } else {
-            transition.type.takeIf { it in types } ?: VideoTransition.Type.NONE
+        // Semua pilihan berasal dari satu katalog. Renderer preview dan ekspor
+        // tetap menjadi adapter backend, bukan daftar pilihan yang berdiri sendiri.
+        val presets = TransitionEngineCatalog.presets
+        val selectedPresetId = when {
+            transition.glTransitionName.isNotBlank() ->
+                "gl.${transition.glTransitionName}"
+            transition.type == VideoTransition.Type.PULL_IN ->
+                TransitionEngineCatalog.BUILT_IN_ZOOM_IN_FADE
+            else -> "none"
         }
+        var selectedPreset = presets.firstOrNull { it.id == selectedPresetId }
+            ?: presets.first()
         var durationMs = transition.durationMs.coerceIn(100L, 3000L)
+
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(6), dp(14), dp(4))
             setBackgroundColor(Color.BLACK)
         }
         val choices = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
-        types.forEachIndexed { index, type ->
+        presets.forEach { preset ->
             val radio = RadioButton(this).apply {
                 id = View.generateViewId()
-                text = labels[index]
+                text = when (preset.id) {
+                    "none" -> "Tanpa transisi"
+                    TransitionEngineCatalog.BUILT_IN_ZOOM_IN_FADE -> "Zoom In + Fade"
+                    else -> when (preset.glTransitionName) {
+                        "DirectionalWipe" -> "Directional Wipe"
+                        "CrossZoom" -> "Cross Zoom"
+                        "OutlineTear" -> "Outline Tear"
+                        "PaperLayers" -> "Paper Layers"
+                        "WhipPan" -> "Whip Pan"
+                        "ColorDistance" -> "Color Distance"
+                        "ZoomInOut" -> "Zoom In Out"
+                        "SimpleZoom" -> "Simple Zoom"
+                        else -> preset.glTransitionName ?: preset.title
+                    }
+                }
                 textSize = 14f
                 setTextColor(Color.WHITE)
                 buttonTintList = android.content.res.ColorStateList.valueOf(green)
-                isChecked = selectedGlTransition.isBlank() && type == selectedType
+                isChecked = preset.id == selectedPreset.id
                 setPadding(dp(8), dp(2), dp(8), dp(2))
             }
             choices.addView(radio, RadioGroup.LayoutParams(-1, dp(40)))
-            if (selectedGlTransition.isBlank() && type == selectedType) choices.check(radio.id)
-            radio.setOnClickListener {
-                selectedType = type
-                selectedGlTransition = ""
-            }
+            if (preset.id == selectedPreset.id) choices.check(radio.id)
+            radio.setOnClickListener { selectedPreset = preset }
         }
-        glTransitions.forEach { (name, label) ->
-            val radio = RadioButton(this).apply {
-                id = View.generateViewId()
-                text = label
-                textSize = 14f
-                setTextColor(Color.WHITE)
-                buttonTintList = android.content.res.ColorStateList.valueOf(green)
-                isChecked = name == selectedGlTransition
-                setPadding(dp(8), dp(2), dp(8), dp(2))
-            }
-            choices.addView(radio, RadioGroup.LayoutParams(-1, dp(40)))
-            if (name == selectedGlTransition) choices.check(radio.id)
-            radio.setOnClickListener {
-                selectedGlTransition = name
-                selectedType = VideoTransition.Type.NONE
-            }
-        }
-        // Maksimal 10 pilihan terlihat; pilihan berikutnya dapat diakses dengan scroll.
+
         val choiceScroll = ScrollView(this).apply {
             isFillViewport = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             addView(choices, android.view.ViewGroup.LayoutParams(-1, -2))
         }
         content.addView(choiceScroll, LinearLayout.LayoutParams(-1, dp(400)))
+
         val durationTitle = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.WHITE)
@@ -5921,6 +5895,7 @@ class MainActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
         content.addView(durationSeek)
+
         val titleView = TextView(this).apply {
             text = "DAFTAR TRANSISI"
             textSize = 18f
@@ -5954,10 +5929,21 @@ class MainActivity : AppCompatActivity() {
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val leftId = transition.leftClipId
                 val rightId = transition.rightClipId
-                val applied = if (selectedGlTransition.isNotBlank()) {
-                    videoClipManager.setGlTransition(leftId, rightId, selectedGlTransition, durationMs)
-                } else {
-                    videoClipManager.setTransition(leftId, rightId, selectedType, durationMs)
+                val applied = when (selectedPreset.backend) {
+                    TransitionBackend.NONE ->
+                        videoClipManager.setTransition(leftId, rightId, VideoTransition.Type.NONE, durationMs)
+                    TransitionBackend.BUILT_IN_CLIP_EFFECT ->
+                        videoClipManager.setTransition(
+                            leftId, rightId,
+                            selectedPreset.builtInType ?: VideoTransition.Type.PULL_IN,
+                            durationMs
+                        )
+                    TransitionBackend.GL_TWO_SOURCE ->
+                        videoClipManager.setGlTransition(
+                            leftId, rightId,
+                            selectedPreset.glTransitionName.orEmpty(),
+                            durationMs
+                        )
                 }
                 if (applied) {
                     timeline.invalidate()
