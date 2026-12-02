@@ -147,6 +147,7 @@ class MainActivity : AppCompatActivity() {
         var chromaKeyEffect: ChromaKeyGlEffect? = null,
         val dreamyPreviewState: DreamyPreviewState = DreamyPreviewState(),
         var lastChromaRefreshAtMs: Long = 0L,
+        var previewCropSignature: String? = null,
         var failed: Boolean = false
     )
     private val overlayPreviewSessions = linkedMapOf<String, OverlayPreviewSession>()
@@ -6046,11 +6047,28 @@ class MainActivity : AppCompatActivity() {
         val exportW = canvasWidth.coerceAtLeast(2).toFloat()
         val exportH = canvasHeight.coerceAtLeast(2).toFloat()
 
-        // Overlay preview dan export sama-sama menggunakan FIT. Pertahankan
-        // skala pengguna apa adanya; hanya normalisasi posisi ke anchor kanvas.
+        // Crop menggeser pusat area yang tersisa dari pusat frame sumber.
+        // Samakan pergeseran ini pada anchor compositor agar preview dan export cocok.
+        val sourceAspect = if (clip.videoWidth > 0 && clip.videoHeight > 0) {
+            clip.videoWidth.toFloat() / clip.videoHeight.toFloat()
+        } else previewW / previewH
+        val fittedW: Float
+        val fittedH: Float
+        if (sourceAspect >= previewW / previewH) {
+            fittedW = previewW
+            fittedH = previewW / sourceAspect
+        } else {
+            fittedH = previewH
+            fittedW = previewH * sourceAspect
+        }
+        val cropOffsetX = (clip.cropLeft - clip.cropRight).coerceIn(-0.97f, 0.97f) * fittedW / 2f
+        val cropOffsetY = (clip.cropTop - clip.cropBottom).coerceIn(-0.97f, 0.97f) * fittedH / 2f
+        val radians = Math.toRadians(clip.rotationDegrees.toDouble())
         val scale = clip.transformScale.coerceIn(0.2f, 4f)
-        val anchorX = (2f * clip.transformX / previewW).coerceIn(-4f, 4f)
-        val anchorY = (-2f * clip.transformY / previewH).coerceIn(-4f, 4f)
+        val rotatedOffsetX = scale * (cropOffsetX * kotlin.math.cos(radians) - cropOffsetY * kotlin.math.sin(radians)).toFloat()
+        val rotatedOffsetY = scale * (cropOffsetX * kotlin.math.sin(radians) + cropOffsetY * kotlin.math.cos(radians)).toFloat()
+        val anchorX = (2f * (clip.transformX + rotatedOffsetX) / previewW).coerceIn(-4f, 4f)
+        val anchorY = (-2f * (clip.transformY + rotatedOffsetY) / previewH).coerceIn(-4f, 4f)
 
         recordPlaybackDiagnostic(
             "OVERLAY_CANONICAL id=${clip.id.take(8)} " +
@@ -6094,9 +6112,34 @@ class MainActivity : AppCompatActivity() {
         view.rotation = clip.rotationDegrees
         view.translationX = clip.transformX
         view.translationY = clip.transformY
-        // Jangan terapkan crop di sini. Transformasi crop hanya dijalankan
-        // sekali saat pengguna menekan konfirmasi Selesai Crop.
+        applyOverlayPreviewCropClip(clip, view)
         overlaySelectionOverlay?.invalidate()
+    }
+
+    /**
+     * Crop preview memakai clipBounds pada PlayerView, bukan Media3 Crop effect.
+     * Decoder dan GL effect pipeline tetap hidup saat handle crop digeser/dikonfirmasi.
+     */
+    private fun applyOverlayPreviewCropClip(clip: OverlayVideoClip, view: PlayerView) {
+        val session = overlayPreviewSessions[clip.id] ?: return
+        val useCrop = !overlayCropModeEnabled
+        val signature = if (useCrop) {
+            "${clip.cropLeft}:${clip.cropTop}:${clip.cropRight}:${clip.cropBottom}"
+        } else "uncropped"
+        if (session.previewCropSignature == signature && view.width > 0 && view.height > 0) return
+        session.previewCropSignature = signature
+        view.post {
+            if (session.view !== view || view.width <= 0 || view.height <= 0) return@post
+            val nextBounds = if (useCrop) {
+                val left = (view.width * clip.cropLeft.coerceIn(0f, 0.97f)).toInt()
+                val top = (view.height * clip.cropTop.coerceIn(0f, 0.97f)).toInt()
+                val right = (view.width * (1f - clip.cropRight.coerceIn(0f, 0.97f))).toInt()
+                val bottom = (view.height * (1f - clip.cropBottom.coerceIn(0f, 0.97f))).toInt()
+                if (right > left && bottom > top) Rect(left, top, right, bottom) else null
+            } else null
+            if (view.clipBounds != nextBounds) view.clipBounds = nextBounds
+            overlaySelectionOverlay?.postInvalidateOnAnimation()
+        }
     }
 
     private fun createOverlayPreviewSession(clip: OverlayVideoClip): OverlayPreviewSession {
@@ -6265,7 +6308,6 @@ class MainActivity : AppCompatActivity() {
     private fun buildOverlayPreviewEffects(
         clip: OverlayVideoClip,
         chromaEffect: ChromaKeyGlEffect? = null,
-        includeCrop: Boolean = true,
         previewState: DreamyPreviewState? = null
     ): List<androidx.media3.common.Effect> {
         val effects = mutableListOf<androidx.media3.common.Effect>()
@@ -6295,46 +6337,8 @@ class MainActivity : AppCompatActivity() {
         } else {
             effects.addAll(buildEffectsForOverlayLayer(clip, clip.startTimeMs))
         }
-        if (includeCrop && (
-                clip.cropLeft > 0f || clip.cropTop > 0f ||
-                clip.cropRight > 0f || clip.cropBottom > 0f
-            )
-        ) {
-            val cropLeft = -1f + 2f * clip.cropLeft.coerceIn(0f, 0.97f)
-            val cropRight = 1f - 2f * clip.cropRight.coerceIn(0f, 0.97f)
-            val cropBottom = -1f + 2f * clip.cropBottom.coerceIn(0f, 0.97f)
-            val cropTop = 1f - 2f * clip.cropTop.coerceIn(0f, 0.97f)
-            if (cropLeft < cropRight && cropBottom < cropTop) {
-                effects.add(Crop(cropLeft, cropRight, cropBottom, cropTop))
-            }
-        }
+        // Crop is rendered by PlayerView.clipBounds, avoiding a GL graph rebuild.
         return effects
-    }
-
-    private fun applyOverlayPreviewCropTransform(clip: OverlayVideoClip, view: PlayerView) {
-        val texture = view.videoSurfaceView as? android.view.TextureView ?: return
-        val w = texture.width.toFloat()
-        val h = texture.height.toFloat()
-        if (w <= 0f || h <= 0f) return
-
-        val visibleWidth = (1f - clip.cropLeft - clip.cropRight).coerceIn(0.03f, 1f)
-        val visibleHeight = (1f - clip.cropTop - clip.cropBottom).coerceIn(0.03f, 1f)
-        val sx = 1f / visibleWidth
-        val sy = 1f / visibleHeight
-        val cx = w / 2f
-        val cy = h / 2f
-        val cropCenterOffsetX = (clip.cropLeft - clip.cropRight) * w / 2f
-        val cropCenterOffsetY = (clip.cropTop - clip.cropBottom) * h / 2f
-        val tx = cx - sx * (cx + cropCenterOffsetX)
-        val ty = cy - sy * (cy + cropCenterOffsetY)
-
-        val matrix = Matrix()
-        matrix.setValues(floatArrayOf(
-            sx, 0f, tx,
-            0f, sy, ty,
-            0f, 0f, 1f
-        ))
-        texture.setTransform(matrix)
     }
 
     private fun syncOverlayVideoPreview() {
@@ -6495,38 +6499,21 @@ class MainActivity : AppCompatActivity() {
         val clip = overlayVideoClips.firstOrNull { it.id == selectedOverlayVideoClipId } ?: return
         overlayCropModeEnabled = !overlayCropModeEnabled
         overlaySelectionOverlay?.setCropMode(overlayCropModeEnabled)
-        val previewView = overlayPreviewSessions[clip.id]?.view
-        val session = overlayPreviewSessions[clip.id]
+
+        // Masuk mode crop: tampilkan sumber utuh. Konfirmasi: aktifkan clipBounds.
+        // Tidak ada setVideoEffects(), prepare(), atau seek ulang untuk crop.
+        overlayPreviewSessions[clip.id]?.view?.let { view ->
+            applyOverlayPreviewCropClip(clip, view)
+        }
+        overlaySelectionOverlay?.postInvalidateOnAnimation()
         if (overlayCropModeEnabled) {
-            // Lepas crop lama agar pengguna mengatur batas dari gambar sumber utuh.
-            // Hanya dijalankan saat masuk mode crop, bukan ketika handle digeser.
-            session?.let {
-                runCatching {
-                    it.player.setVideoEffects(buildOverlayPreviewEffects(
-                        clip, it.chromaKeyEffect, includeCrop = false,
-                        previewState = it.dreamyPreviewState
-                    ))
-                }
-            }
             Toast.makeText(this, "Geser kotak merah, lalu tekan Selesai Crop untuk menerapkan.", Toast.LENGTH_SHORT).show()
         } else {
-            // Terapkan Crop melalui pipeline Media3 satu kali saat konfirmasi.
-            // Posisi dan ukuran PlayerView tetap; tidak ada pemrosesan selama handle digeser.
-            session?.let {
-                runCatching {
-                    it.player.setVideoEffects(buildOverlayPreviewEffects(
-                        clip, it.chromaKeyEffect, includeCrop = true,
-                        previewState = it.dreamyPreviewState
-                    ))
-                }.onFailure { error ->
-                    recordPlaybackDiagnostic("OVERLAY_CROP_PREVIEW_ERROR clip=${clip.id.take(8)} ${error.message}")
-                }
-            }
             saveCurrentProject()
             Toast.makeText(this, "Crop overlay diterapkan.", Toast.LENGTH_SHORT).show()
         }
         updateToolMenu()
-        overlaySelectionOverlay?.postInvalidateOnAnimation()
+        syncOverlayVideoPreview()
     }
 
     private fun updateOverlayChromaKeyShader(clip: OverlayVideoClip) {
