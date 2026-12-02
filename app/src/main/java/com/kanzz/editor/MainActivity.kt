@@ -7063,11 +7063,32 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) { 0 to 0 } finally { runCatching { retriever.release() } }
     }
 
+    /**
+     * Deteksi gambar untuk jalur ekspor Media3. Beberapa document provider
+     * mengembalikan MIME kosong dan nama URI tanpa ekstensi; jangan sampai
+     * gambar tersebut masuk ke Transformer sebagai video tanpa imageDurationUs.
+     */
+    private fun isOverlayImageUri(uri: Uri): Boolean {
+        val mime = contentResolver.getType(uri).orEmpty().substringBefore(';').lowercase(Locale.US)
+        if (mime.startsWith("image/")) return true
+        val path = uri.lastPathSegment.orEmpty().lowercase(Locale.US)
+        val imageExtensions = listOf(
+            ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp",
+            ".heic", ".heif", ".avif", ".tif", ".tiff"
+        )
+        if (imageExtensions.any(path::endsWith)) return true
+
+        // Fallback untuk URI SAF yang tidak memiliki MIME/ekstensi.
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        return runCatching {
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            bounds.outWidth > 0 && bounds.outHeight > 0
+        }.getOrDefault(false)
+    }
+
     private fun addOverlayVideoClip(uri: Uri) {
         try { contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
-        val mime = contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
-        val path = uri.lastPathSegment.orEmpty().lowercase(Locale.US)
-        val isImage = mime.startsWith("image/") || path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png")
+        val isImage = isOverlayImageUri(uri)
         val duration = if (isImage) 5_000L else readVideoDurationMs(uri)
         if (duration <= 0L) { showMessage("Durasi video overlay tidak dapat dibaca."); return }
         pushUndoSnapshot()
@@ -11075,8 +11096,17 @@ class MainActivity : AppCompatActivity() {
             // Setiap klip overlay video menjadi sequence video paralel.
             exportOverlayClips.forEach { overlayClip ->
                 val overlayStart = overlayClip.startTimeMs.coerceAtLeast(0L)
-                val overlayItemBuilder = MediaItem.Builder().setUri(Uri.parse(overlayClip.sourceUri))
-                if (overlayClip.isImage) {
+                val overlayUri = Uri.parse(overlayClip.sourceUri)
+                // Verifikasi ulang dari URI saat ekspor, karena proyek lama dapat
+                // menyimpan isImage=false untuk PNG/WebP hasil impor dari provider.
+                val overlayIsImage = overlayClip.isImage || isOverlayImageUri(overlayUri)
+                recordPlaybackDiagnostic(
+                    "EXPORT_OVERLAY_ASSET id=${overlayClip.id.take(8)} image=$overlayIsImage " +
+                        "storedImage=${overlayClip.isImage} durationMs=${overlayClip.durationMs} " +
+                        "mime=${contentResolver.getType(overlayUri)} uri=${overlayClip.sourceUri.take(120)}"
+                )
+                val overlayItemBuilder = MediaItem.Builder().setUri(overlayUri)
+                if (overlayIsImage) {
                     overlayItemBuilder.setImageDurationMs(overlayClip.durationMs.coerceAtLeast(1L))
                 } else {
                     overlayItemBuilder.setClippingConfiguration(
@@ -11201,7 +11231,7 @@ class MainActivity : AppCompatActivity() {
                 sequences.add(overlaySequence.build())
 
                 // Audio overlay dipisah dari input video compositor agar suara ikut timeline.
-                if (!overlayClip.isImage && overlayClip.volume > 0f) {
+                if (!overlayIsImage && overlayClip.volume > 0f) {
                     val overlayAudioSequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
                     if (overlayStart > 0L) overlayAudioSequence.addGap(overlayStart * 1000L)
                     val overlayAudioItem = EditedMediaItem.Builder(overlayItem)
