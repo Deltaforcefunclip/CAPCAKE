@@ -4117,6 +4117,16 @@ class MainActivity : AppCompatActivity() {
 
         toolsContainer.removeAllViews()
 
+        // Garis pemisah tipis yang menandai batas tetap antara area layer dan menu utama.
+        toolsContainer.addView(
+            View(this).apply {
+                setBackgroundColor(Color.rgb(92, 92, 92))
+                alpha = 0.85f
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            },
+            LinearLayout.LayoutParams(-1, dp(1))
+        )
+
         val names = if (selectedEffectClipId != null) {
             listOf("⚙" to "Atur", "◐" to "Opasitas", "✂" to "Potong", "▣" to "Duplikat", "⌫" to "Hapus")
         } else if (selectedTextClipId != null) {
