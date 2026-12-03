@@ -10209,7 +10209,23 @@ class MainActivity : AppCompatActivity() {
         // dari klip utama. Overlay tidak boleh menentukan resolusi export.
         val sourceUris = videoClipManager.clips.filterNot { it.isImage }.map { it.sourceUri }.distinct()
         Thread {
-            val profiles = sourceUris.mapNotNull { inspectExportSource(it) }
+            val profiles = sourceUris.mapNotNull { inspectExportSource(it) }.toMutableList()
+            // Project yang seluruhnya berisi gambar tetap dapat diekspor.
+            // Dimensi gambar menjadi rasio sumber, sementara FPS mengikuti pilihan export.
+            if (profiles.isEmpty()) {
+                val imageUri = videoClipManager.clips.firstOrNull { it.isImage }?.sourceUri
+                if (imageUri != null) {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    try {
+                        contentResolver.openInputStream(Uri.parse(imageUri))?.use { input ->
+                            BitmapFactory.decodeStream(input, null, bounds)
+                        }
+                    } catch (_: Exception) {}
+                    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                        profiles.add(ExportSourceProfile(imageUri, bounds.outWidth, bounds.outHeight, 0f))
+                    }
+                }
+            }
             runOnUiThread { onComplete(profiles) }
         }.start()
     }
