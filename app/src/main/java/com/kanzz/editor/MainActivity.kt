@@ -2305,6 +2305,20 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(-1, previewSize)
         )
 
+        // Floating timeline panel: controls + time + all layer tracks move as one unit.
+        val floatingTimelinePanel = FrameLayout(this).apply {
+            setBackgroundColor(bg)
+            elevation = dp(28).toFloat()
+        }
+        val floatingTimelineContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bg)
+        }
+        floatingTimelinePanel.addView(
+            floatingTimelineContent,
+            FrameLayout.LayoutParams(-1, -1)
+        )
+
         // PLAYBACK CONTROLS
 
         val controls = LinearLayout(this).apply {
@@ -2318,6 +2332,41 @@ class MainActivity : AppCompatActivity() {
         }
 
         undoButton.setOnClickListener { undoTimelineEdit() }
+
+        val moveTimelineButton = button("↕").apply {
+            textSize = 20f
+            setPadding(dp(4), dp(5), dp(4), dp(5))
+            contentDescription = "Geser panel timeline ke atas"
+        }
+
+        var panelDragStartY = 0f
+        var panelStartTranslationY = 0f
+        var panelDragMoved = false
+        moveTimelineButton.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    panelDragStartY = event.rawY
+                    panelStartTranslationY = floatingTimelinePanel.translationY
+                    panelDragMoved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val deltaY = event.rawY - panelDragStartY
+                    if (kotlin.math.abs(deltaY) > dp(3)) panelDragMoved = true
+                    if (panelDragMoved) {
+                        val topLimit = (floatingTimelinePanel.top - dp(27)).coerceAtLeast(0)
+                        floatingTimelinePanel.translationY =
+                            (panelStartTranslationY + deltaY).coerceIn(-topLimit.toFloat(), 0f)
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!panelDragMoved) moveTimelineButton.performClick()
+                    true
+                }
+                else -> true
+            }
+        }
 
         val backButton = button("−1m").apply {
             textSize = 17f
@@ -2400,12 +2449,13 @@ class MainActivity : AppCompatActivity() {
             )
         }
         addFixedControl(undoButton, 48)
+        addFixedControl(moveTimelineButton, 40)
         addFixedControl(backButton, 58)
         addFixedControl(playButton, 64)
         addFixedControl(forwardButton, 58)
         addFixedControl(redoButton, 48)
 
-        root.addView(
+        floatingTimelineContent.addView(
             controls,
             LinearLayout.LayoutParams(-1, dp(58))
         )
@@ -2419,7 +2469,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
 
-        root.addView(
+        floatingTimelineContent.addView(
             timeLabel,
             LinearLayout.LayoutParams(-1, dp(27))
         )
@@ -2905,9 +2955,13 @@ class MainActivity : AppCompatActivity() {
             audioPlayheadLine,
             FrameLayout.LayoutParams(dp(3), -1, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
         )
-        root.addView(
+        floatingTimelineContent.addView(
             audioTimelineFrame,
             LinearLayout.LayoutParams(-1, dp(136))
+        )
+        root.addView(
+            floatingTimelinePanel,
+            LinearLayout.LayoutParams(-1, dp(221))
         )
 
         refreshAudioTracks()
