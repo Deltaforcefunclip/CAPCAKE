@@ -1765,7 +1765,8 @@ class MainActivity : AppCompatActivity() {
             )
         } catch (_: Exception) {}
 
-        val durationMs = try {
+        val isImage = isOverlayImageUri(uri)
+        val durationMs = if (isImage) 5_000L else try {
             readVideoDurationMs(uri)
         } catch (error: Exception) {
             android.util.Log.e("CAPCAKE_IMPORT", "Gagal membaca durasi video", error)
@@ -1785,7 +1786,9 @@ class MainActivity : AppCompatActivity() {
         val clip = VideoClip(
             sourceUri = uri.toString(),
             sourceStartMs = 0L,
-            durationMs = durationMs
+            durationMs = durationMs,
+            sourceDurationMs = durationMs,
+            isImage = isImage
         )
 
         try {
@@ -1817,12 +1820,14 @@ class MainActivity : AppCompatActivity() {
             }
 
             try {
-                timeline.loadThumbnails(uri, durationMs)
+                if (isImage) timeline.loadImageThumbnail(uri)
+                else timeline.loadThumbnails(uri, durationMs)
             } catch (error: Exception) {
-                android.util.Log.e("CAPCAKE_IMPORT", "Gagal memuat thumbnail video", error)
+                android.util.Log.e("CAPCAKE_IMPORT", "Gagal memuat thumbnail media", error)
             }
 
             updateToolMenu()
+            showMessage(if (isImage) "Gambar ditambahkan ke timeline utama (5 detik)." else "Video ditambahkan ke timeline utama.")
         } catch (error: Exception) {
             android.util.Log.e("CAPCAKE_IMPORT", "Impor video gagal", error)
             showMessage("Impor gagal: ${error.localizedMessage ?: error.javaClass.simpleName}")
@@ -2723,7 +2728,7 @@ class MainActivity : AppCompatActivity() {
         }
         timelineFrame.addView(importVideoButton, importButtonParams)
         importVideoButton.setOnClickListener {
-            pickAdditionalVideo.launch(arrayOf("video/*"))
+            pickAdditionalVideo.launch(arrayOf("video/*", "image/*"))
         }
 
         // Main video timeline follows playback controls and time display.
@@ -3450,7 +3455,7 @@ class MainActivity : AppCompatActivity() {
         val groups = mutableListOf<PlaybackGroup>()
 
         for (clip in videoClipManager.clips) {
-            val cachedProxy = if (previewQualityShortSide > 0) {
+            val cachedProxy = if (!clip.isImage && previewQualityShortSide > 0) {
                 previewProxyFile(clip, previewQualityShortSide, previewProxyFps)
                     .takeIf { it.exists() && it.length() >= 1024L }
             } else null
@@ -3462,7 +3467,8 @@ class MainActivity : AppCompatActivity() {
             val previous = groups.lastOrNull()
             val previousClip = previous?.clips?.lastOrNull()
 
-            val canMerge = previous != null && previousClip != null &&
+            val canMerge = !clip.isImage && previousClip?.isImage != true &&
+                previous != null && previousClip != null &&
                 !usesProxy && !previous.usesProxy &&
                 previous.mediaUri == mediaUri &&
                 previousClip.sourceEndMs == clip.sourceStartMs &&
@@ -3490,15 +3496,21 @@ class MainActivity : AppCompatActivity() {
 
         playbackGroups = groups
         return groups.map { group ->
-            MediaItem.Builder()
-                .setUri(Uri.parse(group.mediaUri))
-                .setClippingConfiguration(
+            val itemBuilder = MediaItem.Builder().setUri(Uri.parse(group.mediaUri))
+            if (group.clips.firstOrNull()?.isImage == true) {
+                // Still image: duration comes from the clip, not from source seek positions.
+                itemBuilder.setImageDurationMs(
+                    (group.sourceEndMs - group.sourceStartMs).coerceAtLeast(1L)
+                )
+            } else {
+                itemBuilder.setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
                         .setStartPositionMs(group.sourceStartMs.coerceAtLeast(0L))
                         .setEndPositionMs(group.sourceEndMs.coerceAtLeast(group.sourceStartMs + 1L))
                         .build()
                 )
-                .build()
+            }
+            itemBuilder.build()
         }
     }
 
@@ -10164,7 +10176,7 @@ class MainActivity : AppCompatActivity() {
     private fun analyzeExportSources(onComplete: (List<ExportSourceProfile>) -> Unit) {
         // Pilihan "Sumber Video" dan analisis resolusi/FPS hanya berasal
         // dari klip utama. Overlay tidak boleh menentukan resolusi export.
-        val sourceUris = videoClipManager.clips.map { it.sourceUri }.distinct()
+        val sourceUris = videoClipManager.clips.filterNot { it.isImage }.map { it.sourceUri }.distinct()
         Thread {
             val profiles = sourceUris.mapNotNull { inspectExportSource(it) }
             runOnUiThread { onComplete(profiles) }
@@ -10696,15 +10708,18 @@ class MainActivity : AppCompatActivity() {
                 val exportSourceUri = Uri.parse(clip.sourceUri)
                 val exportSourceStart = clip.sourceStartMs
                 val exportSourceEnd = clip.sourceStartMs + clip.durationMs
-                val mediaItem = MediaItem.Builder()
-                    .setUri(exportSourceUri)
-                    .setClippingConfiguration(
+                val mediaItemBuilder = MediaItem.Builder().setUri(exportSourceUri)
+                if (clip.isImage) {
+                    mediaItemBuilder.setImageDurationMs(clip.durationMs.coerceAtLeast(1L))
+                } else {
+                    mediaItemBuilder.setClippingConfiguration(
                         MediaItem.ClippingConfiguration.Builder()
                             .setStartPositionMs(exportSourceStart.coerceAtLeast(0L))
                             .setEndPositionMs(exportSourceEnd.coerceAtLeast(exportSourceStart + 1L))
                             .build()
                     )
-                    .build()
+                }
+                val mediaItem = mediaItemBuilder.build()
                 // Kecepatan video dan audio asli disinkronkan dengan nilai speed clip.
                 // setSpeed pada EditedMediaItem mengatur kecepatan video dan audio sumber.
                 // Di sini hanya volume yang perlu diproses manual.
@@ -10731,7 +10746,12 @@ class MainActivity : AppCompatActivity() {
                         override fun getNextSpeedChangeTimeUs(timeUs: Long): Long =
                             C.TIME_UNSET
                     })
-                // Jangan melakukan frame-rate conversion per klip di sini.
+                // ImageAssetLoader membutuhkan cadence eksplisit. Konversi output
+                // tetap dilakukan oleh aggregator global; video tidak diberi batas FPS per-item.
+                if (clip.isImage) {
+                    editedBuilder.setFrameRate((outputFps?.toInt() ?: 30).coerceIn(1, 120))
+                }
+                // Jangan melakukan frame-rate conversion per klip video di sini.
                 // Semua sumber harus masuk ke satu frame aggregator global agar
                 // video 30/60 FPS dapat diselaraskan tanpa konversi ganda.
                 editedBuilder.setEffects(
@@ -12451,6 +12471,36 @@ class TimelineView(
     // =====================================
     // THUMBNAILS
     // =====================================
+
+    fun loadImageThumbnail(uri: Uri) {
+        executor.execute {
+            val thumbnailWidth = dp(160).coerceAtLeast(1)
+            val thumbnailHeight = dp(96).coerceAtLeast(1)
+            val bitmap = runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, bounds)
+                }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= thumbnailWidth &&
+                    bounds.outHeight / (sample * 2) >= thumbnailHeight) sample *= 2
+                val options = BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, options)
+                }?.let { decoded ->
+                    Bitmap.createScaledBitmap(decoded, thumbnailWidth, thumbnailHeight, true)
+                        .also { if (it !== decoded && !decoded.isRecycled) decoded.recycle() }
+                }
+            }.getOrNull()
+            post {
+                val frames = bitmap?.let { listOf(it) }.orEmpty()
+                thumbnailSets.put(uri.toString(), ThumbnailSet(frames, 5_000L))
+                    ?.frames?.forEach { old -> if (!old.isRecycled) old.recycle() }
+                invalidate()
+            }
+        }
+    }
 
     fun loadThumbnails(
         uri: Uri,
