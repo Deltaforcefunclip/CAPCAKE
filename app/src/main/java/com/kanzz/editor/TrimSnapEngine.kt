@@ -20,8 +20,8 @@ internal object TrimSnapEngine {
             .distinct()
         val nearest = targets.minByOrNull { kotlin.math.abs(it.toDouble() - proposedTimeMs.toDouble()) }
             ?: return TrimSnapResult(proposedTimeMs, null)
-        val distancePx = kotlin.math.abs(nearest.toDouble() - proposedTimeMs.toDouble()) * pixelsPerMs
-        return if (distancePx <= tolerancePx) TrimSnapResult(nearest, nearest)
+        val distancePx = kotlin.math.abs(nearest.toDouble() - proposedTimeMs.toDouble()) * pixelsPerMs.toDouble()
+        return if (distancePx <= tolerancePx.toDouble()) TrimSnapResult(nearest, nearest)
         else TrimSnapResult(proposedTimeMs, null)
     }
 }
