@@ -367,7 +367,7 @@ class OverlayVideoTrackView(
                 val clip = touched
                 val dx = event.x - downX
                 val dy = event.y - downY
-                if (!dragging && !panningTimeline &&
+                if (trimMode == 0 && !dragging && !panningTimeline &&
                     (kotlin.math.abs(dx) > touchSlop || kotlin.math.abs(dy) > touchSlop)
                 ) {
                     movedBeforeLongPress = true
