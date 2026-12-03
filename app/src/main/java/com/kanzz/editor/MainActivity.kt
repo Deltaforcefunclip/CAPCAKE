@@ -3124,6 +3124,10 @@ class MainActivity : AppCompatActivity() {
                 savedPosition.coerceIn(0L, projectDurationMs())
             )
             timeline.loadThumbnails(uri, sourceDuration)
+            // Still-image thumbnails must be rebuilt after reopening a saved project.
+            videoClipManager.clips.asSequence().filter { it.isImage }
+                .map { it.sourceUri }.distinct()
+                .forEach { imageUri -> timeline.loadImageThumbnail(Uri.parse(imageUri)) }
 
             recordPlaybackDiagnostic(
                 "PLAYLIST_REPLACE source=loadVideo:initial-edited-list isPlaying=${player.isPlaying} " +
