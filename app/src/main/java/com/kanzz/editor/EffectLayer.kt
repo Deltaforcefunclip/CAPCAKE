@@ -176,7 +176,17 @@ class EffectTrackView(
             val right = controller.timeToX(clip.endTimeMs)
             if (right < 0f || left > width) return@forEach
             val rect = RectF(left, 3f * density, right.coerceAtLeast(left + 8f), height - 3f * density)
-            canvas.drawRoundRect(rect, 4f * density, 4f * density, fill)
+            val floating = longPressTriggered && touched?.id == clip.id
+            if (floating) {
+                fill.setShadowLayer(8f * density, 0f, 4f * density, 0x99000000.toInt())
+                canvas.save()
+                canvas.translate(0f, -3f * density)
+                canvas.drawRoundRect(rect, 4f * density, 4f * density, fill)
+                canvas.restore()
+                fill.clearShadowLayer()
+            } else {
+                canvas.drawRoundRect(rect, 4f * density, 4f * density, fill)
+            }
             if (clip.id == selectedId) {
                 canvas.drawRoundRect(rect, 4f * density, 4f * density, border)
                 val hw = 9f * density
