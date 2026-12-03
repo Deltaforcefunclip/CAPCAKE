@@ -134,6 +134,36 @@ class EffectTrackView(
 
     fun select(id: String?) { selectedId = id; invalidate() }
 
+    private fun snapTime(clip: EffectClip, proposedStartMs: Long): SnapResult {
+        val state = TimelineState(
+            clips = clips.map { item ->
+                EditorClip(
+                    id = item.id, mediaUri = "", trackIndex = laneIndex,
+                    startTime = item.startTimeMs, duration = item.durationMs,
+                    sourceDuration = item.durationMs
+                )
+            },
+            playheadMs = controller.positionMs
+        )
+        return TimelineSnapEngine.snap(
+            proposedTimeMs = proposedStartMs,
+            movingClipId = clip.id,
+            state = state,
+            pixelsPerMs = controller.pixelsPerMs,
+            tolerancePx = 10f * density,
+            extraMarkers = mainVideoSnapTargets().map { TimelineMarker(it, "MAIN_VIDEO") }
+        )
+    }
+
+    private fun hasCollision(clip: EffectClip, proposedStartMs: Long): Boolean {
+        val proposedEndMs = proposedStartMs + clip.durationMs
+        return clips.any { other ->
+            other.id != clip.id &&
+                proposedStartMs < other.endTimeMs &&
+                proposedEndMs > other.startTimeMs
+        }
+    }
+
     private fun hit(x: Float): EffectClip? = clips.lastOrNull {
         x >= controller.timeToX(it.startTimeMs) && x <= controller.timeToX(it.endTimeMs)
     }
@@ -199,8 +229,19 @@ class EffectTrackView(
                 val clip = touched
                 if (longPressTriggered && clip != null && controller.pixelsPerMs > 0f) {
                     val delta = ((event.x - dragOriginX) / controller.pixelsPerMs).toLong()
-                    clip.startTimeMs = (dragOriginTimeMs + delta).coerceAtLeast(0L)
-                    onClipDrag(clip, event.rawY)
+                    val rawStart = (dragOriginTimeMs + delta).coerceAtLeast(0L)
+                    val snap = snapTime(clip, rawStart)
+                    val snappedStart = snap.timeMs.coerceAtLeast(0L)
+                    val finalStart = if (snap.snapped && !hasCollision(clip, snappedStart)) {
+                        snappedStart
+                    } else rawStart
+                    if (!hasCollision(clip, finalStart)) {
+                        clip.startTimeMs = finalStart
+                        snapGuideTimeMs = if (finalStart == snappedStart && snap.snapped) snap.targetTimeMs else null
+                        onClipDrag(clip, event.rawY)
+                    } else {
+                        snapGuideTimeMs = null
+                    }
                     invalidate()
                     return true
                 }
