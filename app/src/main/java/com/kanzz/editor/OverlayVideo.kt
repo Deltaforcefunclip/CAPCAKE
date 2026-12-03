@@ -398,36 +398,56 @@ class OverlayVideoTrackView(
                             .filter { other -> other.id != clip.id &&
                                 other.trackIndex == clip.trackIndex && other.endTimeMs <= trimOriginStart }
                             .maxOfOrNull { it.endTimeMs } ?: 0L
-                        val maxSourceStart = (clip.sourceDurationMs - 1L).coerceAtLeast(0L)
-                        val nextSourceStart = (trimOriginSourceStart + deltaMs)
-                            .coerceIn(0L, maxSourceStart)
-                        val appliedSourceDelta = nextSourceStart - trimOriginSourceStart
-                        val rawStart = (trimOriginStart + appliedSourceDelta).coerceAtLeast(previousBoundary)
-                        val snap = TrimSnapEngine.snap(rawStart, controller.positionMs, mainVideoSnapTargets(), ppm, 10f * density)
-                        val nextStart = snap.timeMs.coerceAtLeast(previousBoundary)
-                        snapGuideTimeMs = snap.targetTimeMs
-                        val actualSourceDelta = nextStart - trimOriginStart
-                        val safeSourceStart = (trimOriginSourceStart + actualSourceDelta)
-                            .coerceIn(0L, maxSourceStart)
-                        val nextDuration = (trimOriginDuration - actualSourceDelta)
-                            .coerceIn(1L, (clip.sourceDurationMs - safeSourceStart).coerceAtLeast(1L))
-                        clip.startTimeMs = nextStart
-                        clip.sourceStartMs = safeSourceStart
-                        clip.durationMs = nextDuration
+                        if (clip.isImage) {
+                            // Gambar tidak memiliki source in/out. Trim kiri hanya
+                            // memindahkan awal klip; bitmap yang sama tetap dipakai.
+                            val rawStart = (trimOriginStart + deltaMs)
+                                .coerceIn(previousBoundary, originalEnd - 1L)
+                            val snap = TrimSnapEngine.snap(rawStart, controller.positionMs, mainVideoSnapTargets(), ppm, 10f * density)
+                            val nextStart = snap.timeMs.coerceIn(previousBoundary, originalEnd - 1L)
+                            snapGuideTimeMs = snap.targetTimeMs
+                            clip.startTimeMs = nextStart
+                            clip.sourceStartMs = 0L
+                            clip.durationMs = (originalEnd - nextStart).coerceAtLeast(1L)
+                        } else {
+                            val maxSourceStart = (clip.sourceDurationMs - 1L).coerceAtLeast(0L)
+                            val nextSourceStart = (trimOriginSourceStart + deltaMs)
+                                .coerceIn(0L, maxSourceStart)
+                            val appliedSourceDelta = nextSourceStart - trimOriginSourceStart
+                            val rawStart = (trimOriginStart + appliedSourceDelta).coerceAtLeast(previousBoundary)
+                            val snap = TrimSnapEngine.snap(rawStart, controller.positionMs, mainVideoSnapTargets(), ppm, 10f * density)
+                            val nextStart = snap.timeMs.coerceAtLeast(previousBoundary)
+                            snapGuideTimeMs = snap.targetTimeMs
+                            val actualSourceDelta = nextStart - trimOriginStart
+                            val safeSourceStart = (trimOriginSourceStart + actualSourceDelta)
+                                .coerceIn(0L, maxSourceStart)
+                            val nextDuration = (trimOriginDuration - actualSourceDelta)
+                                .coerceIn(1L, (clip.sourceDurationMs - safeSourceStart).coerceAtLeast(1L))
+                            clip.startTimeMs = nextStart
+                            clip.sourceStartMs = safeSourceStart
+                            clip.durationMs = nextDuration
+                        }
                     } else {
                         val nextBoundary = clips.asSequence()
                             .filter { other -> other.id != clip.id &&
                                 other.trackIndex == clip.trackIndex && other.startTimeMs >= originalEnd }
                             .minOfOrNull { it.startTimeMs } ?: Long.MAX_VALUE
-                        val maxDuration = (clip.sourceDurationMs - trimOriginSourceStart).coerceAtLeast(1L)
                         val rawEnd = (originalEnd + deltaMs).coerceAtLeast(trimOriginStart + 1L)
                             .coerceAtMost(nextBoundary)
                         val snap = TrimSnapEngine.snap(rawEnd, controller.positionMs, mainVideoSnapTargets(), ppm, 10f * density)
                         val requestedEnd = snap.timeMs.coerceIn(trimOriginStart + 1L, nextBoundary)
                         snapGuideTimeMs = snap.targetTimeMs
                         clip.startTimeMs = trimOriginStart
-                        clip.sourceStartMs = trimOriginSourceStart
-                        clip.durationMs = (requestedEnd - trimOriginStart).coerceIn(1L, maxDuration)
+                        if (clip.isImage) {
+                            // Gambar boleh diperpanjang tanpa batas sumber, tetapi
+                            // tetap berhenti sebelum klip lain pada lane yang sama.
+                            clip.sourceStartMs = 0L
+                            clip.durationMs = (requestedEnd - trimOriginStart).coerceAtLeast(1L)
+                        } else {
+                            val maxDuration = (clip.sourceDurationMs - trimOriginSourceStart).coerceAtLeast(1L)
+                            clip.sourceStartMs = trimOriginSourceStart
+                            clip.durationMs = (requestedEnd - trimOriginStart).coerceIn(1L, maxDuration)
+                        }
                     }
                     trimChanged = true
                     invalidate()
