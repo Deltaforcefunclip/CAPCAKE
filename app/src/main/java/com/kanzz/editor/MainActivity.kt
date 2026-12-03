@@ -2354,7 +2354,9 @@ class MainActivity : AppCompatActivity() {
                     val deltaY = event.rawY - panelDragStartY
                     if (kotlin.math.abs(deltaY) > dp(3)) panelDragMoved = true
                     if (panelDragMoved) {
-                        val topLimit = (floatingTimelinePanel.top - dp(27)).coerceAtLeast(0)
+                        // Panel berhenti tepat di bawah top bar; area preview tetap menjadi batas atas.
+                        val previewTop = dp(27 + 48)
+                        val topLimit = (floatingTimelinePanel.top - previewTop).coerceAtLeast(0)
                         floatingTimelinePanel.translationY =
                             (panelStartTranslationY + deltaY).coerceIn(-topLimit.toFloat(), 0f)
                     }
