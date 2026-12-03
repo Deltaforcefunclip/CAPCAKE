@@ -145,7 +145,17 @@ class AudioTrackView(
             val endX = controller.timeToX(clip.endTimeMs)
             if (endX < 0f || startX > width.toFloat()) return@forEach
             val rect = RectF(startX, 3f * density, endX.coerceAtLeast(startX + 4f), height - 3f * density)
-            canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
+            val floating = longPressTriggered && touchedClip?.id == clip.id
+            if (floating) {
+                clipPaint.setShadowLayer(8f * density, 0f, 4f * density, 0x99000000.toInt())
+                canvas.save()
+                canvas.translate(0f, -3f * density)
+                canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
+                canvas.restore()
+                clipPaint.clearShadowLayer()
+            } else {
+                canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
+            }
 
             val waveform = waveforms[clip.id]
             if (waveform != null && waveform.isNotEmpty()) {
