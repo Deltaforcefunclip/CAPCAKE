@@ -94,7 +94,8 @@ class EffectTrackView(
     private val onTimelineScrolled: (Long) -> Unit,
     private val onClipDrag: (EffectClip, Float) -> Unit,
     private val onClipDropped: (EffectClip, Float) -> Unit,
-    private val onClipTapped: (EffectClip) -> Unit = {}
+    private val onClipTapped: (EffectClip) -> Unit = {},
+    private val mainVideoSnapTargets: () -> List<Long> = { emptyList() }
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val handler = Handler(Looper.getMainLooper())
@@ -107,6 +108,8 @@ class EffectTrackView(
         color = Color.WHITE; textSize = 10f * density; isFakeBoldText = true
     }
     private val handle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val snapGuidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFD54F.toInt(); strokeWidth = 1.5f * density }
+    private var snapGuideTimeMs: Long? = null
     private var selectedId: String? = null
     private var touched: EffectClip? = null
     private var downX = 0f
@@ -155,6 +158,7 @@ class EffectTrackView(
             canvas.drawText(clip.effectName, rect.left + 8f * density, rect.centerY() + 3.5f * density, label)
             canvas.restore()
         }
+        snapGuideTimeMs?.let { time -> val x = controller.timeToX(time); if (x in 0f..width.toFloat()) canvas.drawLine(x, 0f, x, height.toFloat(), snapGuidePaint) }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -210,11 +214,20 @@ class EffectTrackView(
                     when (mode) {
                         2 -> {
                             val end = originStart + originDuration
-                            val start = (originStart + delta).coerceIn(0L, end - 100L)
+                            val rawStart = (originStart + delta).coerceIn(0L, end - 100L)
+                            val snap = TrimSnapEngine.snap(rawStart, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
+                            val start = snap.timeMs.coerceIn(0L, end - 100L)
+                            snapGuideTimeMs = snap.targetTimeMs
                             clip.startTimeMs = start
                             clip.durationMs = end - start
                         }
-                        3 -> clip.durationMs = (originDuration + delta).coerceAtLeast(100L)
+                        3 -> {
+                            val rawEnd = (originStart + originDuration + delta).coerceAtLeast(originStart + 100L)
+                            val snap = TrimSnapEngine.snap(rawEnd, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
+                            val end = snap.timeMs.coerceAtLeast(originStart + 100L)
+                            snapGuideTimeMs = snap.targetTimeMs
+                            clip.durationMs = end - originStart
+                        }
                         else -> clip.startTimeMs = (originStart + delta).coerceAtLeast(0L)
                     }
                     moved = true
@@ -245,6 +258,8 @@ class EffectTrackView(
                 parent?.requestDisallowInterceptTouchEvent(false)
                 touched = null
                 mode = 0
+                snapGuideTimeMs = null
+                invalidate()
                 performClick()
                 return true
             }
@@ -253,6 +268,8 @@ class EffectTrackView(
                 parent?.requestDisallowInterceptTouchEvent(false)
                 touched = null
                 mode = 0
+                snapGuideTimeMs = null
+                invalidate()
                 return true
             }
         }
