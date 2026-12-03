@@ -132,6 +132,16 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var player: ExoPlayer
     private lateinit var playerView: PlayerView
+    // Preview gambar timeline memakai ImageView mandiri, bukan ImageRenderer Media3.
+    private var mainStillImageView: ImageView? = null
+    private val mainStillImageExecutor = Executors.newSingleThreadExecutor()
+    private val mainStillImageCache = object : android.util.LruCache<String, Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 8L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    ) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+    private var requestedMainStillImageUri: String? = null
+    private var mainStillImageRequestId = 0
     // GL preview is isolated; the main player remains master clock/audio.
     private var glTransitionPreviewView: GlTransitionPreviewView? = null
     private var glTransitionPreviewSession: GlTransitionPreviewPlaybackSession? = null
@@ -1945,6 +1955,15 @@ class MainActivity : AppCompatActivity() {
             playerView,
             FrameLayout.LayoutParams(-1, -1)
         )
+        // Layer gambar mandiri: di atas PlayerView, di bawah GL dan overlay editor.
+        mainStillImageView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        previewFrame.addView(mainStillImageView, FrameLayout.LayoutParams(-1, -1))
         // Dedicated GL surface above the main video; editor overlays are added later.
         glTransitionPreviewView = GlTransitionPreviewView(this).apply {
             setZOrderMediaOverlay(true)
@@ -3221,18 +3240,14 @@ class MainActivity : AppCompatActivity() {
                     "TRANSITION item=$lastTransitionItemIndex reason=$reason " +
                         diagnosticClipLabel(lastTransitionItemIndex)
                 )
-                if (::playerView.isInitialized) {
-                    if (groupIsVideo(lastTransitionItemIndex)) {
-                        // Jangan sembunyikan gambar lama di sini. Tunggu FIRST_FRAME.
-                        playerView.setKeepContentOnPlayerReset(true)
-                    } else {
-                        // hidePreviewStillImage() menyetel exo_image ke GONE setelah video
-                        // pertama dirender. Pulihkan layer sebelum item gambar berikutnya
-                        // mulai dirender agar ImageRenderer dapat menampilkannya kembali.
-                        showPreviewStillImage("image-item-transition", lastTransitionItemIndex)
-                    }
+                if (::playerView.isInitialized && groupIsVideo(lastTransitionItemIndex)) {
+                    // Pertahankan frame lama sampai frame video baru siap.
+                    playerView.setKeepContentOnPlayerReset(true)
                 }
                 syncVideoClipProperties()
+                if (::timelineController.isInitialized) {
+                    syncMainTimelineImagePreview(currentTimelinePosition())
+                }
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -3576,6 +3591,101 @@ class MainActivity : AppCompatActivity() {
             recordPlaybackDiagnostic(
                 "IMAGE_LAYER_MISSING reason=$reason item=$mediaItemIndex"
             )
+        }
+    }
+
+    /**
+     * Menampilkan gambar klip utama berdasarkan waktu timeline absolut.
+     * Decode berjalan di worker thread dan di-downsample ke ukuran preview.
+     */
+    private fun syncMainTimelineImagePreview(positionMs: Long) {
+        val imageView = mainStillImageView ?: return
+        if (!::previewFrameContainer.isInitialized) return
+        val imageClip = videoClipManager.clips.firstOrNull { clip ->
+            clip.isImage && positionMs >= clip.timelineStartMs && positionMs < clip.timelineEndMs
+        }
+        if (imageClip == null) {
+            imageView.visibility = View.GONE
+            return
+        }
+
+        val uriString = imageClip.sourceUri
+        imageView.visibility = View.VISIBLE
+        val cached = mainStillImageCache.get(uriString)
+        if (cached != null) {
+            if (imageView.tag != uriString || imageView.drawable == null) {
+                imageView.setImageBitmap(cached)
+                imageView.tag = uriString
+            }
+            return
+        }
+        if (requestedMainStillImageUri == uriString) return
+
+        requestedMainStillImageUri = uriString
+        val requestId = ++mainStillImageRequestId
+        val targetWidth = previewFrameContainer.width.takeIf { it > 0 }
+            ?: resources.displayMetrics.widthPixels
+        val targetHeight = previewFrameContainer.height.takeIf { it > 0 }
+            ?: resources.displayMetrics.heightPixels
+
+        mainStillImageExecutor.execute {
+            var decoded: Bitmap? = null
+            try {
+                val uri = Uri.parse(uriString)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, bounds)
+                }
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    var sample = 1
+                    val safeWidth = (targetWidth * 1.5f).toInt().coerceAtLeast(1)
+                    val safeHeight = (targetHeight * 1.5f).toInt().coerceAtLeast(1)
+                    while (bounds.outWidth / (sample * 2) >= safeWidth &&
+                        bounds.outHeight / (sample * 2) >= safeHeight
+                    ) sample *= 2
+                    val options = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    contentResolver.openInputStream(uri)?.use {
+                        decoded = BitmapFactory.decodeStream(it, null, options)
+                    }
+                }
+            } catch (decodeError: Exception) {
+                recordPlaybackDiagnostic(
+                    "MAIN_IMAGE_PREVIEW_DECODE_ERROR uri=$uriString ${decodeError.javaClass.simpleName}: ${decodeError.message}"
+                )
+            }
+
+            val bitmap = decoded
+            handler.post {
+                if (requestId != mainStillImageRequestId ||
+                    requestedMainStillImageUri != uriString ||
+                    isFinishing || isDestroyed
+                ) {
+                    if (bitmap != null && !bitmap.isRecycled) bitmap.recycle()
+                    return@post
+                }
+                if (bitmap == null) {
+                    imageView.visibility = View.GONE
+                    recordPlaybackDiagnostic("MAIN_IMAGE_PREVIEW_EMPTY uri=$uriString")
+                    return@post
+                }
+                mainStillImageCache.put(uriString, bitmap)
+                val currentPosition = if (::timelineController.isInitialized) {
+                    timelineController.positionMs
+                } else positionMs
+                val stillActive = videoClipManager.clips.any { clip ->
+                    clip.isImage && clip.sourceUri == uriString &&
+                        currentPosition >= clip.timelineStartMs && currentPosition < clip.timelineEndMs
+                }
+                if (stillActive) {
+                    imageView.setImageBitmap(bitmap)
+                    imageView.tag = uriString
+                    imageView.visibility = View.VISIBLE
+                    recordPlaybackDiagnostic("MAIN_IMAGE_PREVIEW_READY uri=$uriString size=${bitmap.width}x${bitmap.height}")
+                }
+            }
         }
     }
 
@@ -6011,6 +6121,13 @@ class MainActivity : AppCompatActivity() {
         content.rotation = (if (transformEnabled) previewRotation else 0f) + clipRotation
         content.translationX = if (transformEnabled) previewTranslateX + clipX else 0f
         content.translationY = if (transformEnabled) previewTranslateY + clipY else 0f
+        mainStillImageView?.apply {
+            scaleX = content.scaleX
+            scaleY = content.scaleY
+            rotation = content.rotation
+            translationX = content.translationX
+            translationY = content.translationY
+        }
         previewRatioOverlay?.invalidate()
         if (::videoSelectionOverlay.isInitialized) videoSelectionOverlay.invalidate()
     }
@@ -10169,8 +10286,9 @@ class MainActivity : AppCompatActivity() {
         // Effect clips juga harus mengikuti playhead pada setiap frame playback.
         invalidateEffectTrackViews()
         overlayVideoTracksContainer.postInvalidateOnAnimation()
-        // Sinkronkan transformasi gambar dengan klip yang tepat di bawah playhead.
+        // Sinkronkan transformasi dan gambar utama dengan klip di bawah playhead.
         applyPreviewTransform()
+        syncMainTimelineImagePreview(position)
         updateDreamyPreviewOverlay()
         syncOverlayVideoPreview()
         updateTextPreview(force = false)
@@ -12229,6 +12347,12 @@ class MainActivity : AppCompatActivity() {
 
         handler.removeCallbacksAndMessages(null)
         exportFinalizeExecutor.shutdown()
+        mainStillImageRequestId++
+        requestedMainStillImageUri = null
+        mainStillImageExecutor.shutdownNow()
+        mainStillImageView?.setImageDrawable(null)
+        mainStillImageView = null
+        mainStillImageCache.evictAll()
 
         playbackListener?.let {
             player.removeListener(it)
