@@ -162,6 +162,61 @@ class MainActivity : AppCompatActivity() {
     )
     private val overlayPreviewSessions = linkedMapOf<String, OverlayPreviewSession>()
     private var overlayPreviewSuspendedForExport = false
+    private var mainPreviewSuspendedForExport = false
+    private var mainPreviewExportPositionMs = 0L
+
+    private fun suspendMainPreviewForExport() {
+        overlayPreviewSuspendedForExport = true
+        if (mainPreviewSuspendedForExport) {
+            clearOverlayPreviewSessions()
+            return
+        }
+        mainPreviewExportPositionMs = runCatching {
+            if (::timelineController.isInitialized) timelineController.positionMs
+            else currentTimelinePosition()
+        }.getOrDefault(0L).coerceAtLeast(0L)
+        if (::player.isInitialized) player.pause()
+        clearOverlayPreviewSessions()
+        if (::playerView.isInitialized) playerView.player = null
+        mainStillImageRequestId++
+        requestedMainStillImageUri = null
+        mainStillImageView?.apply {
+            setImageDrawable(null)
+            tag = null
+            visibility = View.GONE
+        }
+        mainStillImageCache.evictAll()
+        mainPreviewSuspendedForExport = true
+        recordPlaybackDiagnostic(
+            "EXPORT_PREVIEW_SUSPENDED position=${mainPreviewExportPositionMs}ms " +
+                "playerState=${if (::player.isInitialized) player.playbackState else -1} " +
+                "bitmapCacheBytes=${mainStillImageCache.size()}"
+        )
+    }
+
+    private fun restoreMainPreviewAfterExport() {
+        overlayPreviewSuspendedForExport = false
+        if (!mainPreviewSuspendedForExport) {
+            handler.post { syncOverlayVideoPreview() }
+            return
+        }
+        mainPreviewSuspendedForExport = false
+        if (::playerView.isInitialized && ::player.isInitialized) {
+            playerView.setKeepContentOnPlayerReset(true)
+            playerView.player = player
+        }
+        val restorePosition = mainPreviewExportPositionMs
+        recordPlaybackDiagnostic(
+            "EXPORT_PREVIEW_RESTORED position=${restorePosition}ms " +
+                "playerState=${if (::player.isInitialized) player.playbackState else -1}"
+        )
+        handler.post {
+            if (isFinishing || isDestroyed) return@post
+            if (::timelineController.isInitialized) syncMainTimelineImagePreview(restorePosition)
+            syncOverlayVideoPreview()
+        }
+    }
+
 
     // Urutan kelompok visual disimpan terpisah dari data clip/timeline.
     // Nilai awal: Effect di bawah Overlay, Text paling depan.
@@ -10766,9 +10821,8 @@ class MainActivity : AppCompatActivity() {
         outputHeight: Int?,
         exportCanvasAspect: Float
     ) {
-        // Lepaskan decoder dan surface preview sebelum Transformer membuat pipeline GL export.
-        overlayPreviewSuspendedForExport = true
-        clearOverlayPreviewSessions()
+        // Lepaskan output preview utama dan decoder overlay sebelum pipeline export dibuat.
+        suspendMainPreviewForExport()
         // Dimensi encoder wajib minimal 2 px dan genap agar sesuai batasan codec hardware.
         val exportWidth = outputWidth?.let { (it / 2 * 2).coerceAtLeast(2) }
         val exportHeight = outputHeight?.let { (it / 2 * 2).coerceAtLeast(2) }
@@ -10784,8 +10838,7 @@ class MainActivity : AppCompatActivity() {
             videoClipManager.transitions.toList()
         )
         if (glProductionEdits == null) {
-            overlayPreviewSuspendedForExport = false
-            handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
             showMessage(
                 "Ekspor GL Transition belum dapat diproses: periksa urutan klip, durasi transisi, dan pastikan area sumber transisi yang berurutan tidak saling bertumpuk."
             )
@@ -10833,8 +10886,7 @@ class MainActivity : AppCompatActivity() {
             if (glProductionPreflight == null ||
                 geometryByClipId.size != videoClipManager.clips.size
             ) {
-                overlayPreviewSuspendedForExport = false
-                handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
                 recordPlaybackDiagnostic("EXPORT_BLOCKED reason=GL_PRODUCTION_PREFLIGHT_INVALID")
                 showMessage(
                     "Persiapan ekspor GL gagal: data timeline, geometri, efek, atau audio tidak konsisten."
@@ -10884,8 +10936,7 @@ class MainActivity : AppCompatActivity() {
                         glTransitionRenderQueue?.cancel()
                         glTransitionRenderQueue = null
                         clearGlTransitionReadyAssets()
-                        overlayPreviewSuspendedForExport = false
-                        handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
                         glTransitionRenderDialog = null
                     }
                     .setCancelable(false)
@@ -10940,8 +10991,7 @@ class MainActivity : AppCompatActivity() {
                             glTransitionRenderDialog?.dismiss()
                             glTransitionRenderDialog = null
                             clearGlTransitionReadyAssets()
-                            overlayPreviewSuspendedForExport = false
-                            handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
                             val rootCause = error.cause
                             val detail = buildString {
                                 append(error.message ?: "kesalahan tidak diketahui")
@@ -10971,8 +11021,7 @@ class MainActivity : AppCompatActivity() {
             )
             if (glAssemblyPlan == null) {
                 clearGlTransitionReadyAssets()
-                overlayPreviewSuspendedForExport = false
-                handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
                 recordPlaybackDiagnostic("EXPORT_BLOCKED reason=GL_ASSEMBLY_PLAN_INVALID")
                 showMessage("Penyusunan hasil GL Transition tidak valid. Silakan coba ekspor kembali.")
                 return
@@ -11278,8 +11327,7 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (error: Exception) {
             clearGlTransitionReadyAssets()
-            overlayPreviewSuspendedForExport = false
-            handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
             showMessage("Tidak dapat menyiapkan klip ekspor: ${error.message}")
             return
         }
@@ -11321,8 +11369,7 @@ class MainActivity : AppCompatActivity() {
                 glTransitionRenderDialog?.dismiss()
                 glTransitionRenderDialog = null
                 clearGlTransitionReadyAssets()
-                overlayPreviewSuspendedForExport = false
-                handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
                 handler.removeCallbacks(exportProgressRunnable)
                 output.delete()
             }
@@ -11348,8 +11395,7 @@ class MainActivity : AppCompatActivity() {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                 exportTransformer = null
                 clearGlTransitionReadyAssets()
-                overlayPreviewSuspendedForExport = false
-                handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
                 handler.removeCallbacks(exportProgressRunnable)
                 exportProgressBar?.progress = 100
                 exportProgressText?.text = "Menyiapkan hasil export…"
@@ -11412,8 +11458,7 @@ class MainActivity : AppCompatActivity() {
             ) {
                 exportTransformer = null
                 clearGlTransitionReadyAssets()
-                overlayPreviewSuspendedForExport = false
-                handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
                 handler.removeCallbacks(exportProgressRunnable)
                 output.delete()
                 exportDialog?.dismiss()
@@ -12133,8 +12178,7 @@ class MainActivity : AppCompatActivity() {
         } catch (error: Exception) {
             exportTransformer = null
             clearGlTransitionReadyAssets()
-            overlayPreviewSuspendedForExport = false
-            handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
             handler.removeCallbacks(exportProgressRunnable)
             output.delete()
             exportDialog?.dismiss()
