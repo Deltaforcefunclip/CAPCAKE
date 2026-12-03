@@ -2476,6 +2476,12 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(-1, dp(27))
         )
 
+        // Main video timeline follows playback controls and time display.
+        floatingTimelineContent.addView(
+            timelineFrame,
+            LinearLayout.LayoutParams(-1, dp(100))
+        )
+
         // =====================================
         // SHARED TIMELINE
         // =====================================
@@ -2704,13 +2710,6 @@ class MainActivity : AppCompatActivity() {
             pickAdditionalVideo.launch(arrayOf("video/*"))
         }
 
-        // Main video timeline is the first row of the floating workspace,
-        // above playback controls and the selected auxiliary layer tracks.
-        floatingTimelineContent.addView(
-            timelineFrame,
-            0,
-            LinearLayout.LayoutParams(-1, dp(100))
-        )
 
         // Area kosong di bawah layer mendukung drag langsung dan momentum seperti galeri.
         audioTimelineFrame = object : FrameLayout(this) {
