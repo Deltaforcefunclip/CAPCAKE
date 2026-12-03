@@ -107,7 +107,8 @@ class TextTrackView(
     private val onTimelineScrolled: (Long) -> Unit,
     private val onClipDropped: (TextClip, Float) -> Unit,
     private val onClipDrag: (TextClip, Float) -> Unit,
-    private val onClipTapped: (TextClip) -> Unit = {}
+    private val onClipTapped: (TextClip) -> Unit = {},
+    private val mainVideoSnapTargets: () -> List<Long> = { emptyList() }
 ) : View(context) {
     private val clips: List<TextClip> get() = allClips().filter { it.trackIndex == laneIndex }
     private val density = resources.displayMetrics.density
@@ -310,8 +311,11 @@ class TextTrackView(
                         val previousBoundary = clips.asSequence()
                             .filter { other -> other.id != clip.id && other.endTimeMs <= originStart }
                             .maxOfOrNull { it.endTimeMs } ?: 0L
-                        val proposedStart = (originStart + deltaMs)
+                        val rawStart = (originStart + deltaMs)
                             .coerceIn(previousBoundary, (fixedEnd - 250L).coerceAtLeast(previousBoundary))
+                        val snap = TrimSnapEngine.snap(rawStart, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
+                        val proposedStart = snap.timeMs.coerceIn(previousBoundary, (fixedEnd - 250L).coerceAtLeast(previousBoundary))
+                        snapGuideTimeMs = snap.targetTimeMs
                         clip.startTimeMs = proposedStart
                         clip.durationMs = (fixedEnd - proposedStart).coerceAtLeast(250L)
                     } else {
@@ -321,9 +325,12 @@ class TextTrackView(
                         val nextBoundary = clips.asSequence()
                             .filter { other -> other.id != clip.id && other.startTimeMs >= originalEnd }
                             .minOfOrNull { it.startTimeMs } ?: Long.MAX_VALUE
-                        val proposedEnd = (originStart + originDuration + deltaMs)
+                        val rawEnd = (originStart + originDuration + deltaMs)
                             .coerceAtLeast(originStart + 250L)
                             .coerceAtMost(nextBoundary)
+                        val snap = TrimSnapEngine.snap(rawEnd, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
+                        val proposedEnd = snap.timeMs.coerceIn(originStart + 250L, nextBoundary)
+                        snapGuideTimeMs = snap.targetTimeMs
                         clip.durationMs = (proposedEnd - originStart).coerceAtLeast(250L)
                     }
                     // Durasi animasi tidak boleh melampaui durasi clip setelah trim.
