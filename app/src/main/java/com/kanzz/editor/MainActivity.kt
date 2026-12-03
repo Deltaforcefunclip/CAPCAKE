@@ -2704,8 +2704,11 @@ class MainActivity : AppCompatActivity() {
             pickAdditionalVideo.launch(arrayOf("video/*"))
         }
 
-        root.addView(
+        // Main video timeline is the first row of the floating workspace,
+        // above playback controls and the selected auxiliary layer tracks.
+        floatingTimelineContent.addView(
             timelineFrame,
+            0,
             LinearLayout.LayoutParams(-1, dp(100))
         )
 
@@ -2963,7 +2966,7 @@ class MainActivity : AppCompatActivity() {
         )
         root.addView(
             floatingTimelinePanel,
-            LinearLayout.LayoutParams(-1, dp(221))
+            LinearLayout.LayoutParams(-1, dp(321))
         )
 
         refreshAudioTracks()
