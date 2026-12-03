@@ -416,13 +416,9 @@ class MainActivity : AppCompatActivity() {
                     "name=$decoderName duration=${initializationDurationMs}ms " +
                     "eventGroup={${diagnosticClipLabel(eventIndex)}} activeGroup={${diagnosticClipLabel(activeIndex)}}"
             )
-            // ImageRenderer dapat mengaktifkan kembali exo_image setelah callback transisi.
-            // Sembunyikan lagi saat decoder video benar-benar mulai diinisialisasi.
-            if (groupIsVideo(activeIndex)) {
-                enforceVideoPreviewLayer("decoder-initialized", activeIndex)
-            } else if (groupIsVideo(eventIndex)) {
-                enforceVideoPreviewLayer("decoder-initialized-event", eventIndex)
-            }
+            // Jangan sembunyikan exo_image saat decoder baru diinisialisasi.
+            // ImageRenderer masih dapat menjadi satu-satunya output visual sampai
+            // frame video benar-benar diterima oleh PlayerView.
         }
 
         override fun onVideoDecoderReleased(
@@ -3226,10 +3222,9 @@ class MainActivity : AppCompatActivity() {
                         diagnosticClipLabel(lastTransitionItemIndex)
                 )
                 if (groupIsVideo(lastTransitionItemIndex) && ::playerView.isInitialized) {
-                    // Sembunyikan ImageView internal tepat saat pindah ke video. Mengubah
-                    // keepContentOnPlayerReset saja hanya mengatur shutter, bukan exo_image.
-                    hidePreviewStillImage("media-item-transition", lastTransitionItemIndex)
-                    playerView.setKeepContentOnPlayerReset(false)
+                    // Pertahankan gambar yang sedang tampil sampai frame video pertama
+                    // benar-benar dirender; menyembunyikan di sini menyebabkan preview hitam.
+                    playerView.setKeepContentOnPlayerReset(true)
                 }
                 syncVideoClipProperties()
             }
@@ -3575,20 +3570,6 @@ class MainActivity : AppCompatActivity() {
             recordPlaybackDiagnostic(
                 "IMAGE_LAYER_MISSING reason=$reason item=$mediaItemIndex"
             )
-        }
-    }
-
-    private fun enforceVideoPreviewLayer(reason: String, mediaItemIndex: Int) {
-        if (!::playerView.isInitialized) return
-        val delays = longArrayOf(0L, 50L, 150L, 350L)
-        delays.forEach { delay ->
-            playerView.postDelayed({
-                if (!::player.isInitialized ||
-                    player.currentMediaItemIndex != mediaItemIndex ||
-                    !groupIsVideo(mediaItemIndex)
-                ) return@postDelayed
-                hidePreviewStillImage("$reason+${delay}ms", mediaItemIndex)
-            }, delay)
         }
     }
 
