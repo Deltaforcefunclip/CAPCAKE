@@ -3234,11 +3234,21 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // Simpan item sebelumnya sebelum indeks transisi diperbarui.
+                // Perpindahan ImageRenderer -> video memerlukan re-attach output
+                // TextureView agar decoder berikutnya mendapat surface aktif.
+                val previousItemIndex = lastTransitionItemIndex
+                val activeItemIndex = player.currentMediaItemIndex
+                val previousWasImage = playbackGroups.getOrNull(previousItemIndex)
+                    ?.clips?.firstOrNull()?.isImage == true
+                val enteringVideoAfterImage = previousWasImage && groupIsVideo(activeItemIndex)
+
                 lastTransitionElapsedMs = SystemClock.elapsedRealtime()
-                lastTransitionItemIndex = player.currentMediaItemIndex
+                lastTransitionItemIndex = activeItemIndex
                 recordPlaybackDiagnostic(
                     "TRANSITION item=$lastTransitionItemIndex reason=$reason " +
-                        diagnosticClipLabel(lastTransitionItemIndex)
+                        diagnosticClipLabel(lastTransitionItemIndex) +
+                        " previous=$previousItemIndex previousImage=$previousWasImage"
                 )
                 if (::playerView.isInitialized && groupIsVideo(lastTransitionItemIndex)) {
                     // Item video sudah menjadi item aktif. Tutup layer gambar mandiri
@@ -3246,6 +3256,31 @@ class MainActivity : AppCompatActivity() {
                     // yang mungkin masih tertinggal di batas akhir klip gambar.
                     hideMainTimelineImagePreview("media-item-transition-video")
                     playerView.setKeepContentOnPlayerReset(true)
+
+                    if (enteringVideoAfterImage) {
+                        val expectedItem = activeItemIndex
+                        playerView.post {
+                            if (isFinishing || isDestroyed ||
+                                player.currentMediaItemIndex != expectedItem ||
+                                !groupIsVideo(expectedItem)
+                            ) return@post
+
+                            // Lepas lalu pasang kembali PlayerView ke player yang sama.
+                            // Ini memaksa Media3 mengirim ulang TextureView sebagai output
+                            // video setelah ImageRenderer mengambil alih preview gambar.
+                            playerView.player = null
+                            playerView.player = player
+                            playerView.setKeepContentOnPlayerReset(true)
+                            val surface = playerView.videoSurfaceView
+                            recordPlaybackDiagnostic(
+                                "VIDEO_SURFACE_REATTACH item=$expectedItem " +
+                                    "surface=${surface?.javaClass?.simpleName ?: "missing"} " +
+                                    "visibility=${surface?.visibility ?: -1} " +
+                                    "alpha=${surface?.alpha ?: -1f} " +
+                                    "state=${player.playbackState} position=${player.currentPosition}ms"
+                            )
+                        }
+                    }
                 } else if (::timelineController.isInitialized) {
                     syncMainTimelineImagePreview(currentTimelinePosition())
                 }
