@@ -120,7 +120,9 @@ data class VideoClip(
     var zoomInDurationMs: Long = 0L,
     var zoomOutDurationMs: Long = 0L,
     var zoomInMode: Int = 0,
-    var zoomOutMode: Int = 0
+    var zoomOutMode: Int = 0,
+    /** True for a still image on the main timeline. */
+    var isImage: Boolean = false
 ) {
     // Durasi pada timeline mengikuti kecepatan: 0.5x membuat klip 2 kali lebih panjang.
     val timelineDurationMs: Long
