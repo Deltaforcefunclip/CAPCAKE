@@ -239,6 +239,22 @@ class VideoClipManager {
         // Handle kiri bersifat dua arah:
         // delta positif memangkas bagian awal, delta negatif memulihkan sumber
         // sebelumnya. Batas pemulihan adalah awal file sumber (0 ms).
+        if (clip.isImage) {
+            // Gambar tidak mempunyai batas akhir sumber seperti video.
+            // Handle kanan dapat memperpanjang durasi selama yang dibutuhkan.
+            val left = requestedLeft.coerceIn(0L, (clip.durationMs - 1L).coerceAtLeast(0L))
+            val remainingAfterLeft = (clip.durationMs - left).coerceAtLeast(1L)
+            val right = requestedRight
+                .coerceAtLeast(-(remainingAfterLeft - 1L))
+                .coerceAtMost(Long.MAX_VALUE - remainingAfterLeft)
+            if (left == 0L && right == 0L) return false
+
+            clip.sourceStartMs = 0L
+            clip.durationMs = (remainingAfterLeft + right).coerceAtLeast(1L)
+            recalculateTimeline()
+            return true
+        }
+
         val left = requestedLeft.coerceIn(
             -clip.sourceStartMs.coerceAtLeast(0L),
             (clip.durationMs - 1L).coerceAtLeast(0L)
