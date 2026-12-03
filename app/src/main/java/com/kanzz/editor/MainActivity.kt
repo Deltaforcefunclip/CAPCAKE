@@ -446,6 +446,10 @@ class MainActivity : AppCompatActivity() {
             } else {
                 "no matching transition timestamp"
             }
+            if (groupIsVideo(index) && ::playerView.isInitialized) {
+                // Pulihkan tampilan video setelah ImageRenderer menampilkan gambar.
+                playerView.setKeepContentOnPlayerReset(true)
+            }
             recordPlaybackDiagnostic(
                 "FIRST_FRAME item=$index (${diagnosticClipLabel(index)}) $transitionDelay"
             )
@@ -705,11 +709,11 @@ class MainActivity : AppCompatActivity() {
 
                 saveProjects()
                 openEditor()
-                loadVideo(uri)
+                if (isOverlayImageUri(uri)) addVideoClip(uri) else loadVideo(uri)
             }
         }
 
-    // Picker khusus untuk menambahkan klip video baru ke main timeline.
+    // Picker khusus untuk menambahkan klip video atau gambar baru ke main timeline.
     // Log dan notifikasi sementara memastikan callback hasil picker benar-benar terpanggil.
     private val pickOverlayVideo = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) addOverlayVideoClip(uri)
@@ -1101,7 +1105,8 @@ class MainActivity : AppCompatActivity() {
 
         newButton.setOnClickListener {
             isCreatingProject = true
-            pickVideo.launch(arrayOf("video/*"))
+            // Project baru boleh dimulai dari video maupun gambar diam.
+            pickVideo.launch(arrayOf("video/*", "image/*"))
         }
 
         root.addView(newButton, LinearLayout.LayoutParams(-1, dp(52)))
@@ -1308,7 +1313,22 @@ class MainActivity : AppCompatActivity() {
             videoSelected = false
 
             openEditor()
-            loadVideo(uri)
+            if (isOverlayImageUri(uri)) {
+                // Project gambar tidak memiliki metadata durasi video.
+                if (videoClipManager.clips.isEmpty()) {
+                    addVideoClip(uri)
+                } else {
+                    timeline.setDuration(projectDurationMs(), project.position.coerceIn(0L, projectDurationMs()))
+                    videoClipManager.clips.asSequence().filter { it.isImage }
+                        .map { it.sourceUri }.distinct()
+                        .forEach { imageUri -> timeline.loadImageThumbnail(Uri.parse(imageUri)) }
+                    player.setMediaItems(buildEditedVideoItems())
+                    player.prepare()
+                    player.seekTo(0, project.position.coerceIn(0L, projectDurationMs()))
+                }
+            } else {
+                loadVideo(uri)
+            }
 
         } catch (_: Exception) {
 
@@ -3191,6 +3211,10 @@ class MainActivity : AppCompatActivity() {
                     "TRANSITION item=$lastTransitionItemIndex reason=$reason " +
                         diagnosticClipLabel(lastTransitionItemIndex)
                 )
+                if (groupIsVideo(lastTransitionItemIndex) && ::playerView.isInitialized) {
+                    // Lepaskan bitmap gambar agar tidak menutupi frame video berikutnya.
+                    playerView.setKeepContentOnPlayerReset(false)
+                }
                 syncVideoClipProperties()
             }
 
@@ -3517,6 +3541,9 @@ class MainActivity : AppCompatActivity() {
             itemBuilder.build()
         }
     }
+
+    private fun groupIsVideo(index: Int): Boolean =
+        playbackGroups.getOrNull(index)?.clips?.firstOrNull()?.isImage != true
 
     /** Klip timeline yang sedang berada di bawah posisi playback aktif. */
     private fun activeVideoClip(): VideoClip? {
@@ -12863,15 +12890,25 @@ class TimelineView(
                     -videoClip.sourceStartMs.coerceAtLeast(0L),
                     (videoClip.durationMs - 1L).coerceAtLeast(0L)
                 )
-                videoClip.copy(
-                    sourceStartMs = (videoClip.sourceStartMs + left).coerceAtLeast(0L),
-                    durationMs = (videoClip.durationMs - left).coerceAtLeast(1L)
-                )
+                if (videoClip.isImage) {
+                    videoClip.copy(durationMs = (videoClip.durationMs - left).coerceAtLeast(1L))
+                } else {
+                    videoClip.copy(
+                        sourceStartMs = (videoClip.sourceStartMs + left).coerceAtLeast(0L),
+                        durationMs = (videoClip.durationMs - left).coerceAtLeast(1L)
+                    )
+                }
             } else if (isLiveTrimming && trimEdge > 0) {
-                val maxDuration = (videoClip.sourceDurationMs - videoClip.sourceStartMs).coerceAtLeast(1L)
-                val newDuration = (videoClip.durationMs + previewSourceDelta)
-                    .coerceIn(1L, maxDuration)
-                videoClip.copy(durationMs = newDuration)
+                if (videoClip.isImage) {
+                    // Gambar adalah sumber statis; tepi kanan boleh diperpanjang
+                    // melewati durasi default 5 detik tanpa batas durasi sumber.
+                    videoClip.copy(durationMs = (videoClip.durationMs + previewSourceDelta).coerceAtLeast(1L))
+                } else {
+                    val maxDuration = (videoClip.sourceDurationMs - videoClip.sourceStartMs).coerceAtLeast(1L)
+                    val newDuration = (videoClip.durationMs + previewSourceDelta)
+                        .coerceIn(1L, maxDuration)
+                    videoClip.copy(durationMs = newDuration)
+                }
             } else videoClip
             // Sisi kanan clip tetap menjadi jangkar saat handle kiri digerakkan.
             // Memperlebar clip menarik tepi kiri ke kiri; memangkas menariknya ke kanan.
