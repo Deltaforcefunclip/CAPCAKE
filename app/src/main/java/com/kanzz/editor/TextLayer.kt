@@ -214,7 +214,8 @@ class TextTrackView(
             movingClipId = clip.id,
             state = state,
             pixelsPerMs = controller.pixelsPerMs,
-            tolerancePx = 10f * density
+            tolerancePx = 10f * density,
+            extraMarkers = mainVideoSnapTargets().map { TimelineMarker(it, "MAIN_VIDEO") }
         )
     }
 
