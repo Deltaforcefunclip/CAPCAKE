@@ -3003,7 +3003,9 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(10), dp(6), dp(10), dp(6))
             setBackgroundColor(Color.rgb(15, 15, 15))
             visibility = View.GONE
-            elevation = dp(12).toFloat()
+            // Harus berada di atas floatingTimelinePanel (elevation 28dp),
+            // agar panel font tetap terlihat dan menerima sentuhan.
+            elevation = dp(36).toFloat()
         }
 
         // BOTTOM TOOLS / MENU UTAMA
@@ -3040,7 +3042,8 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(8), dp(6), dp(8), dp(6))
             setBackgroundColor(Color.rgb(15, 15, 15))
             visibility = View.GONE
-            elevation = dp(14).toFloat()
+            // Preset teks juga harus berada di atas floatingTimelinePanel.
+            elevation = dp(38).toFloat()
         }
         editorOverlayRoot.addView(
             presetTextPanel,
