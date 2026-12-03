@@ -304,26 +304,32 @@ class TextTrackView(
                     val deltaMs = ((event.x - downX) / controller.pixelsPerMs).toLong()
                     if (mode == 2) {
                         val fixedEnd = originStart + originDuration
-                        val proposedStart = (originStart + deltaMs).coerceAtLeast(0L)
-                            .coerceAtMost(fixedEnd - 250L)
-                        val proposedDuration = fixedEnd - proposedStart
-                        val overlaps = clips.any { other ->
-                            other.id != clip.id && proposedStart < other.endTimeMs &&
-                                fixedEnd > other.startTimeMs
-                        }
-                        if (!overlaps) {
-                            clip.startTimeMs = proposedStart
-                            clip.durationMs = proposedDuration
-                        }
+                        // Batasi trim kiri pada clip sebelumnya di lane yang sama.
+                        // Batas dihitung dari posisi awal gesture, bukan dari frame
+                        // sebelumnya, sehingga animasi In/Out tidak memutus gerakan.
+                        val previousBoundary = clips.asSequence()
+                            .filter { other -> other.id != clip.id && other.endTimeMs <= originStart }
+                            .maxOfOrNull { it.endTimeMs } ?: 0L
+                        val proposedStart = (originStart + deltaMs)
+                            .coerceIn(previousBoundary, (fixedEnd - 250L).coerceAtLeast(previousBoundary))
+                        clip.startTimeMs = proposedStart
+                        clip.durationMs = (fixedEnd - proposedStart).coerceAtLeast(250L)
                     } else {
-                        val proposedDuration = (originDuration + deltaMs).coerceAtLeast(250L)
-                        val proposedEnd = originStart + proposedDuration
-                        val overlaps = clips.any { other ->
-                            other.id != clip.id && originStart < other.endTimeMs &&
-                                proposedEnd > other.startTimeMs
-                        }
-                        if (!overlaps) clip.durationMs = proposedDuration
+                        val originalEnd = originStart + originDuration
+                        // Trim kanan berhenti tepat pada awal clip berikutnya,
+                        // bukan menolak seluruh update saat batas disentuh.
+                        val nextBoundary = clips.asSequence()
+                            .filter { other -> other.id != clip.id && other.startTimeMs >= originalEnd }
+                            .minOfOrNull { it.startTimeMs } ?: Long.MAX_VALUE
+                        val proposedEnd = (originStart + originDuration + deltaMs)
+                            .coerceAtLeast(originStart + 250L)
+                            .coerceAtMost(nextBoundary)
+                        clip.durationMs = (proposedEnd - originStart).coerceAtLeast(250L)
                     }
+                    // Durasi animasi tidak boleh melampaui durasi clip setelah trim.
+                    // Nilai animasi tetap dipertahankan selama masih muat.
+                    clip.zoomInDurationMs = clip.zoomInDurationMs.coerceAtMost(clip.durationMs)
+                    clip.zoomOutDurationMs = clip.zoomOutDurationMs.coerceAtMost(clip.durationMs)
                     onChanged()
                     invalidate()
                     return true
