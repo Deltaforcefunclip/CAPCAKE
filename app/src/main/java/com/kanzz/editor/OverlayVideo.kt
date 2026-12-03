@@ -183,7 +183,8 @@ class OverlayVideoTrackView(
     private val onEditStart: () -> Unit,
     private val onChanged: () -> Unit,
     private val onTimelineScrolled: (Long) -> Unit,
-    private val onClipTapped: (OverlayVideoClip) -> Unit = {}
+    private val onClipTapped: (OverlayVideoClip) -> Unit = {},
+    private val mainVideoSnapTargets: () -> List<Long> = { emptyList() }
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val rowHeight = 42f * density
@@ -401,8 +402,10 @@ class OverlayVideoTrackView(
                         val nextSourceStart = (trimOriginSourceStart + deltaMs)
                             .coerceIn(0L, maxSourceStart)
                         val appliedSourceDelta = nextSourceStart - trimOriginSourceStart
-                        val nextStart = (trimOriginStart + appliedSourceDelta)
-                            .coerceAtLeast(previousBoundary)
+                        val rawStart = (trimOriginStart + appliedSourceDelta).coerceAtLeast(previousBoundary)
+                        val snap = TrimSnapEngine.snap(rawStart, controller.positionMs, mainVideoSnapTargets(), ppm, 10f * density)
+                        val nextStart = snap.timeMs.coerceAtLeast(previousBoundary)
+                        snapGuideTimeMs = snap.targetTimeMs
                         val actualSourceDelta = nextStart - trimOriginStart
                         val safeSourceStart = (trimOriginSourceStart + actualSourceDelta)
                             .coerceIn(0L, maxSourceStart)
@@ -417,8 +420,11 @@ class OverlayVideoTrackView(
                                 other.trackIndex == clip.trackIndex && other.startTimeMs >= originalEnd }
                             .minOfOrNull { it.startTimeMs } ?: Long.MAX_VALUE
                         val maxDuration = (clip.sourceDurationMs - trimOriginSourceStart).coerceAtLeast(1L)
-                        val requestedEnd = (originalEnd + deltaMs).coerceAtLeast(trimOriginStart + 1L)
+                        val rawEnd = (originalEnd + deltaMs).coerceAtLeast(trimOriginStart + 1L)
                             .coerceAtMost(nextBoundary)
+                        val snap = TrimSnapEngine.snap(rawEnd, controller.positionMs, mainVideoSnapTargets(), ppm, 10f * density)
+                        val requestedEnd = snap.timeMs.coerceIn(trimOriginStart + 1L, nextBoundary)
+                        snapGuideTimeMs = snap.targetTimeMs
                         clip.startTimeMs = trimOriginStart
                         clip.sourceStartMs = trimOriginSourceStart
                         clip.durationMs = (requestedEnd - trimOriginStart).coerceIn(1L, maxDuration)
