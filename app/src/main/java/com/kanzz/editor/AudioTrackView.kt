@@ -24,7 +24,8 @@ class AudioTrackView(
     private val onClipTrimFinish: (AudioClip) -> Unit,
     private val onTimelineScrolled: (Long) -> Unit,
     private val onClipDropped: (AudioClip, Float) -> Unit,
-    private val onClipTapped: (AudioClip) -> Unit = {}
+    private val onClipTapped: (AudioClip) -> Unit = {},
+    private val mainVideoSnapTargets: () -> List<Long> = { emptyList() }
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val handler = Handler(Looper.getMainLooper())
@@ -325,8 +326,11 @@ class AudioTrackView(
                     }
                     if (gestureMode == 2) {
                         val minStart = (originStartMs - originSourceStartMs).coerceAtLeast(0L)
-                        val proposedStart = (originStartMs + deltaMs)
+                        val rawStart = (originStartMs + deltaMs)
                             .coerceIn(minStart, originStartMs + originDurationMs - 100L)
+                        val snap = TrimSnapEngine.snap(rawStart, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
+                        val proposedStart = snap.timeMs.coerceIn(minStart, originStartMs + originDurationMs - 100L)
+                        snapGuideTimeMs = snap.targetTimeMs
                         val proposedSourceStart = originSourceStartMs + (proposedStart - originStartMs)
                         val proposedDuration = originStartMs + originDurationMs - proposedStart
                         val overlaps = lane.clips.any { other ->
@@ -342,8 +346,11 @@ class AudioTrackView(
                     } else {
                         val maxDuration = (trimClip.sourceDurationMs - originSourceStartMs)
                             .coerceAtLeast(100L)
-                        val proposedDuration = (originDurationMs + deltaMs).coerceIn(100L, maxDuration)
-                        val proposedEnd = originStartMs + proposedDuration
+                        val rawEnd = (originStartMs + originDurationMs + deltaMs)
+                        val snap = TrimSnapEngine.snap(rawEnd, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
+                        val proposedEnd = snap.timeMs.coerceIn(originStartMs + 100L, originStartMs + maxDuration)
+                        snapGuideTimeMs = snap.targetTimeMs
+                        val proposedDuration = proposedEnd - originStartMs
                         val overlaps = lane.clips.any { other ->
                             other.id != trimClip.id &&
                                 originStartMs < other.endTimeMs &&
