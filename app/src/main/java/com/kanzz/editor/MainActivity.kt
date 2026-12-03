@@ -7350,7 +7350,8 @@ class MainActivity : AppCompatActivity() {
             },
             onClipTapped = { clip ->
                 navigateToLayerClipBoundary(clip.startTimeMs, clip.endTimeMs)
-            }
+            },
+            mainVideoSnapTargets = { videoClipManager.clips.flatMap { listOf(it.timelineStartMs, it.timelineEndMs) } }
         )
         view.select(selectedOverlayVideoClipId)
         overlayVideoTracksContainer.addView(createLayerLockRow(view, layerLockKey("OVERLAY", "0"), -2), LinearLayout.LayoutParams(-1, -2))
@@ -7461,7 +7462,8 @@ class MainActivity : AppCompatActivity() {
                     audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
                     invalidateTextTrackViews()
                     invalidateEffectTrackViews()
-                }
+                },
+                mainVideoSnapTargets = { videoClipManager.clips.flatMap { listOf(it.timelineStartMs, it.timelineEndMs) } }
             )
             view.select(selectedEffectClipId)
             thisEffectTracksContainer.addView(createLayerLockRow(view, layerLockKey("EFFECT", lane.toString()), dp(36)), LinearLayout.LayoutParams(-1, dp(36)))
@@ -7570,7 +7572,8 @@ class MainActivity : AppCompatActivity() {
                         }
                         invalidateTextTrackViews()
                     }
-                }
+                },
+                mainVideoSnapTargets = { videoClipManager.clips.flatMap { listOf(it.timelineStartMs, it.timelineEndMs) } }
             )
             view.select(selectedTextClipId)
             thisTextTracksContainer.addView(createLayerLockRow(view, layerLockKey("TEXT", lane.toString()), dp(36)), LinearLayout.LayoutParams(-1, dp(36)))
@@ -9157,7 +9160,8 @@ class MainActivity : AppCompatActivity() {
                         saveCurrentProject()
                     }
                     }
-                }
+                },
+                mainVideoSnapTargets = { videoClipManager.clips.flatMap { listOf(it.timelineStartMs, it.timelineEndMs) } }
             )
 
             audioTrackViews[lane.id] = trackView
