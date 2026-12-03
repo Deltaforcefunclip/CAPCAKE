@@ -227,7 +227,17 @@ class TextTrackView(
             val right = controller.timeToX(clip.endTimeMs)
             if (right < 0f || left > width) return@forEach
             val rect = RectF(left, 3f * density, right.coerceAtLeast(left + 8f), height - 3f * density)
-            canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
+            val floating = longPressTriggered && touched?.id == clip.id
+            if (floating) {
+                clipPaint.setShadowLayer(8f * density, 0f, 4f * density, 0x99000000.toInt())
+                canvas.save()
+                canvas.translate(0f, -3f * density)
+                canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
+                canvas.restore()
+                clipPaint.clearShadowLayer()
+            } else {
+                canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
+            }
             if (clip.id == selectedId) {
                 canvas.drawRoundRect(rect, 4f * density, 4f * density, outlinePaint)
                 val handleW = 11f * density
