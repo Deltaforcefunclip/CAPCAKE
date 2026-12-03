@@ -2457,11 +2457,6 @@ class MainActivity : AppCompatActivity() {
         addFixedControl(forwardButton, 58)
         addFixedControl(redoButton, 48)
 
-        floatingTimelineContent.addView(
-            controls,
-            LinearLayout.LayoutParams(-1, dp(58))
-        )
-
         // TIME
 
         timeLabel = TextView(this).apply {
@@ -2476,10 +2471,9 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(-1, dp(27))
         )
 
-        // Main video timeline follows playback controls and time display.
         floatingTimelineContent.addView(
-            timelineFrame,
-            LinearLayout.LayoutParams(-1, dp(100))
+            controls,
+            LinearLayout.LayoutParams(-1, dp(58))
         )
 
         // =====================================
@@ -2709,6 +2703,12 @@ class MainActivity : AppCompatActivity() {
         importVideoButton.setOnClickListener {
             pickAdditionalVideo.launch(arrayOf("video/*"))
         }
+
+        // Main video timeline follows playback controls and time display.
+        floatingTimelineContent.addView(
+            timelineFrame,
+            LinearLayout.LayoutParams(-1, dp(100))
+        )
 
 
         // Area kosong di bawah layer mendukung drag langsung dan momentum seperti galeri.
