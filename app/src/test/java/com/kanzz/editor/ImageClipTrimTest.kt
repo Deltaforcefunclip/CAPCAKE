@@ -40,3 +40,5 @@ class ImageClipTrimTest {
         assertEquals(5_000L, video.durationMs)
     }
 }
+
+// CI validation follows the complete image timeline fix set.
