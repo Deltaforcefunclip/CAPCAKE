@@ -211,6 +211,15 @@ class OverlayVideoTrackView(
     private var originTrack = 0
     private var lastDrawnTrack = 0
     private var dragging = false
+    // Trim overlay memakai koordinat awal gesture agar gerakan tetap konsisten
+    // walaupun timeline melakukan redraw selama jari bergerak.
+    private var trimMode = 0 // -1 = kiri, +1 = kanan
+    private var trimDownX = 0f
+    private var trimOriginStart = 0L
+    private var trimOriginSourceStart = 0L
+    private var trimOriginDuration = 0L
+    private var trimChanged = false
+    private var trimUndoCaptured = false
     private val gestureHandler = Handler(Looper.getMainLooper())
     private var movedBeforeLongPress = false
     private var panningTimeline = false
@@ -291,7 +300,21 @@ class OverlayVideoTrackView(
             val top = clip.trackIndex * rowHeight + 3f * density
             val rect = RectF(left, top, right.coerceAtLeast(left + 5f), (clip.trackIndex + 1) * rowHeight - 3f * density)
             canvas.drawRoundRect(rect, 4f * density, 4f * density, fill)
-            if (clip.id == selectedId) canvas.drawRoundRect(rect, 4f * density, 4f * density, selected)
+            if (clip.id == selectedId) {
+                canvas.drawRoundRect(rect, 4f * density, 4f * density, selected)
+                val handleWidth = 9f * density
+                val handleInset = 3f * density
+                fill.color = Color.WHITE
+                canvas.drawRoundRect(
+                    RectF(left, rect.top + handleInset, left + handleWidth, rect.bottom - handleInset),
+                    2f * density, 2f * density, fill
+                )
+                canvas.drawRoundRect(
+                    RectF(right - handleWidth, rect.top + handleInset, right, rect.bottom - handleInset),
+                    2f * density, 2f * density, fill
+                )
+                fill.color = 0xFF2879B8.toInt()
+            }
             canvas.save()
             canvas.clipRect(rect)
             label.color = Color.WHITE
@@ -316,8 +339,25 @@ class OverlayVideoTrackView(
                 dragging = false
                 movedBeforeLongPress = false
                 panningTimeline = false
+                trimMode = 0
+                trimChanged = false
+                trimUndoCaptured = false
+                touched?.let { clip ->
+                    trimDownX = event.x
+                    trimOriginStart = clip.startTimeMs
+                    trimOriginSourceStart = clip.sourceStartMs
+                    trimOriginDuration = clip.durationMs
+                    val leftX = controller.timeToX(clip.startTimeMs)
+                    val rightX = controller.timeToX(clip.endTimeMs)
+                    val handleHit = 18f * density
+                    trimMode = when {
+                        kotlin.math.abs(event.x - leftX) <= handleHit -> -1
+                        kotlin.math.abs(event.x - rightX) <= handleHit -> 1
+                        else -> 0
+                    }
+                }
                 gestureHandler.removeCallbacks(longPressDrag)
-                if (touched != null) gestureHandler.postDelayed(longPressDrag, 420L)
+                if (touched != null && trimMode == 0) gestureHandler.postDelayed(longPressDrag, 420L)
                 onSelect(touched)
                 parent?.requestDisallowInterceptTouchEvent(true)
                 invalidate()
@@ -341,6 +381,51 @@ class OverlayVideoTrackView(
                 if (panningTimeline) {
                     panTimeline(event.x - lastPanX)
                     lastPanX = event.x
+                    return true
+                }
+                if (trimMode != 0 && clip != null) {
+                    val ppm = controller.pixelsPerMs
+                    if (ppm <= 0f) return true
+                    val deltaMs = ((event.x - trimDownX) / ppm).toLong()
+                    if (!trimUndoCaptured) {
+                        onEditStart()
+                        trimUndoCaptured = true
+                    }
+                    val originalEnd = trimOriginStart + trimOriginDuration
+                    if (trimMode < 0) {
+                        val previousBoundary = clips.asSequence()
+                            .filter { other -> other.id != clip.id &&
+                                other.trackIndex == clip.trackIndex && other.endTimeMs <= trimOriginStart }
+                            .maxOfOrNull { it.endTimeMs } ?: 0L
+                        val maxSourceStart = (clip.sourceDurationMs - 1L).coerceAtLeast(0L)
+                        val nextSourceStart = (trimOriginSourceStart + deltaMs)
+                            .coerceIn(0L, maxSourceStart)
+                        val appliedSourceDelta = nextSourceStart - trimOriginSourceStart
+                        val nextStart = (trimOriginStart + appliedSourceDelta)
+                            .coerceAtLeast(previousBoundary)
+                        val actualSourceDelta = nextStart - trimOriginStart
+                        val safeSourceStart = (trimOriginSourceStart + actualSourceDelta)
+                            .coerceIn(0L, maxSourceStart)
+                        val nextDuration = (trimOriginDuration - actualSourceDelta)
+                            .coerceIn(1L, (clip.sourceDurationMs - safeSourceStart).coerceAtLeast(1L))
+                        clip.startTimeMs = nextStart
+                        clip.sourceStartMs = safeSourceStart
+                        clip.durationMs = nextDuration
+                    } else {
+                        val nextBoundary = clips.asSequence()
+                            .filter { other -> other.id != clip.id &&
+                                other.trackIndex == clip.trackIndex && other.startTimeMs >= originalEnd }
+                            .minOfOrNull { it.startTimeMs } ?: Long.MAX_VALUE
+                        val maxDuration = (clip.sourceDurationMs - trimOriginSourceStart).coerceAtLeast(1L)
+                        val requestedEnd = (originalEnd + deltaMs).coerceAtLeast(trimOriginStart + 1L)
+                            .coerceAtMost(nextBoundary)
+                        clip.startTimeMs = trimOriginStart
+                        clip.sourceStartMs = trimOriginSourceStart
+                        clip.durationMs = (requestedEnd - trimOriginStart).coerceIn(1L, maxDuration)
+                    }
+                    trimChanged = true
+                    invalidate()
+                    onChanged()
                     return true
                 }
                 if (dragging && clip != null) {
@@ -378,7 +463,7 @@ class OverlayVideoTrackView(
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 gestureHandler.removeCallbacks(longPressDrag)
-                if (dragging) runCatching { onChanged() }
+                if (dragging || trimChanged) runCatching { onChanged() }
                 snapGuideTimeMs = null
                 val tappedClip = touched
                 val isCleanTap = event.actionMasked == MotionEvent.ACTION_UP &&
@@ -391,6 +476,9 @@ class OverlayVideoTrackView(
                 touched = null
                 dragging = false
                 panningTimeline = false
+                trimMode = 0
+                trimChanged = false
+                trimUndoCaptured = false
                 performClick()
                 return true
             }
