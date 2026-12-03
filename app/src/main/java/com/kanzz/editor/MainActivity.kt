@@ -3241,13 +3241,15 @@ class MainActivity : AppCompatActivity() {
                         diagnosticClipLabel(lastTransitionItemIndex)
                 )
                 if (::playerView.isInitialized && groupIsVideo(lastTransitionItemIndex)) {
-                    // Pertahankan frame lama sampai frame video baru siap.
+                    // Item video sudah menjadi item aktif. Tutup layer gambar mandiri
+                    // secara langsung; jangan bergantung pada posisi controller timeline
+                    // yang mungkin masih tertinggal di batas akhir klip gambar.
+                    hideMainTimelineImagePreview("media-item-transition-video")
                     playerView.setKeepContentOnPlayerReset(true)
-                }
-                syncVideoClipProperties()
-                if (::timelineController.isInitialized) {
+                } else if (::timelineController.isInitialized) {
                     syncMainTimelineImagePreview(currentTimelinePosition())
                 }
+                syncVideoClipProperties()
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -3598,9 +3600,31 @@ class MainActivity : AppCompatActivity() {
      * Menampilkan gambar klip utama berdasarkan waktu timeline absolut.
      * Decode berjalan di worker thread dan di-downsample ke ukuran preview.
      */
+    private fun hideMainTimelineImagePreview(reason: String) {
+        val imageView = mainStillImageView ?: return
+        // Batalkan hasil decode tertunda agar tidak dapat menampilkan gambar lama
+        // setelah player sudah berpindah ke klip video.
+        mainStillImageRequestId++
+        requestedMainStillImageUri = null
+        imageView.visibility = View.GONE
+        recordPlaybackDiagnostic(
+            "MAIN_IMAGE_PREVIEW_HIDE reason=$reason item=${player.currentMediaItemIndex} " +
+                "position=${runCatching { currentTimelinePosition() }.getOrDefault(-1L)}ms"
+        )
+    }
+
     private fun syncMainTimelineImagePreview(positionMs: Long) {
         val imageView = mainStillImageView ?: return
         if (!::previewFrameContainer.isInitialized) return
+        // Saat playback aktif, indeks item Media3 menjadi penentu yang tegas.
+        // Ini mencegah controller yang tertinggal membuat gambar menutupi video.
+        val activeGroup = playbackGroups.getOrNull(player.currentMediaItemIndex)
+        if (player.isPlaying && activeGroup?.clips?.firstOrNull()?.isImage == false) {
+            if (imageView.visibility != View.GONE) {
+                hideMainTimelineImagePreview("active-player-item-is-video")
+            }
+            return
+        }
         val imageClip = videoClipManager.clips.firstOrNull { clip ->
             clip.isImage && positionMs >= clip.timelineStartMs && positionMs < clip.timelineEndMs
         }
@@ -3672,10 +3696,15 @@ class MainActivity : AppCompatActivity() {
                     return@post
                 }
                 mainStillImageCache.put(uriString, bitmap)
-                val currentPosition = if (::timelineController.isInitialized) {
+                val currentPosition = if (::player.isInitialized && player.isPlaying) {
+                    currentTimelinePosition()
+                } else if (::timelineController.isInitialized) {
                     timelineController.positionMs
                 } else positionMs
-                val stillActive = videoClipManager.clips.any { clip ->
+                val activePlaybackIsVideo = player.isPlaying &&
+                    playbackGroups.getOrNull(player.currentMediaItemIndex)
+                        ?.clips?.firstOrNull()?.isImage == false
+                val stillActive = !activePlaybackIsVideo && videoClipManager.clips.any { clip ->
                     clip.isImage && clip.sourceUri == uriString &&
                         currentPosition >= clip.timelineStartMs && currentPosition < clip.timelineEndMs
                 }
@@ -3684,6 +3713,12 @@ class MainActivity : AppCompatActivity() {
                     imageView.tag = uriString
                     imageView.visibility = View.VISIBLE
                     recordPlaybackDiagnostic("MAIN_IMAGE_PREVIEW_READY uri=$uriString size=${bitmap.width}x${bitmap.height}")
+                } else {
+                    imageView.visibility = View.GONE
+                    recordPlaybackDiagnostic(
+                        "MAIN_IMAGE_PREVIEW_SKIP_STALE uri=$uriString current=${currentPosition}ms " +
+                            "item=${player.currentMediaItemIndex} video=$activePlaybackIsVideo"
+                    )
                 }
             }
         }
