@@ -463,7 +463,16 @@ class OverlayVideoTrackView(
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 gestureHandler.removeCallbacks(longPressDrag)
-                if (dragging || trimChanged) runCatching { onChanged() }
+                if (event.actionMasked == MotionEvent.ACTION_CANCEL && trimChanged) {
+                    touched?.let { clip ->
+                        clip.startTimeMs = trimOriginStart
+                        clip.sourceStartMs = trimOriginSourceStart
+                        clip.durationMs = trimOriginDuration
+                    }
+                    runCatching { onChanged() }
+                } else if (dragging || trimChanged) {
+                    runCatching { onChanged() }
+                }
                 snapGuideTimeMs = null
                 val tappedClip = touched
                 val isCleanTap = event.actionMasked == MotionEvent.ACTION_UP &&
