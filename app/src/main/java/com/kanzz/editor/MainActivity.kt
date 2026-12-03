@@ -409,9 +409,20 @@ class MainActivity : AppCompatActivity() {
             initializedTimestampMs: Long,
             initializationDurationMs: Long
         ) {
+            val eventIndex = eventTime.windowIndex
+            val activeIndex = if (::player.isInitialized) player.currentMediaItemIndex else eventIndex
             recordPlaybackDiagnostic(
-                "DECODER_INIT item=${eventTime.windowIndex} name=$decoderName duration=${initializationDurationMs}ms"
+                "DECODER_INIT item=$eventIndex active=$activeIndex " +
+                    "name=$decoderName duration=${initializationDurationMs}ms " +
+                    "eventGroup={${diagnosticClipLabel(eventIndex)}} activeGroup={${diagnosticClipLabel(activeIndex)}}"
             )
+            // ImageRenderer dapat mengaktifkan kembali exo_image setelah callback transisi.
+            // Sembunyikan lagi saat decoder video benar-benar mulai diinisialisasi.
+            if (groupIsVideo(activeIndex)) {
+                enforceVideoPreviewLayer("decoder-initialized", activeIndex)
+            } else if (groupIsVideo(eventIndex)) {
+                enforceVideoPreviewLayer("decoder-initialized-event", eventIndex)
+            }
         }
 
         override fun onVideoDecoderReleased(
@@ -3555,6 +3566,7 @@ class MainActivity : AppCompatActivity() {
         val imageLayer = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_image)
         if (imageLayer != null) {
             imageLayer.visibility = View.GONE
+            imageLayer.alpha = 0f
             imageLayer.invalidate()
             recordPlaybackDiagnostic(
                 "IMAGE_LAYER_HIDE reason=$reason item=$mediaItemIndex visibility=GONE"
@@ -3563,6 +3575,20 @@ class MainActivity : AppCompatActivity() {
             recordPlaybackDiagnostic(
                 "IMAGE_LAYER_MISSING reason=$reason item=$mediaItemIndex"
             )
+        }
+    }
+
+    private fun enforceVideoPreviewLayer(reason: String, mediaItemIndex: Int) {
+        if (!::playerView.isInitialized) return
+        val delays = longArrayOf(0L, 50L, 150L, 350L)
+        delays.forEach { delay ->
+            playerView.postDelayed({
+                if (!::player.isInitialized ||
+                    player.currentMediaItemIndex != mediaItemIndex ||
+                    !groupIsVideo(mediaItemIndex)
+                ) return@postDelayed
+                hidePreviewStillImage("$reason+${delay}ms", mediaItemIndex)
+            }, delay)
         }
     }
 
