@@ -2321,10 +2321,15 @@ class MainActivity : AppCompatActivity() {
 
         // PLAYBACK CONTROLS
 
-        val controls = LinearLayout(this).apply {
+        val controls = FrameLayout(this)
+        val centeredControlsRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             orientation = LinearLayout.HORIZONTAL
         }
+        controls.addView(
+            centeredControlsRow,
+            FrameLayout.LayoutParams(-1, -1)
+        )
 
         val undoButton = button("↶").apply {
             textSize = 27f
@@ -2442,7 +2447,7 @@ class MainActivity : AppCompatActivity() {
         // Lebar setiap tombol dibuat tetap. Simbol Play/Pause memiliki lebar glyph
         // berbeda, tetapi tidak boleh menggeser tombol lain saat status berubah.
         fun addFixedControl(view: View, widthDp: Int) {
-            controls.addView(
+            centeredControlsRow.addView(
                 view,
                 LinearLayout.LayoutParams(dp(widthDp), dp(52)).apply {
                     marginStart = dp(2)
@@ -2451,11 +2456,16 @@ class MainActivity : AppCompatActivity() {
             )
         }
         addFixedControl(undoButton, 48)
-        addFixedControl(moveTimelineButton, 40)
         addFixedControl(backButton, 58)
         addFixedControl(playButton, 64)
         addFixedControl(forwardButton, 58)
         addFixedControl(redoButton, 48)
+        controls.addView(
+            moveTimelineButton,
+            FrameLayout.LayoutParams(dp(40), dp(52), Gravity.CENTER_VERTICAL or Gravity.END).apply {
+                marginEnd = dp(8)
+            }
+        )
 
         // TIME
 
