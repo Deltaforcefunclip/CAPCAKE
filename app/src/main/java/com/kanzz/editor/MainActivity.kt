@@ -447,7 +447,10 @@ class MainActivity : AppCompatActivity() {
                 "no matching transition timestamp"
             }
             if (groupIsVideo(index) && ::playerView.isInitialized) {
-                // Pulihkan tampilan video setelah ImageRenderer menampilkan gambar.
+                // Media3 PlayerView menampilkan still image pada exo_image di atas TextureView.
+                // Pada sebagian transisi ImageRenderer -> video, ImageView itu tidak tersembunyi
+                // otomatis sehingga frame video berjalan di belakang gambar yang lama.
+                hidePreviewStillImage("first-video-frame", index)
                 playerView.setKeepContentOnPlayerReset(true)
             }
             recordPlaybackDiagnostic(
@@ -3212,7 +3215,9 @@ class MainActivity : AppCompatActivity() {
                         diagnosticClipLabel(lastTransitionItemIndex)
                 )
                 if (groupIsVideo(lastTransitionItemIndex) && ::playerView.isInitialized) {
-                    // Lepaskan bitmap gambar agar tidak menutupi frame video berikutnya.
+                    // Sembunyikan ImageView internal tepat saat pindah ke video. Mengubah
+                    // keepContentOnPlayerReset saja hanya mengatur shutter, bukan exo_image.
+                    hidePreviewStillImage("media-item-transition", lastTransitionItemIndex)
                     playerView.setKeepContentOnPlayerReset(false)
                 }
                 syncVideoClipProperties()
@@ -3544,6 +3549,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun groupIsVideo(index: Int): Boolean =
         playbackGroups.getOrNull(index)?.clips?.firstOrNull()?.isImage != true
+
+    private fun hidePreviewStillImage(reason: String, mediaItemIndex: Int) {
+        if (!::playerView.isInitialized) return
+        val imageLayer = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_image)
+        if (imageLayer != null) {
+            imageLayer.visibility = View.GONE
+            imageLayer.invalidate()
+            recordPlaybackDiagnostic(
+                "IMAGE_LAYER_HIDE reason=$reason item=$mediaItemIndex visibility=GONE"
+            )
+        } else {
+            recordPlaybackDiagnostic(
+                "IMAGE_LAYER_MISSING reason=$reason item=$mediaItemIndex"
+            )
+        }
+    }
 
     /** Klip timeline yang sedang berada di bawah posisi playback aktif. */
     private fun activeVideoClip(): VideoClip? {
