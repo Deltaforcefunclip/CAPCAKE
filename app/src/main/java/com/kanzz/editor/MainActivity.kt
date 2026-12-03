@@ -2985,8 +2985,10 @@ class MainActivity : AppCompatActivity() {
             audioTimelineFrame,
             LinearLayout.LayoutParams(-1, dp(136))
         )
+        // Spacer mempertahankan posisi menu utama; panel timeline ditampilkan
+        // sebagai overlay terpisah agar perubahan tinggi tidak mendorong menu.
         root.addView(
-            floatingTimelinePanel,
+            View(this),
             LinearLayout.LayoutParams(-1, dp(321))
         )
 
@@ -3021,6 +3023,12 @@ class MainActivity : AppCompatActivity() {
         // dengan sisi bawah tepat sejajar sisi atas menu utama.
         editorOverlayRoot = FrameLayout(this)
         editorOverlayRoot.addView(root, FrameLayout.LayoutParams(-1, -1))
+        editorOverlayRoot.addView(
+            floatingTimelinePanel,
+            FrameLayout.LayoutParams(-1, dp(321), Gravity.TOP).apply {
+                topMargin = previewSize
+            }
+        )
         editorOverlayRoot.addView(
             fontPickerPanel,
             FrameLayout.LayoutParams(-1, dp(420), Gravity.TOP)
@@ -7331,9 +7339,14 @@ class MainActivity : AppCompatActivity() {
         selectedOverlayVideoClipId = null
         if (::overlayVideoTracksContainer.isInitialized) {
             for (index in 0 until overlayVideoTracksContainer.childCount) {
-                (overlayVideoTracksContainer.getChildAt(index) as? OverlayVideoTrackView)?.select(null)
+                val row = overlayVideoTracksContainer.getChildAt(index)
+                // TrackView berada di child pertama wrapper FrameLayout (lock row).
+                ((row as? FrameLayout)?.getChildAt(0) as? OverlayVideoTrackView)?.select(null)
+                row.invalidate()
             }
+            overlayVideoTracksContainer.invalidate()
         }
+        if (::overlayVideoTracksScroll.isInitialized) overlayVideoTracksScroll.invalidate()
         overlaySelectionOverlay?.invalidate()
     }
 
