@@ -2364,6 +2364,18 @@ class MainActivity : AppCompatActivity() {
                         val topLimit = (floatingTimelinePanel.top - previewTop).coerceAtLeast(0)
                         floatingTimelinePanel.translationY =
                             (panelStartTranslationY + deltaY).coerceIn(-topLimit.toFloat(), 0f)
+
+                        // Pertahankan sisi bawah panel pada batas menu utama.
+                        // Ruang hitam yang terbuka menjadi area kosong timeline:
+                        // playhead memanjang dan gesture tap/pan tetap ditangani audioTimelineFrame.
+                        val expandedBy = (-floatingTimelinePanel.translationY).toInt().coerceAtLeast(0)
+                        floatingTimelinePanel.layoutParams = floatingTimelinePanel.layoutParams.apply {
+                            height = dp(321) + expandedBy
+                        }
+                        audioTimelineFrame.layoutParams = audioTimelineFrame.layoutParams.apply {
+                            height = dp(136) + expandedBy
+                        }
+                        floatingTimelinePanel.requestLayout()
                     }
                     true
                 }
