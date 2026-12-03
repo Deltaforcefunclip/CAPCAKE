@@ -3026,7 +3026,9 @@ class MainActivity : AppCompatActivity() {
         editorOverlayRoot.addView(
             floatingTimelinePanel,
             FrameLayout.LayoutParams(-1, dp(321), Gravity.TOP).apply {
-                topMargin = previewSize
+                // Preview dimulai setelah header atas (27dp + 48dp).
+                // Panel harus dimulai tepat di bawah preview, bukan menumpanginya.
+                topMargin = previewSize + dp(27 + 48)
             }
         )
         editorOverlayRoot.addView(
