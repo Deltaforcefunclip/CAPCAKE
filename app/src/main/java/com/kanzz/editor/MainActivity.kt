@@ -12693,9 +12693,12 @@ class TimelineView(
             val speed = videoClip.speed.coerceIn(0.25f, 4f)
             val previewSourceDelta = if (isLiveTrimming) (trimDeltaMs * speed).toLong() else 0L
             val previewClip = if (isLiveTrimming && trimEdge < 0) {
-                val left = previewSourceDelta.coerceIn(0L, (videoClip.durationMs - 1L).coerceAtLeast(0L))
+                val left = previewSourceDelta.coerceIn(
+                    -videoClip.sourceStartMs.coerceAtLeast(0L),
+                    (videoClip.durationMs - 1L).coerceAtLeast(0L)
+                )
                 videoClip.copy(
-                    sourceStartMs = videoClip.sourceStartMs + left,
+                    sourceStartMs = (videoClip.sourceStartMs + left).coerceAtLeast(0L),
                     durationMs = (videoClip.durationMs - left).coerceAtLeast(1L)
                 )
             } else if (isLiveTrimming && trimEdge > 0) {
@@ -12704,6 +12707,8 @@ class TimelineView(
                     .coerceIn(1L, maxDuration)
                 videoClip.copy(durationMs = newDuration)
             } else videoClip
+            // Sisi kanan clip tetap menjadi jangkar saat handle kiri digerakkan.
+            // Memperlebar clip menarik tepi kiri ke kiri; memangkas menariknya ke kanan.
             val previewClipStartMs = if (isLiveTrimming && trimEdge < 0) {
                 clipStartMs + (videoClip.timelineDurationMs - previewClip.timelineDurationMs)
             } else clipStartMs
@@ -12948,7 +12953,9 @@ class TimelineView(
                     if (trimClipId != null) {
                         moved = true
                         val delta = ((event.x - trimDownX) / pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
-                        trimDeltaMs = if (trimEdge < 0) delta.coerceAtLeast(0L) else delta
+                        // Trim kiri signed: geser handle ke kiri untuk memulihkan
+                        // bagian awal sumber, ke kanan untuk memangkasnya.
+                        trimDeltaMs = delta
                         invalidate()
                     } else {
                         if (!isDraggingClip && abs(event.x - downX) > dp(10)) {
