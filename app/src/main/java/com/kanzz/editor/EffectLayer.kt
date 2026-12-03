@@ -123,6 +123,8 @@ class EffectTrackView(
     private var dragOriginX = 0f
     private var dragOriginTimeMs = 0L
     private var longPressTriggered = false
+    private var verticalFloatingActive = false
+    private var floatingClip: TimelineFloatingClip? = null
     private val longPressRunnable = Runnable {
         if (touched != null && mode == 1) {
             longPressTriggered = true
@@ -176,17 +178,16 @@ class EffectTrackView(
             val right = controller.timeToX(clip.endTimeMs)
             if (right < 0f || left > width) return@forEach
             val rect = RectF(left, 3f * density, right.coerceAtLeast(left + 8f), height - 3f * density)
-            val floating = longPressTriggered && touched?.id == clip.id
-            if (floating) {
-                fill.setShadowLayer(8f * density, 0f, 4f * density, 0x99000000.toInt())
-                canvas.save()
-                canvas.translate(0f, -3f * density)
-                canvas.drawRoundRect(rect, 4f * density, 4f * density, fill)
-                canvas.restore()
-                fill.clearShadowLayer()
-            } else {
-                canvas.drawRoundRect(rect, 4f * density, 4f * density, fill)
+            if (verticalFloatingActive && touched?.id == clip.id) {
+                val placeholder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = 0xFF777777.toInt(); style = Paint.Style.STROKE
+                    strokeWidth = 1.5f * density
+                    pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f * density, 4f * density), 0f)
+                }
+                canvas.drawRoundRect(rect, 4f * density, 4f * density, placeholder)
+                return@forEach
             }
+            canvas.drawRoundRect(rect, 4f * density, 4f * density, fill)
             if (clip.id == selectedId) {
                 canvas.drawRoundRect(rect, 4f * density, 4f * density, border)
                 val hw = 9f * density
@@ -234,10 +235,25 @@ class EffectTrackView(
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!longPressTriggered && mode == 1 &&
-                    (abs(event.x - downX) > 8f * density || abs(event.rawY - downY) > 8f * density)
+                    abs(event.x - downX) > 8f * density
                 ) handler.removeCallbacks(longPressRunnable)
                 val clip = touched
                 if (longPressTriggered && clip != null && controller.pixelsPerMs > 0f) {
+                    val verticalDelta = event.rawY - downY
+                    val horizontalDelta = event.x - downX
+                    if (!verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
+                        abs(verticalDelta) > abs(horizontalDelta) * 0.65f
+                    ) {
+                        verticalFloatingActive = true
+                        floatingClip = TimelineFloatingClip(
+                            this,
+                            (clip.durationMs * controller.pixelsPerMs).coerceAtLeast(24f * density),
+                            (height - 6f * density).coerceAtLeast(18f * density),
+                            (downX - controller.timeToX(clip.startTimeMs)).coerceAtLeast(0f),
+                            0xFF8E63D9.toInt(), clip.effectName
+                        )
+                    }
+                    if (verticalFloatingActive) floatingClip?.update(event.rawX, event.rawY)
                     val delta = ((event.x - dragOriginX) / controller.pixelsPerMs).toLong()
                     val rawStart = (dragOriginTimeMs + delta).coerceAtLeast(0L)
                     val snap = snapTime(clip, rawStart)
@@ -248,7 +264,7 @@ class EffectTrackView(
                     if (!hasCollision(clip, finalStart)) {
                         clip.startTimeMs = finalStart
                         snapGuideTimeMs = if (finalStart == snappedStart && snap.snapped) snap.targetTimeMs else null
-                        onClipDrag(clip, event.rawY)
+                        if (verticalFloatingActive) onClipDrag(clip, event.rawY)
                     } else {
                         snapGuideTimeMs = null
                     }
@@ -300,7 +316,10 @@ class EffectTrackView(
             }
             MotionEvent.ACTION_UP -> {
                 handler.removeCallbacks(longPressRunnable)
-                if (longPressTriggered) touched?.let { onClipDropped(it, event.rawY) }
+                if (longPressTriggered) {
+                    floatingClip?.remove(); floatingClip = null
+                    touched?.let { onClipDropped(it, event.rawY) }
+                }
                 if (moved && editStarted) onChanged()
                 val tappedClip = touched
                 val isCleanTap = tappedClip != null && !longPressTriggered &&
@@ -308,6 +327,8 @@ class EffectTrackView(
                 if (isCleanTap) tappedClip?.let { onClipTapped(it) }
                 parent?.requestDisallowInterceptTouchEvent(false)
                 touched = null
+                verticalFloatingActive = false
+                floatingClip?.remove(); floatingClip = null
                 mode = 0
                 snapGuideTimeMs = null
                 invalidate()
@@ -318,6 +339,8 @@ class EffectTrackView(
                 handler.removeCallbacks(longPressRunnable)
                 parent?.requestDisallowInterceptTouchEvent(false)
                 touched = null
+                verticalFloatingActive = false
+                floatingClip?.remove(); floatingClip = null
                 mode = 0
                 snapGuideTimeMs = null
                 invalidate()

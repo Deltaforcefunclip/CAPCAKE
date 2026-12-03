@@ -69,6 +69,8 @@ class AudioTrackView(
     private var dragOriginX = 0f
     private var dragOriginTimeMs = 0L
     private var longPressTriggered = false
+    private var verticalFloatingActive = false
+    private var floatingClip: TimelineFloatingClip? = null
     private var isScrollingTimeline = false
     private var snapGuideTimeMs: Long? = null
     private var panVelocityTracker: VelocityTracker? = null
@@ -145,17 +147,16 @@ class AudioTrackView(
             val endX = controller.timeToX(clip.endTimeMs)
             if (endX < 0f || startX > width.toFloat()) return@forEach
             val rect = RectF(startX, 3f * density, endX.coerceAtLeast(startX + 4f), height - 3f * density)
-            val floating = longPressTriggered && touchedClip?.id == clip.id
-            if (floating) {
-                clipPaint.setShadowLayer(8f * density, 0f, 4f * density, 0x99000000.toInt())
-                canvas.save()
-                canvas.translate(0f, -3f * density)
-                canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
-                canvas.restore()
-                clipPaint.clearShadowLayer()
-            } else {
-                canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
+            if (verticalFloatingActive && touchedClip?.id == clip.id) {
+                val placeholder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = 0xFF777777.toInt(); style = Paint.Style.STROKE
+                    strokeWidth = 1.5f * density
+                    pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f * density, 4f * density), 0f)
+                }
+                canvas.drawRoundRect(rect, 4f * density, 4f * density, placeholder)
+                return@forEach
             }
+            canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
 
             val waveform = waveforms[clip.id]
             if (waveform != null && waveform.isNotEmpty()) {
@@ -394,6 +395,26 @@ class AudioTrackView(
 
                 // Posisi dihitung dari titik awal gesture, bukan akumulasi delta.
                 // Ini mencegah gerakan tersendat setelah jari tertahan collision.
+                val location = IntArray(2)
+                getLocationOnScreen(location)
+                val verticalDelta = event.rawY - (downY + location[1])
+                val horizontalDelta = event.x - downX
+                if (!verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
+                    abs(verticalDelta) > abs(horizontalDelta) * 0.65f
+                ) {
+                    verticalFloatingActive = true
+                    floatingClip = TimelineFloatingClip(
+                        this,
+                        (clip.durationMs * controller.pixelsPerMs).coerceAtLeast(24f * density),
+                        (height - 6f * density).coerceAtLeast(18f * density),
+                        (downX - controller.timeToX(clip.startTimeMs)).coerceAtLeast(0f),
+                        0xFF168B65.toInt(), clip.name
+                    )
+                }
+                if (verticalFloatingActive) {
+                    floatingClip?.update(event.rawX, event.rawY)
+                    invalidate()
+                }
                 val deltaMs = ((event.x - dragOriginX) / controller.pixelsPerMs).toLong()
                 val rawProposed = (dragOriginTimeMs + deltaMs).coerceAtLeast(0L)
                 val snapped = snapTime(clip, rawProposed)
@@ -433,6 +454,7 @@ class AudioTrackView(
                 panVelocityTracker = null
                 parent?.requestDisallowInterceptTouchEvent(false)
                 if (longPressTriggered) {
+                    floatingClip?.remove(); floatingClip = null
                     touchedClip?.let { onClipDropped(it, event.rawY) }
                 }
                 if (trimUndoStarted) {
@@ -445,6 +467,8 @@ class AudioTrackView(
                 if (isCleanTap) tappedClip?.let { onClipTapped(it) }
                 isScrollingTimeline = false
                 longPressTriggered = false
+                verticalFloatingActive = false
+                floatingClip?.remove(); floatingClip = null
                 touchedClip = null
                 gestureMode = 0
                 trimUndoStarted = false
@@ -462,6 +486,8 @@ class AudioTrackView(
                 handler.removeCallbacks(longPressRunnable)
                 isScrollingTimeline = false
                 longPressTriggered = false
+                verticalFloatingActive = false
+                floatingClip?.remove(); floatingClip = null
                 parent?.requestDisallowInterceptTouchEvent(false)
                 touchedClip = null
                 gestureMode = 0

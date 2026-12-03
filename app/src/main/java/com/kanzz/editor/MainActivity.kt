@@ -7857,22 +7857,8 @@ class MainActivity : AppCompatActivity() {
                 },
                 onEditStarted = { pushUndoSnapshot() },
                 onChanged = { saveCurrentProject(); invalidateEffectTrackViews() },
-                onClipDrag = { clip, rawY ->
-                    val targetLane = (0 until thisEffectTracksContainer.childCount)
-                        .mapNotNull { index ->
-                            val targetView = thisEffectTracksContainer.getChildAt(index)
-                            val location = IntArray(2)
-                            targetView.getLocationOnScreen(location)
-                            val center = location[1] + targetView.height / 2f
-                            Triple(index, kotlin.math.abs(rawY - center), center)
-                        }.minByOrNull { it.second }?.first
-                    if (targetLane != null && targetLane != clip.trackIndex &&
-                        effectClipManager.canMoveToLane(clip, targetLane)) {
-                        if (!effectDragUndoSaved) { pushUndoSnapshot(); effectDragUndoSaved = true }
-                        effectClipManager.moveClipToLane(clip.id, targetLane)
-                        selectedEffectClipId = clip.id
-                        invalidateEffectTrackViews()
-                    }
+                onClipDrag = { _, _ ->
+                    if (!effectDragUndoSaved) { pushUndoSnapshot(); effectDragUndoSaved = true }
                 },
                 onClipDropped = { clip, rawY ->
                     val lastLaneView = (0 until thisEffectTracksContainer.childCount).lastOrNull()
@@ -7880,9 +7866,18 @@ class MainActivity : AppCompatActivity() {
                     val lastLocation = IntArray(2)
                     lastLaneView?.getLocationOnScreen(lastLocation)
                     val below = lastLaneView != null && rawY > lastLocation[1] + lastLaneView.height + dp(6)
-                    if (below) {
-                        if (!effectDragUndoSaved) pushUndoSnapshot()
-                        effectClipManager.moveClipToNewBottomLane(clip.id)
+                    val targetLane = (0 until thisEffectTracksContainer.childCount).mapNotNull { index ->
+                        val row = thisEffectTracksContainer.getChildAt(index)
+                        val location = IntArray(2); row.getLocationOnScreen(location)
+                        Triple(index, kotlin.math.abs(rawY - (location[1] + row.height / 2f)), location[1])
+                    }.minByOrNull { it.second }?.first
+                    val canDrop = below || (targetLane != null && targetLane != clip.trackIndex &&
+                        effectClipManager.canMoveToLane(clip, targetLane))
+                    if (canDrop && !effectDragUndoSaved) pushUndoSnapshot()
+                    when {
+                        below -> effectClipManager.moveClipToNewBottomLane(clip.id)
+                        targetLane != null && targetLane != clip.trackIndex ->
+                            effectClipManager.moveClipToLane(clip.id, targetLane)
                     }
                     effectClipManager.compactLanes()
                     selectedEffectClipId = clip.id
@@ -7972,17 +7967,23 @@ class MainActivity : AppCompatActivity() {
                     invalidateTextTrackViews()
                 },
                 onClipDropped = { clip, rawY ->
-                    val lastLaneView = (0 until thisTextTracksContainer.childCount)
-                        .lastOrNull()
+                    val lastLaneView = (0 until thisTextTracksContainer.childCount).lastOrNull()
                         ?.let { thisTextTracksContainer.getChildAt(it) }
                     val lastLocation = IntArray(2)
                     lastLaneView?.getLocationOnScreen(lastLocation)
-                    val droppedBelowLastLane = lastLaneView != null &&
-                        rawY > lastLocation[1] + lastLaneView.height + dp(6)
-
-                    if (droppedBelowLastLane) {
-                        if (!textDragUndoSaved) pushUndoSnapshot()
-                        textClipManager.moveClipToNewBottomLane(clip.id)
+                    val below = lastLaneView != null && rawY > lastLocation[1] + lastLaneView.height + dp(6)
+                    val targetLane = (0 until thisTextTracksContainer.childCount).mapNotNull { index ->
+                        val row = thisTextTracksContainer.getChildAt(index)
+                        val location = IntArray(2); row.getLocationOnScreen(location)
+                        Triple(index, kotlin.math.abs(rawY - (location[1] + row.height / 2f)), location[1])
+                    }.minByOrNull { it.second }?.first
+                    val canDrop = below || (targetLane != null && targetLane != clip.trackIndex &&
+                        textClipManager.canMoveToLane(clip, targetLane))
+                    if (canDrop && !textDragUndoSaved) pushUndoSnapshot()
+                    when {
+                        below -> textClipManager.moveClipToNewBottomLane(clip.id)
+                        targetLane != null && targetLane != clip.trackIndex ->
+                            textClipManager.moveClipToLane(clip.id, targetLane)
                     }
                     textClipManager.compactLanes()
                     selectedTextClipId = clip.id
@@ -7992,30 +7993,8 @@ class MainActivity : AppCompatActivity() {
                     updateTextPreview()
                     updateToolMenu()
                 },
-                onClipDrag = { clip, rawY ->
-                    val targetLane = (0 until thisTextTracksContainer.childCount)
-                        .mapNotNull { index ->
-                            val targetView = thisTextTracksContainer.getChildAt(index)
-                            val location = IntArray(2)
-                            targetView.getLocationOnScreen(location)
-                            val center = location[1] + targetView.height / 2f
-                            Triple(index, kotlin.math.abs(rawY - center), center)
-                        }
-                        .minByOrNull { it.second }
-                        ?.first
-                    if (targetLane != null && targetLane != clip.trackIndex &&
-                        textClipManager.canMoveToLane(clip, targetLane)) {
-                        if (!textDragUndoSaved) {
-                            pushUndoSnapshot()
-                            textDragUndoSaved = true
-                        }
-                        textClipManager.moveClipToLane(clip.id, targetLane)
-                        selectedTextClipId = clip.id
-                        for (i in 0 until thisTextTracksContainer.childCount) {
-                            ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(clip.id)
-                        }
-                        invalidateTextTrackViews()
-                    }
+                onClipDrag = { _, _ ->
+                    if (!textDragUndoSaved) { pushUndoSnapshot(); textDragUndoSaved = true }
                 },
                 mainVideoSnapTargets = { videoClipManager.clips.flatMap { listOf(it.timelineStartMs, it.timelineEndMs) } }
             )

@@ -136,6 +136,8 @@ class TextTrackView(
     private var originStart = 0L
     private var originDuration = 0L
     private var longPressTriggered = false
+    private var verticalFloatingActive = false
+    private var floatingClip: TimelineFloatingClip? = null
     private var isScrollingTimeline = false
     private var snapGuideTimeMs: Long? = null
     private var panVelocityTracker: VelocityTracker? = null
@@ -227,17 +229,16 @@ class TextTrackView(
             val right = controller.timeToX(clip.endTimeMs)
             if (right < 0f || left > width) return@forEach
             val rect = RectF(left, 3f * density, right.coerceAtLeast(left + 8f), height - 3f * density)
-            val floating = longPressTriggered && touched?.id == clip.id
-            if (floating) {
-                clipPaint.setShadowLayer(8f * density, 0f, 4f * density, 0x99000000.toInt())
-                canvas.save()
-                canvas.translate(0f, -3f * density)
-                canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
-                canvas.restore()
-                clipPaint.clearShadowLayer()
-            } else {
-                canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
+            if (verticalFloatingActive && touched?.id == clip.id) {
+                val placeholder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = 0xFF777777.toInt(); style = Paint.Style.STROKE
+                    strokeWidth = 1.5f * density
+                    pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f * density, 4f * density), 0f)
+                }
+                canvas.drawRoundRect(rect, 4f * density, 4f * density, placeholder)
+                return@forEach
             }
+            canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
             if (clip.id == selectedId) {
                 canvas.drawRoundRect(rect, 4f * density, 4f * density, outlinePaint)
                 val handleW = 11f * density
@@ -352,6 +353,23 @@ class TextTrackView(
                     invalidate()
                     return true
                 }
+                val location = IntArray(2)
+                getLocationOnScreen(location)
+                val verticalDelta = event.rawY - (downY + location[1])
+                val horizontalDelta = event.x - downX
+                if (!verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
+                    abs(verticalDelta) > abs(horizontalDelta) * 0.65f
+                ) {
+                    verticalFloatingActive = true
+                    floatingClip = TimelineFloatingClip(
+                        this,
+                        (clip.durationMs * controller.pixelsPerMs).coerceAtLeast(24f * density),
+                        (height - 6f * density).coerceAtLeast(18f * density),
+                        (downX - controller.timeToX(clip.startTimeMs)).coerceAtLeast(0f),
+                        0xFFE5674E.toInt(), clip.text
+                    )
+                }
+                if (verticalFloatingActive) floatingClip?.update(event.rawX, event.rawY)
                 val deltaMs = ((event.x - dragOriginX) / controller.pixelsPerMs).toLong()
                 val rawStart = (dragOriginTimeMs + deltaMs).coerceAtLeast(0L)
                 val snap = snapTime(clip, rawStart)
@@ -362,7 +380,7 @@ class TextTrackView(
                     clip.startTimeMs = proposed
                     snapGuideTimeMs = if (useSnap) snap.targetTimeMs else null
                     onChanged()
-                    onClipDrag(clip, event.rawY)
+                    if (verticalFloatingActive) onClipDrag(clip, event.rawY)
                 } else {
                     snapGuideTimeMs = null
                 }
@@ -381,6 +399,7 @@ class TextTrackView(
                 panVelocityTracker = null
                 parent?.requestDisallowInterceptTouchEvent(false)
                 if (longPressTriggered) {
+                    floatingClip?.remove(); floatingClip = null
                     touched?.let { onClipDropped(it, event.rawY) }
                 } else if (!isScrollingTimeline && touched != null) {
                     // Perubahan trim sudah diterapkan langsung selama jari bergerak.
@@ -392,6 +411,8 @@ class TextTrackView(
                 if (isCleanTap) tappedClip?.let { onClipTapped(it) }
                 isScrollingTimeline = false
                 longPressTriggered = false
+                verticalFloatingActive = false
+                floatingClip?.remove(); floatingClip = null
                 touched = null
                 snapGuideTimeMs = null
                 invalidate()
@@ -407,6 +428,8 @@ class TextTrackView(
                 handler.removeCallbacks(longPressRunnable)
                 isScrollingTimeline = false
                 longPressTriggered = false
+                verticalFloatingActive = false
+                floatingClip?.remove(); floatingClip = null
                 parent?.requestDisallowInterceptTouchEvent(false)
                 touched = null
                 snapGuideTimeMs = null
