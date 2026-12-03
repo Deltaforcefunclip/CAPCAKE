@@ -3221,10 +3221,16 @@ class MainActivity : AppCompatActivity() {
                     "TRANSITION item=$lastTransitionItemIndex reason=$reason " +
                         diagnosticClipLabel(lastTransitionItemIndex)
                 )
-                if (groupIsVideo(lastTransitionItemIndex) && ::playerView.isInitialized) {
-                    // Pertahankan gambar yang sedang tampil sampai frame video pertama
-                    // benar-benar dirender; menyembunyikan di sini menyebabkan preview hitam.
-                    playerView.setKeepContentOnPlayerReset(true)
+                if (::playerView.isInitialized) {
+                    if (groupIsVideo(lastTransitionItemIndex)) {
+                        // Jangan sembunyikan gambar lama di sini. Tunggu FIRST_FRAME.
+                        playerView.setKeepContentOnPlayerReset(true)
+                    } else {
+                        // hidePreviewStillImage() menyetel exo_image ke GONE setelah video
+                        // pertama dirender. Pulihkan layer sebelum item gambar berikutnya
+                        // mulai dirender agar ImageRenderer dapat menampilkannya kembali.
+                        showPreviewStillImage("image-item-transition", lastTransitionItemIndex)
+                    }
                 }
                 syncVideoClipProperties()
             }
@@ -3555,6 +3561,23 @@ class MainActivity : AppCompatActivity() {
 
     private fun groupIsVideo(index: Int): Boolean =
         playbackGroups.getOrNull(index)?.clips?.firstOrNull()?.isImage != true
+
+    private fun showPreviewStillImage(reason: String, mediaItemIndex: Int) {
+        if (!::playerView.isInitialized) return
+        val imageLayer = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_image)
+        if (imageLayer != null) {
+            imageLayer.visibility = View.VISIBLE
+            imageLayer.alpha = 1f
+            imageLayer.invalidate()
+            recordPlaybackDiagnostic(
+                "IMAGE_LAYER_SHOW reason=$reason item=$mediaItemIndex visibility=VISIBLE"
+            )
+        } else {
+            recordPlaybackDiagnostic(
+                "IMAGE_LAYER_MISSING reason=$reason item=$mediaItemIndex"
+            )
+        }
+    }
 
     private fun hidePreviewStillImage(reason: String, mediaItemIndex: Int) {
         if (!::playerView.isInitialized) return
