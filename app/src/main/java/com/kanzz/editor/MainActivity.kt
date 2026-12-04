@@ -4640,7 +4640,7 @@ class MainActivity : AppCompatActivity() {
 
                     "Atur" -> {
                         effectClipManager.find(selectedEffectClipId)?.let { clip ->
-                            if (clip.effectName == "Cahaya Lembut") showEffectPanel()
+                            if (clip.effectName in setOf("Cahaya Lembut", "Guncang", "Chrome Blur")) showEffectPanel()
                             else showMessage("Pengaturan ${clip.effectName} belum tersedia.")
                         }
                     }
@@ -5191,7 +5191,7 @@ class MainActivity : AppCompatActivity() {
     ): List<androidx.media3.common.Effect> {
         if (!isVisualGroupAbove("EFFECT", "OVERLAY")) return emptyList()
         return effectClipManager.clips.mapNotNull { effectClip ->
-            if (effectClip.effectName != "Black & White" && effectClip.effectName != "Cahaya Lembut") return@mapNotNull null
+            if (effectClip.effectName !in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur")) return@mapNotNull null
             if (effectClip.intensity * effectClip.opacity <= 0.001f) return@mapNotNull null
             val overlapStart = maxOf(effectClip.startTimeMs, clip.startTimeMs)
             val overlapEnd = minOf(effectClip.endTimeMs, clip.endTimeMs)
@@ -5205,7 +5205,13 @@ class MainActivity : AppCompatActivity() {
                 warmth = effectClip.warmth,
                 startTimeUs = startUs,
                 endTimeUs = endUs,
-                effectMode = if (effectClip.effectName == "Black & White") 1f else 2f,
+                effectMode = when (effectClip.effectName) {
+                    "Black & White" -> 1f
+                    "Cahaya Lembut" -> 2f
+                    "Guncang" -> 3f
+                    "Chrome Blur" -> 4f
+                    else -> 0f
+                },
                 softFocus = effectClip.softFocus
             )
         }
@@ -5219,20 +5225,23 @@ class MainActivity : AppCompatActivity() {
     private fun updateDreamyPreviewOverlay() {
         val position = if (::timelineController.isInitialized) currentTimelinePosition() else 0L
         val activeEffect = effectClipManager.clips.firstOrNull {
-            (it.effectName == "Black & White" || it.effectName == "Cahaya Lembut") &&
+            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur") &&
                 position >= it.startTimeMs && position < it.endTimeMs
         }
         val strength = ((activeEffect?.intensity ?: 0f) *
             (activeEffect?.opacity ?: 0f)).coerceIn(0f, 1f)
 
-        // Mode 1 = Black & White, mode 2 = Cahaya Lembut.
+        // Mode 1 = BW, 2 = Cahaya Lembut, 3 = Guncang, 4 = Chrome Blur.
         dreamyPreviewState.intensity = strength
+        dreamyPreviewState.effectTimeSeconds = activeEffect?.let { ((position - it.startTimeMs).coerceAtLeast(0L) / 1000f) } ?: 0f
         dreamyPreviewState.glowSpread = activeEffect?.glowSpread?.coerceIn(0f, 1f) ?: 0.35f
         dreamyPreviewState.warmth = activeEffect?.warmth?.coerceIn(0f, 1f) ?: 0.5f
         dreamyPreviewState.softFocus = activeEffect?.softFocus?.coerceIn(0f, 1f) ?: 0.35f
         dreamyPreviewState.effectMode = when (activeEffect?.effectName) {
             "Black & White" -> 1f
             "Cahaya Lembut" -> 2f
+            "Guncang" -> 3f
+            "Chrome Blur" -> 4f
             else -> 0f
         }
         // Ambil clip langsung dari PlaybackGroup/clock sumber aktif.
@@ -5343,7 +5352,7 @@ class MainActivity : AppCompatActivity() {
         if (amount > 0.001f) listOf(buildDreamyColorMatrix(amount)) else emptyList()
 
     private fun showEffectPicker() {
-        val options = listOf("Cahaya Lembut", "Vintage", "Black & White", "Warm", "Cool")
+        val options = listOf("Guncang", "Chrome Blur", "Cahaya Lembut", "Black & White")
         var chosen = options.first()
         val dialog = android.app.Dialog(this)
         val root = LinearLayout(this).apply {
@@ -5372,7 +5381,7 @@ class MainActivity : AppCompatActivity() {
                 effectName = chosen,
                 startTimeMs = currentTimelinePosition(),
                 durationMs = 2000L,
-                intensity = if (chosen == "Black & White") 1f else 0.45f
+                intensity = if (chosen == "Black & White") 1f else 0.65f
             )
             effectClipManager.add(clip)
             selectedEffectClipId = clip.id
@@ -5846,8 +5855,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showEffectPanel() {
         val clip = effectClipManager.find(selectedEffectClipId)
-        if (clip == null || clip.effectName != "Cahaya Lembut") {
-            showMessage("Pilih klip Cahaya Lembut terlebih dahulu.")
+        if (clip == null || clip.effectName !in setOf("Cahaya Lembut", "Guncang", "Chrome Blur")) {
+            showMessage("Pilih klip Guncang, Chrome Blur, atau Cahaya Lembut terlebih dahulu.")
             return
         }
         val panel = LinearLayout(this).apply {
@@ -5856,10 +5865,14 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.rgb(19, 19, 19))
         }
         panel.addView(TextView(this).apply {
-            text = if (clip.effectName == "Cahaya Lembut") "CAHAYA LEMBUT" else "DREAMY"; textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+            text = clip.effectName.uppercase(); textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
         })
         panel.addView(TextView(this).apply {
-            text = if (clip.effectName == "Cahaya Lembut") "Atur sebaran cahaya, kelembutan, dan warna." else "Atur kekuatan glow dan karakter warna klip ini."
+            text = when (clip.effectName) {
+                "Guncang" -> "Atur kekuatan guncangan kamera."
+                "Chrome Blur" -> "Atur kekuatan pemisahan warna dan blur."
+                else -> "Atur sebaran cahaya, kelembutan, dan warna."
+            }
             textSize = 11f; setTextColor(Color.LTGRAY); setPadding(0, dp(5), 0, dp(12))
         })
         fun addSlider(title: String, initial: Float, onValue: (Float) -> Unit) {
@@ -5891,9 +5904,14 @@ class MainActivity : AppCompatActivity() {
         val oldWarmth = clip.warmth
         val oldSoftFocus = clip.softFocus
         addSlider("Intensity", clip.intensity) { clip.intensity = it }
-        addSlider(if (clip.effectName == "Cahaya Lembut") "Light Spread" else "Glow Spread", clip.glowSpread) { clip.glowSpread = it }
-        addSlider("Tone / Warmth", clip.warmth) { clip.warmth = it }
-        addSlider("Soft Focus / Blur", clip.softFocus) { clip.softFocus = it }
+        if (clip.effectName == "Cahaya Lembut") {
+            addSlider("Light Spread", clip.glowSpread) { clip.glowSpread = it }
+            addSlider("Tone / Warmth", clip.warmth) { clip.warmth = it }
+            addSlider("Soft Focus / Blur", clip.softFocus) { clip.softFocus = it }
+        } else if (clip.effectName == "Chrome Blur") {
+            addSlider("Pemisahan Chrome", clip.glowSpread) { clip.glowSpread = it }
+            addSlider("Blur", clip.softFocus) { clip.softFocus = it }
+        } else addSlider("Kekuatan Guncangan", clip.intensity) { clip.intensity = it }
         val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
             .setView(panel).setNegativeButton("BATAL", null)
             .setPositiveButton("SELESAI", null).create()
@@ -6776,6 +6794,8 @@ class MainActivity : AppCompatActivity() {
         state.effectMode = when (activeEffect?.effectName) {
             "Black & White" -> 1f
             "Cahaya Lembut" -> 2f
+            "Guncang" -> 3f
+            "Chrome Blur" -> 4f
             else -> 0f
         }
     }
@@ -11328,9 +11348,7 @@ class MainActivity : AppCompatActivity() {
                                 if (glSourcePart != null) {
                                     glSourcePart.mappedEffects.forEach { mapped ->
                                         val effectClip = mapped.sourceEffect
-                                        if (effectClip.effectName == "Black & White" ||
-                                            effectClip.effectName == "Cahaya Lembut"
-                                        ) {
+                                        if (effectClip.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur")) {
                                             add(
                                                 DreamyGlEffect(
                                                     intensity = effectClip.intensity * effectClip.opacity,
@@ -11338,7 +11356,13 @@ class MainActivity : AppCompatActivity() {
                                                     warmth = effectClip.warmth,
                                                     startTimeUs = mapped.localStartMs * 1000L,
                                                     endTimeUs = mapped.localEndMs * 1000L,
-                                                    effectMode = if (effectClip.effectName == "Black & White") 1f else 2f,
+                                                    effectMode = when (effectClip.effectName) {
+                    "Black & White" -> 1f
+                    "Cahaya Lembut" -> 2f
+                    "Guncang" -> 3f
+                    "Chrome Blur" -> 4f
+                    else -> 0f
+                },
                                                     softFocus = effectClip.softFocus
                                                 )
                                             )
@@ -11351,7 +11375,7 @@ class MainActivity : AppCompatActivity() {
                                         effectTimelineStartMs + clip.timelineDurationMs
                                     effectClipManager.clips
                                         .filter {
-                                            (it.effectName == "Black & White" || it.effectName == "Cahaya Lembut") &&
+                                            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur") &&
                                                 it.intensity * it.opacity > 0.001f
                                         }
                                         .forEach { effectClip ->
@@ -11371,6 +11395,8 @@ class MainActivity : AppCompatActivity() {
                                                         effectMode = when (effectClip.effectName) {
                                                             "Black & White" -> 1f
                                                             "Cahaya Lembut" -> 2f
+                                                            "Guncang" -> 3f
+                                                            "Chrome Blur" -> 4f
                                                             else -> 0f
                                                         },
                                                         softFocus = effectClip.softFocus
