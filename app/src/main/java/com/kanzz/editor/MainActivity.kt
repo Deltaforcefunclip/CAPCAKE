@@ -6751,8 +6751,8 @@ class MainActivity : AppCompatActivity() {
         val relevantEffects = if (isVisualGroupAbove("EFFECT", "OVERLAY")) {
             effectClipManager.clips
                 .filter {
-                    (it.effectName == "Black & White" || it.effectName == "Cahaya Lembut") &&
-                        it.intensity * it.opacity > 0.001f &&
+                    it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur") &&
+                        it.intensity * it.opacity > 0.001f
                         it.startTimeMs < clip.endTimeMs && it.endTimeMs > clip.startTimeMs
                 }
                 .sortedWith(compareBy<EffectClip> { it.trackIndex }.thenBy { it.startTimeMs })
@@ -6774,7 +6774,7 @@ class MainActivity : AppCompatActivity() {
         val activeEffect = if (isVisualGroupAbove("EFFECT", "OVERLAY")) {
             effectClipManager.clips
                 .filter {
-                    (it.effectName == "Black & White" || it.effectName == "Cahaya Lembut") &&
+                    it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur") &&
                         timelinePositionMs >= it.startTimeMs &&
                         timelinePositionMs < it.endTimeMs &&
                         timelinePositionMs >= clip.startTimeMs &&
@@ -6788,6 +6788,7 @@ class MainActivity : AppCompatActivity() {
         // Ini tetap akurat untuk klip yang dipotong dari sourceStartMs tertentu.
         state.intensity = ((activeEffect?.intensity ?: 0f) *
             (activeEffect?.opacity ?: 0f)).coerceIn(0f, 1f)
+        state.effectTimeSeconds = activeEffect?.let { ((timelinePositionMs - it.startTimeMs).coerceAtLeast(0L) / 1000f) } ?: 0f
         state.glowSpread = activeEffect?.glowSpread?.coerceIn(0f, 1f) ?: 0.35f
         state.warmth = activeEffect?.warmth?.coerceIn(0f, 1f) ?: 0.5f
         state.softFocus = activeEffect?.softFocus?.coerceIn(0f, 1f) ?: 0.35f
