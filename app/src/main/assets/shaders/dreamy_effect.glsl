@@ -258,7 +258,7 @@ void main() {
         float power = clamp(uIntensity, 0.0, 1.0);
         float lengthControl = clamp(uSoftFocus, 0.0, 1.0);
         float speedControl = clamp(uWarmth, 0.0, 1.0);
-        float focusControl = clamp(uGlowSpread, 0.0, 1.0);
+        float focusControl = clamp((uBlurRadius - 0.001) / 0.014, 0.0, 1.0);
 
         // Slider Area Fokus: nilai tinggi menjaga area tengah lebih luas dan tegas.
         float focusRadius = mix(0.30, 0.68, focusControl);
