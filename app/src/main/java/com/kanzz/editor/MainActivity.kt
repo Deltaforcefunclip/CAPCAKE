@@ -9589,7 +9589,7 @@ class MainActivity : AppCompatActivity() {
 
             audioTrackViews[lane.id] = trackView
             trackView.selectClip(selectedAudioClipId)
-            audioTracksContainer.addView(createLayerLockRow(trackView, layerLockKey("AUDIO", lane.id), dp(32)), LinearLayout.LayoutParams(-1, dp(32)))
+            audioTracksContainer.addView(createLayerLockRow(trackView, layerLockKey("AUDIO", lane.id), dp(36)), LinearLayout.LayoutParams(-1, dp(36)))
         }
         // Muat pola amplitudo audio di background agar UI tidak tersendat.
         audioClipManager.clips.forEach { clip ->

@@ -297,7 +297,7 @@ class AudioTrackView(
                 panVelocityTracker?.recycle()
                 panVelocityTracker = VelocityTracker.obtain().also { it.addMovement(event) }
                 downX = event.x
-                downY = event.y
+                downY = event.rawY
                 lastTouchX = event.x
                 longPressTriggered = false
                 isScrollingTimeline = false
@@ -395,9 +395,7 @@ class AudioTrackView(
 
                 // Posisi dihitung dari titik awal gesture, bukan akumulasi delta.
                 // Ini mencegah gerakan tersendat setelah jari tertahan collision.
-                val location = IntArray(2)
-                getLocationOnScreen(location)
-                val verticalDelta = event.rawY - (downY + location[1])
+                val verticalDelta = event.rawY - downY
                 val horizontalDelta = event.x - downX
                 if (!verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
                     abs(verticalDelta) > abs(horizontalDelta) * 0.65f
