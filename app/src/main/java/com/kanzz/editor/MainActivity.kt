@@ -9896,7 +9896,7 @@ class MainActivity : AppCompatActivity() {
         }
         val seek = SeekBar(this).apply {
             max = 200
-            progress = (100 + 50.0 * (Math.ln(oldSpeed.toDouble()) / Math.ln(2.0)))
+            progress = (100 + 50.0 * (kotlin.math.ln(oldSpeed.toDouble()) / kotlin.math.ln(2.0)))
                 .toInt().coerceIn(0, max)
             progressTintList = android.content.res.ColorStateList.valueOf(accent)
             thumbTintList = android.content.res.ColorStateList.valueOf(accent)
@@ -9948,7 +9948,7 @@ class MainActivity : AppCompatActivity() {
                 val proposedEnd = clip.startTimeMs + newDuration
                 val sourceLane = audioClipManager.lanes.firstOrNull { lane ->
                     lane.clips.any { it.id == clip.id }
-                } ?: return@setOnShowListener
+                } ?: return@setOnClickListener
 
                 pushUndoSnapshot()
                 val currentLaneFits = sourceLane.clips.none { other ->
