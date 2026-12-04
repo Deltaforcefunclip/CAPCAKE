@@ -212,12 +212,38 @@ void main() {
     float focus = clamp(uSoftFocus, 0.0, 1.0);
 
     if (uEffectMode > 3.5 && uEffectMode < 4.5) {
-        vec2 chromaOffset = vec2(0.002 + focus * 0.004 + strength * 0.006) * (vTextureCoord - vec2(0.5));
-        float red = texture2D(sTexture, clamp(sampleCoord + chromaOffset, 0.0, 1.0)).r;
-        float blue = texture2D(sTexture, clamp(sampleCoord - chromaOffset, 0.0, 1.0)).b;
-        vec3 chrome = vec3(red, blurred.g, blue);
-        vec3 result = mix(original.rgb, chrome, strength * 0.9);
-        result = mix(result, blurred, focus * strength * 0.55);
+        // Chromatic Radial Zoom Blur:
+        // pusat tetap relatif tajam, sedangkan blur dan pecahan RGB
+        // memanjang mengikuti arah radial menuju/menjauhi tepi frame.
+        vec2 radial = vTextureCoord - vec2(0.5);
+        float radius = length(radial);
+        vec2 direction = radius > 0.0001 ? radial / radius : vec2(0.0, 0.0);
+        float edgeMask = smoothstep(0.04, 0.72, radius);
+        float zoomAmount = strength * (0.002 + focus * 0.010) * edgeMask;
+
+        // Tarikan radial ringan membuat tepi terasa seperti zoom cepat.
+        vec2 radialCoord = clamp(sampleCoord - direction * zoomAmount, 0.0, 1.0);
+        float blurAmount = clamp(focus, 0.0, 1.0) * strength * edgeMask;
+        vec2 blurStep = direction * (0.002 + focus * 0.018) * strength;
+
+        vec3 radialBlur = texture2D(sTexture, radialCoord).rgb * 0.24;
+        radialBlur += texture2D(sTexture, clamp(radialCoord - blurStep * 0.35, 0.0, 1.0)).rgb * 0.18;
+        radialBlur += texture2D(sTexture, clamp(radialCoord - blurStep * 0.70, 0.0, 1.0)).rgb * 0.16;
+        radialBlur += texture2D(sTexture, clamp(radialCoord - blurStep, 0.0, 1.0)).rgb * 0.14;
+        radialBlur += texture2D(sTexture, clamp(radialCoord - blurStep * 1.35, 0.0, 1.0)).rgb * 0.12;
+        radialBlur += texture2D(sTexture, clamp(radialCoord + blurStep * 0.45, 0.0, 1.0)).rgb * 0.10;
+        radialBlur += texture2D(sTexture, clamp(radialCoord + blurStep * 0.90, 0.0, 1.0)).rgb * 0.06;
+
+        // RGB split mengikuti arah radial; makin kuat di pinggir frame.
+        float chromaAmount = (0.001 + uBlurRadius * 0.42) * edgeMask;
+        vec2 chromaOffset = direction * chromaAmount;
+        float red = texture2D(sTexture, clamp(radialCoord + chromaOffset, 0.0, 1.0)).r;
+        float green = texture2D(sTexture, radialCoord).g;
+        float blue = texture2D(sTexture, clamp(radialCoord - chromaOffset, 0.0, 1.0)).b;
+        vec3 chromatic = vec3(red, green, blue);
+
+        vec3 result = mix(original.rgb, radialBlur, blurAmount * 0.82);
+        result = mix(result, chromatic, strength * (0.35 + edgeMask * 0.55));
         gl_FragColor = vec4(clamp(result, 0.0, 1.0), original.a);
         return;
     }
