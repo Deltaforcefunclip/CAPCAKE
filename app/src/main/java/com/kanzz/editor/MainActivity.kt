@@ -3514,7 +3514,9 @@ class MainActivity : AppCompatActivity() {
                 .setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
                         .setStartPositionMs(clip.sourceStartMs.coerceAtLeast(0L))
-                        .setEndPositionMs((clip.sourceStartMs + clip.durationMs).coerceAtLeast(clip.sourceStartMs + 1L))
+                        .setEndPositionMs((clip.sourceStartMs +
+                                            (clip.durationMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
+                                            .coerceAtLeast(clip.sourceStartMs + 1L))
                         .build()
                 )
                 .build()
@@ -6859,7 +6861,9 @@ class MainActivity : AppCompatActivity() {
                     itemBuilder.setClippingConfiguration(
                         MediaItem.ClippingConfiguration.Builder()
                             .setStartPositionMs(clip.sourceStartMs.coerceAtLeast(0L))
-                            .setEndPositionMs((clip.sourceStartMs + clip.durationMs).coerceAtLeast(clip.sourceStartMs + 1L))
+                            .setEndPositionMs((clip.sourceStartMs +
+                                            (clip.durationMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
+                                            .coerceAtLeast(clip.sourceStartMs + 1L))
                             .build()
                     )
                 }
@@ -9890,7 +9894,11 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Terapkan") { _, _ ->
                 pushUndoSnapshot()
                 clip.speed = (0.25f + seek.progress / 100f).coerceIn(0.25f, 3.25f)
-                audioPlayers[clip.id]?.playbackParameters = PlaybackParameters(clip.speed)
+                // Kecepatan mengubah rentang sumber yang harus dibaca. Buat ulang
+                // player agar batas trim dan playbackParameters selalu sejalan.
+                audioPlayers.remove(clip.id)?.release()
+                audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
+                syncAudioPlayback()
                 saveCurrentProject()
             }
             .show()
@@ -10154,7 +10162,9 @@ class MainActivity : AppCompatActivity() {
                         .setClippingConfiguration(
                             MediaItem.ClippingConfiguration.Builder()
                                 .setStartPositionMs(clip.sourceStartMs.coerceAtLeast(0L))
-                                .setEndPositionMs((clip.sourceStartMs + clip.durationMs).coerceAtLeast(1L))
+                                .setEndPositionMs((clip.sourceStartMs +
+                                    (clip.durationMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
+                                    .coerceAtLeast(clip.sourceStartMs + 1L))
                                 .build()
                         )
                         .build()
@@ -11994,7 +12004,8 @@ class MainActivity : AppCompatActivity() {
                                 MediaItem.ClippingConfiguration.Builder()
                                     .setStartPositionMs(clip.sourceStartMs.coerceAtLeast(0L))
                                     .setEndPositionMs(
-                                        (clip.sourceStartMs + clip.durationMs)
+                                        (clip.sourceStartMs +
+                                            (clip.durationMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
                                             .coerceAtLeast(clip.sourceStartMs + 1L)
                                     )
                                     .build()

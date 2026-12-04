@@ -96,7 +96,7 @@ class AudioClipManager {
             startTimeMs = playheadMs,
             durationMs = secondDuration,
             filePath = clip.filePath,
-            sourceStartMs = clip.sourceStartMs + firstDuration,
+            sourceStartMs = clip.sourceStartMs + (firstDuration * clip.speed.coerceIn(0.25f, 4f)).toLong(),
             name = clip.name,
             volume = clip.volume,
             speed = clip.speed,
@@ -120,14 +120,16 @@ class AudioClipManager {
         val difference = newStartMs - clip.startTimeMs
         clip.startTimeMs = newStartMs
         clip.durationMs -= difference
-        clip.sourceStartMs += difference
+        clip.sourceStartMs += (difference * clip.speed.coerceIn(0.25f, 4f)).toLong()
         return true
     }
 
     fun trimEnd(clipId: String, newEndMs: Long): Boolean {
         val clip = clips.find { it.id == clipId } ?: return false
         if (newEndMs <= clip.startTimeMs || newEndMs >= clip.endTimeMs) return false
-        clip.durationMs = newEndMs - clip.startTimeMs
+        val maxTimelineDuration = ((clip.sourceDurationMs - clip.sourceStartMs).coerceAtLeast(0L) /
+            clip.speed.coerceIn(0.25f, 4f)).toLong()
+        clip.durationMs = (newEndMs - clip.startTimeMs).coerceAtMost(maxTimelineDuration)
         return true
     }
 }

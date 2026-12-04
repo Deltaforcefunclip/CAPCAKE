@@ -158,15 +158,30 @@ class AudioTrackView(
                 // so short and long clips keep the same waveform visual language.
                 val baselineY = rect.bottom - 3f * density
                 val maxWaveHeight = (rect.height() * 0.52f).coerceAtLeast(2f * density)
+                // Waveform disimpan untuk seluruh sumber audio. Trim hanya mengubah
+                // rentang sumber yang terlihat, bukan merentangkan ulang bentuk gelombang.
+                val sourceDuration = clip.sourceDurationMs.coerceAtLeast(1L)
+                val speed = clip.speed.coerceIn(0.25f, 4f)
+                val sourceStart = clip.sourceStartMs.coerceIn(0L, sourceDuration)
+                val sourceEnd = (sourceStart + (clip.durationMs * speed).toLong())
+                    .coerceIn(sourceStart, sourceDuration)
+                val lastSample = waveform.lastIndex.coerceAtLeast(1)
+                val firstIndex = ((sourceStart.toDouble() / sourceDuration) * lastSample)
+                    .toInt().coerceIn(0, waveform.lastIndex)
+                val lastIndex = kotlin.math.ceil(
+                    (sourceEnd.toDouble() / sourceDuration) * lastSample
+                ).toInt().coerceIn(firstIndex, waveform.lastIndex)
                 val waveformPath = android.graphics.Path().apply {
                     moveTo(rect.left, baselineY)
-                    waveform.forEachIndexed { index, amplitude ->
-                        val fraction = if (waveform.size <= 1) 0f
-                            else index.toFloat() / (waveform.size - 1).toFloat()
-                        val x = rect.left + rect.width() * fraction
-                        val normalized = amplitude.coerceIn(0f, 1f)
-                        val y = baselineY - normalized * maxWaveHeight
-                        lineTo(x, y)
+                    if (lastIndex >= firstIndex) {
+                        for (index in firstIndex..lastIndex) {
+                            val fraction = if (lastIndex == firstIndex) 0f else
+                                (index - firstIndex).toFloat() / (lastIndex - firstIndex).toFloat()
+                            val x = rect.left + rect.width() * fraction
+                            val normalized = waveform[index].coerceIn(0f, 1f)
+                            val y = baselineY - normalized * maxWaveHeight
+                            lineTo(x, y)
+                        }
                     }
                     lineTo(rect.right, baselineY)
                     close()
@@ -329,13 +344,16 @@ class AudioTrackView(
                         onClipTrimStart(trimClip)
                     }
                     if (gestureMode == 2) {
-                        val minStart = (originStartMs - originSourceStartMs).coerceAtLeast(0L)
+                        val speed = trimClip.speed.coerceIn(0.25f, 4f)
+                        val minStart = (originStartMs -
+                            (originSourceStartMs / speed).toLong()).coerceAtLeast(0L)
                         val rawStart = (originStartMs + deltaMs)
                             .coerceIn(minStart, originStartMs + originDurationMs - 100L)
                         val snap = TrimSnapEngine.snap(rawStart, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
                         val proposedStart = snap.timeMs.coerceIn(minStart, originStartMs + originDurationMs - 100L)
                         snapGuideTimeMs = snap.targetTimeMs
-                        val proposedSourceStart = originSourceStartMs + (proposedStart - originStartMs)
+                        val proposedSourceStart = (originSourceStartMs +
+                            ((proposedStart - originStartMs) * speed).toLong()).coerceAtLeast(0L)
                         val proposedDuration = originStartMs + originDurationMs - proposedStart
                         val overlaps = lane.clips.any { other ->
                             other.id != trimClip.id &&
@@ -348,8 +366,9 @@ class AudioTrackView(
                             trimClip.durationMs = proposedDuration
                         }
                     } else {
-                        val maxDuration = (trimClip.sourceDurationMs - originSourceStartMs)
-                            .coerceAtLeast(100L)
+                        val speed = trimClip.speed.coerceIn(0.25f, 4f)
+                        val maxDuration = ((trimClip.sourceDurationMs - originSourceStartMs)
+                            .coerceAtLeast(0L) / speed).toLong().coerceAtLeast(100L)
                         val rawEnd = (originStartMs + originDurationMs + deltaMs)
                         val snap = TrimSnapEngine.snap(rawEnd, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
                         val proposedEnd = snap.timeMs.coerceIn(originStartMs + 100L, originStartMs + maxDuration)
