@@ -5191,7 +5191,7 @@ class MainActivity : AppCompatActivity() {
     ): List<androidx.media3.common.Effect> {
         if (!isVisualGroupAbove("EFFECT", "OVERLAY")) return emptyList()
         return effectClipManager.clips.mapNotNull { effectClip ->
-            if (effectClip.effectName !in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur")) return@mapNotNull null
+            if (effectClip.effectName !in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar")) return@mapNotNull null
             if (effectClip.intensity * effectClip.opacity <= 0.001f) return@mapNotNull null
             val overlapStart = maxOf(effectClip.startTimeMs, clip.startTimeMs)
             val overlapEnd = minOf(effectClip.endTimeMs, clip.endTimeMs)
@@ -5210,6 +5210,7 @@ class MainActivity : AppCompatActivity() {
                     "Cahaya Lembut" -> 2f
                     "Guncang" -> 3f
                     "Chrome Blur" -> 4f
+                    "Jantung Bergetar" -> 5f
                     else -> 0f
                 },
                 softFocus = effectClip.softFocus
@@ -5225,7 +5226,7 @@ class MainActivity : AppCompatActivity() {
     private fun updateDreamyPreviewOverlay() {
         val position = if (::timelineController.isInitialized) currentTimelinePosition() else 0L
         val activeEffect = effectClipManager.clips.firstOrNull {
-            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur") &&
+            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") &&
                 position >= it.startTimeMs && position < it.endTimeMs
         }
         val strength = ((activeEffect?.intensity ?: 0f) *
@@ -5242,6 +5243,7 @@ class MainActivity : AppCompatActivity() {
             "Cahaya Lembut" -> 2f
             "Guncang" -> 3f
             "Chrome Blur" -> 4f
+                    "Jantung Bergetar" -> 5f
             else -> 0f
         }
         // Ambil clip langsung dari PlaybackGroup/clock sumber aktif.
@@ -5352,7 +5354,7 @@ class MainActivity : AppCompatActivity() {
         if (amount > 0.001f) listOf(buildDreamyColorMatrix(amount)) else emptyList()
 
     private fun showEffectPicker() {
-        val options = listOf("Guncang", "Chrome Blur", "Cahaya Lembut", "Black & White")
+        val options = listOf("Guncang", "Chrome Blur", "Jantung Bergetar", "Cahaya Lembut", "Black & White")
         var chosen = options.first()
         val dialog = android.app.Dialog(this)
         val root = LinearLayout(this).apply {
@@ -5855,8 +5857,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showEffectPanel() {
         val clip = effectClipManager.find(selectedEffectClipId)
-        if (clip == null || clip.effectName !in setOf("Cahaya Lembut", "Guncang", "Chrome Blur")) {
-            showMessage("Pilih klip Guncang, Chrome Blur, atau Cahaya Lembut terlebih dahulu.")
+        if (clip == null || clip.effectName !in setOf("Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar")) {
+            showMessage("Pilih klip Guncang, Chrome Blur, Jantung Bergetar, atau Cahaya Lembut terlebih dahulu.")
             return
         }
         val panel = LinearLayout(this).apply {
@@ -5871,6 +5873,7 @@ class MainActivity : AppCompatActivity() {
             text = when (clip.effectName) {
                 "Guncang" -> "Atur kekuatan guncangan kamera."
                 "Chrome Blur" -> "Atur kekuatan pemisahan warna dan blur."
+                "Jantung Bergetar" -> "Sapuan radial halus tanpa bayangan frame ganda."
                 else -> "Atur sebaran cahaya, kelembutan, dan warna."
             }
             textSize = 11f; setTextColor(Color.LTGRAY); setPadding(0, dp(5), 0, dp(12))
@@ -5912,6 +5915,10 @@ class MainActivity : AppCompatActivity() {
             addSlider("Kekuatan Zoom Radial", clip.intensity) { clip.intensity = it }
             addSlider("Pemisahan RGB", clip.glowSpread) { clip.glowSpread = it }
             addSlider("Radial Blur", clip.softFocus) { clip.softFocus = it }
+        } else if (clip.effectName == "Jantung Bergetar") {
+            addSlider("Kekuatan Getaran", clip.intensity) { clip.intensity = it }
+            addSlider("Panjang Sapuan", clip.softFocus) { clip.softFocus = it }
+            addSlider("Kecepatan Getaran", clip.warmth) { clip.warmth = it }
         } else {
             addSlider("Intensity", clip.intensity) { clip.intensity = it }
             addSlider("Kekuatan Guncangan", clip.intensity) { clip.intensity = it }
@@ -6755,7 +6762,7 @@ class MainActivity : AppCompatActivity() {
         val relevantEffects = if (isVisualGroupAbove("EFFECT", "OVERLAY")) {
             effectClipManager.clips
                 .filter {
-                    it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur") &&
+                    it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") &&
                         it.intensity * it.opacity > 0.001f
                         it.startTimeMs < clip.endTimeMs && it.endTimeMs > clip.startTimeMs
                 }
@@ -6778,7 +6785,7 @@ class MainActivity : AppCompatActivity() {
         val activeEffect = if (isVisualGroupAbove("EFFECT", "OVERLAY")) {
             effectClipManager.clips
                 .filter {
-                    it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur") &&
+                    it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") &&
                         timelinePositionMs >= it.startTimeMs &&
                         timelinePositionMs < it.endTimeMs &&
                         timelinePositionMs >= clip.startTimeMs &&
@@ -6801,6 +6808,7 @@ class MainActivity : AppCompatActivity() {
             "Cahaya Lembut" -> 2f
             "Guncang" -> 3f
             "Chrome Blur" -> 4f
+                    "Jantung Bergetar" -> 5f
             else -> 0f
         }
     }
@@ -11353,7 +11361,7 @@ class MainActivity : AppCompatActivity() {
                                 if (glSourcePart != null) {
                                     glSourcePart.mappedEffects.forEach { mapped ->
                                         val effectClip = mapped.sourceEffect
-                                        if (effectClip.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur")) {
+                                        if (effectClip.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar")) {
                                             add(
                                                 DreamyGlEffect(
                                                     intensity = effectClip.intensity * effectClip.opacity,
@@ -11366,6 +11374,7 @@ class MainActivity : AppCompatActivity() {
                     "Cahaya Lembut" -> 2f
                     "Guncang" -> 3f
                     "Chrome Blur" -> 4f
+                    "Jantung Bergetar" -> 5f
                     else -> 0f
                 },
                                                     softFocus = effectClip.softFocus
@@ -11380,7 +11389,7 @@ class MainActivity : AppCompatActivity() {
                                         effectTimelineStartMs + clip.timelineDurationMs
                                     effectClipManager.clips
                                         .filter {
-                                            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur") &&
+                                            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") &&
                                                 it.intensity * it.opacity > 0.001f
                                         }
                                         .forEach { effectClip ->
@@ -11402,6 +11411,7 @@ class MainActivity : AppCompatActivity() {
                                                             "Cahaya Lembut" -> 2f
                                                             "Guncang" -> 3f
                                                             "Chrome Blur" -> 4f
+                    "Jantung Bergetar" -> 5f
                                                             else -> 0f
                                                         },
                                                         softFocus = effectClip.softFocus
