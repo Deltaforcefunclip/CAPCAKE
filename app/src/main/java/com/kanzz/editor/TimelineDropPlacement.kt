@@ -35,7 +35,7 @@ internal object TimelineDropPlacement {
 
         if (overlapped != null) {
             val (otherStart, otherEnd) = overlapped
-            val preferAfter = requestedStartMs >= otherStart
+            val preferAfter = requestedStartMs > otherStart
             val first = if (preferAfter) otherEnd else otherStart - duration
             val second = if (preferAfter) otherStart - duration else otherEnd
             if (fits(first)) return first
