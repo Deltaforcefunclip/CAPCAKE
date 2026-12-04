@@ -9866,42 +9866,131 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAudioClipSpeed(clip: AudioClip) {
-        val seek = SeekBar(this).apply {
-            max = 300
-            progress = ((clip.speed - 0.25f) * 100f).toInt().coerceIn(0, max)
+        val accent = green
+        val panelBackground = android.graphics.drawable.GradientDrawable().apply {
+            setColor(Color.rgb(20, 22, 23))
+            setStroke(dp(1), Color.rgb(58, 62, 63))
+            cornerRadius = dp(12).toFloat()
         }
         val label = TextView(this).apply {
-            text = String.format(Locale.US, "%.2fx", clip.speed)
-            setTextColor(Color.WHITE); gravity = Gravity.CENTER; textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = 17f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        val durationLabel = TextView(this).apply {
+            gravity = Gravity.CENTER
+            setTextColor(Color.LTGRAY)
+            textSize = 13f
+        }
+        // Pertahankan rentang sumber yang sedang dipakai agar trim dan waveform tetap utuh.
+        val oldSpeed = clip.speed.coerceIn(0.25f, 4f)
+        val sourceRangeMs = (clip.durationMs * oldSpeed).toLong()
+            .coerceIn(1L, (clip.sourceDurationMs - clip.sourceStartMs).coerceAtLeast(1L))
+        fun speedAt(progress: Int): Float =
+            Math.pow(2.0, (progress.coerceIn(0, 200) - 100) / 50.0).toFloat()
+                .coerceIn(0.25f, 4f)
+        fun formatDuration(ms: Long): String {
+            val totalSeconds = (ms.coerceAtLeast(0L) + 500L) / 1000L
+            return String.format(Locale.US, "%02d:%02d", totalSeconds / 60L, totalSeconds % 60L)
+        }
+        val seek = SeekBar(this).apply {
+            max = 200
+            progress = (100 + 50.0 * (Math.ln(oldSpeed.toDouble()) / Math.ln(2.0)))
+                .toInt().coerceIn(0, max)
+            progressTintList = android.content.res.ColorStateList.valueOf(accent)
+            thumbTintList = android.content.res.ColorStateList.valueOf(accent)
+        }
+        fun updateLabels() {
+            val speed = speedAt(seek.progress)
+            val duration = (sourceRangeMs / speed).toLong().coerceAtLeast(1L)
+            label.text = String.format(Locale.US, "%.2fx", speed)
+            durationLabel.text = "Durasi klip  " + formatDuration(duration)
+        }
+        updateLabels()
+        val centerHint = TextView(this).apply {
+            text = "0.25x                         1.00x                         4.00x"
+            gravity = Gravity.CENTER
+            setTextColor(Color.GRAY)
+            textSize = 10f
         }
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                label.text = String.format(Locale.US, "%.2fx", 0.25f + value / 100f)
+                updateLabels()
             }
             override fun onStartTrackingTouch(bar: SeekBar?) {}
             override fun onStopTrackingTouch(bar: SeekBar?) {}
         })
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(4))
-            addView(label, LinearLayout.LayoutParams(-1, dp(42)))
+            setPadding(dp(16), dp(12), dp(16), dp(10))
+            setBackground(panelBackground)
+            addView(label, LinearLayout.LayoutParams(-1, dp(38)))
+            addView(durationLabel, LinearLayout.LayoutParams(-1, dp(24)))
             addView(seek, LinearLayout.LayoutParams(-1, dp(48)))
+            addView(centerHint, LinearLayout.LayoutParams(-1, dp(20)))
         }
-        androidx.appcompat.app.AlertDialog.Builder(this)
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle("Kecepatan audio")
             .setView(content)
-            .setNegativeButton("Batal", null)
-            .setPositiveButton("Terapkan") { _, _ ->
+            .setNegativeButton("Reset", null)
+            .setPositiveButton("Terapkan", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
+                seek.progress = 100
+                updateLabels()
+            }
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                val newSpeed = speedAt(seek.progress)
+                val newDuration = (sourceRangeMs / newSpeed).toLong().coerceAtLeast(1L)
+                val proposedEnd = clip.startTimeMs + newDuration
+                val sourceLane = audioClipManager.lanes.firstOrNull { lane ->
+                    lane.clips.any { it.id == clip.id }
+                } ?: return@setOnShowListener
+
                 pushUndoSnapshot()
-                clip.speed = (0.25f + seek.progress / 100f).coerceIn(0.25f, 3.25f)
-                // Kecepatan mengubah rentang sumber yang harus dibaca. Buat ulang
-                // player agar batas trim dan playbackParameters selalu sejalan.
+                val currentLaneFits = sourceLane.clips.none { other ->
+                    other.id != clip.id &&
+                        clip.startTimeMs < other.endTimeMs &&
+                        proposedEnd > other.startTimeMs
+                }
+                var targetLane = if (currentLaneFits) sourceLane else {
+                    audioClipManager.lanes.firstOrNull { lane ->
+                        lane.id != sourceLane.id &&
+                            !isTimelineLayerLocked("AUDIO", lane.id) &&
+                            lane.clips.none { other ->
+                                clip.startTimeMs < other.endTimeMs &&
+                                    proposedEnd > other.startTimeMs
+                            }
+                    }
+                }
+                if (targetLane == null && !currentLaneFits) {
+                    targetLane = AudioLane()
+                    audioClipManager.lanes.add(targetLane)
+                }
+
+                clip.speed = newSpeed
+                clip.durationMs = newDuration
+                if (targetLane != null && targetLane.id != sourceLane.id) {
+                    sourceLane.clips.removeAll { it.id == clip.id }
+                    targetLane.clips.add(clip)
+                    audioClipManager.lanes.removeAll { it.clips.isEmpty() }
+                }
                 audioPlayers.remove(clip.id)?.release()
-                audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
+                volumePreviewPlayer?.release()
+                volumePreviewPlayer = null
+                volumePreviewGain = null
+                timeline.setDuration(projectDurationMs(), timelineController.positionMs.coerceAtMost(projectDurationMs()))
+                refreshAudioTracks()
+                selectAudioClip(clip.id)
                 syncAudioPlayback()
                 saveCurrentProject()
+                dialog.dismiss()
             }
-            .show()
+        }
+        dialog.show()
     }
 
     private fun syncVideoClipProperties() {
