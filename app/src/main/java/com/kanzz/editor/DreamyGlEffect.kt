@@ -171,7 +171,7 @@ class DreamyShaderProgram(
                 liveIntensity = previewState.intensity.coerceIn(0f, 1f)
                 liveSpread = previewState.glowSpread.coerceIn(0f, 1f)
                 liveWarmth = previewState.warmth.coerceIn(0f, 1f)
-                liveMode = previewState.effectMode.coerceIn(0f, 4f)
+                liveMode = previewState.effectMode.coerceIn(0f, 5f)
                 liveEffectTime = previewState.effectTimeSeconds.coerceAtLeast(0f)
                 liveSoftFocus = previewState.softFocus.coerceIn(0f, 1f)
                 grade = previewState.colorGrading
@@ -184,7 +184,7 @@ class DreamyShaderProgram(
                 liveIntensity = effectIntensity
                 liveSpread = effectSpread
                 liveWarmth = effectWarmth
-                liveMode = effectMode.coerceIn(0f, 4f)
+                liveMode = effectMode.coerceIn(0f, 5f)
                 liveEffectTime = ((presentationTimeUs - startTimeUs).coerceAtLeast(0L) / 1_000_000f)
                 liveSoftFocus = softFocus.coerceIn(0f, 1f)
                 grade = colorGrading
