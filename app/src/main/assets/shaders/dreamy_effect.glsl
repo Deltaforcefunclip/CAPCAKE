@@ -219,12 +219,13 @@ void main() {
         float radius = length(radial);
         vec2 direction = radius > 0.0001 ? radial / radius : vec2(0.0, 0.0);
         float edgeMask = smoothstep(0.04, 0.72, radius);
-        float zoomAmount = strength * (0.002 + focus * 0.010) * edgeMask;
+        // Skala diperbesar agar efek tetap terbaca pada layar ponsel.
+        float zoomAmount = strength * (0.018 + focus * 0.065) * edgeMask;
 
         // Tarikan radial ringan membuat tepi terasa seperti zoom cepat.
         vec2 radialCoord = clamp(sampleCoord - direction * zoomAmount, 0.0, 1.0);
         float blurAmount = clamp(focus, 0.0, 1.0) * strength * edgeMask;
-        vec2 blurStep = direction * (0.002 + focus * 0.018) * strength;
+        vec2 blurStep = direction * (0.008 + focus * 0.075) * strength;
 
         vec3 radialBlur = texture2D(sTexture, radialCoord).rgb * 0.24;
         radialBlur += texture2D(sTexture, clamp(radialCoord - blurStep * 0.35, 0.0, 1.0)).rgb * 0.18;
@@ -235,7 +236,7 @@ void main() {
         radialBlur += texture2D(sTexture, clamp(radialCoord + blurStep * 0.90, 0.0, 1.0)).rgb * 0.06;
 
         // RGB split mengikuti arah radial; makin kuat di pinggir frame.
-        float chromaAmount = (0.001 + uBlurRadius * 0.42) * edgeMask;
+        float chromaAmount = (0.004 + uBlurRadius * 2.4) * edgeMask;
         vec2 chromaOffset = direction * chromaAmount;
         float red = texture2D(sTexture, clamp(radialCoord + chromaOffset, 0.0, 1.0)).r;
         float green = texture2D(sTexture, radialCoord).g;
