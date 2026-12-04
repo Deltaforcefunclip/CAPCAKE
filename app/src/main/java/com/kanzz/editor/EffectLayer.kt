@@ -249,10 +249,10 @@ class EffectTrackView(
                     val rawStart = (dragOriginTimeMs + delta).coerceAtLeast(0L)
                     val snap = snapTime(clip, rawStart)
                     val snappedStart = snap.timeMs.coerceAtLeast(0L)
-                    val finalStart = if (snap.snapped && !hasCollision(clip, snappedStart)) {
+                    val finalStart = if (snap.snapped && (verticalFloatingActive || !hasCollision(clip, snappedStart))) {
                         snappedStart
                     } else rawStart
-                    if (!hasCollision(clip, finalStart)) {
+                    if (verticalFloatingActive || !hasCollision(clip, finalStart)) {
                         clip.startTimeMs = finalStart
                         snapGuideTimeMs = if (finalStart == snappedStart && snap.snapped) snap.targetTimeMs else null
                         if (verticalFloatingActive) onClipDrag(clip, event.rawY)

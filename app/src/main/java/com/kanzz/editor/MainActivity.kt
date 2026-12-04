@@ -7871,13 +7871,19 @@ class MainActivity : AppCompatActivity() {
                         val location = IntArray(2); row.getLocationOnScreen(location)
                         Triple(index, kotlin.math.abs(rawY - (location[1] + row.height / 2f)), location[1])
                     }.minByOrNull { it.second }?.first
-                    val canDrop = below || (targetLane != null && targetLane != clip.trackIndex &&
-                        effectClipManager.canMoveToLane(clip, targetLane))
+                    val canDrop = below || targetLane != null
                     if (canDrop && !effectDragUndoSaved) pushUndoSnapshot()
                     when {
                         below -> effectClipManager.moveClipToNewBottomLane(clip.id)
-                        targetLane != null && targetLane != clip.trackIndex ->
-                            effectClipManager.moveClipToLane(clip.id, targetLane)
+                        targetLane != null -> {
+                            val occupied = effectClipManager.clips
+                                .filter { it.id != clip.id && it.trackIndex == targetLane }
+                                .map { it.startTimeMs to it.endTimeMs }
+                            clip.startTimeMs = TimelineDropPlacement.resolve(
+                                clip.startTimeMs, clip.durationMs, occupied
+                            )
+                            if (targetLane != clip.trackIndex) effectClipManager.moveClipToLane(clip.id, targetLane)
+                        }
                     }
                     effectClipManager.compactLanes()
                     selectedEffectClipId = clip.id
@@ -7977,13 +7983,19 @@ class MainActivity : AppCompatActivity() {
                         val location = IntArray(2); row.getLocationOnScreen(location)
                         Triple(index, kotlin.math.abs(rawY - (location[1] + row.height / 2f)), location[1])
                     }.minByOrNull { it.second }?.first
-                    val canDrop = below || (targetLane != null && targetLane != clip.trackIndex &&
-                        textClipManager.canMoveToLane(clip, targetLane))
+                    val canDrop = below || targetLane != null
                     if (canDrop && !textDragUndoSaved) pushUndoSnapshot()
                     when {
                         below -> textClipManager.moveClipToNewBottomLane(clip.id)
-                        targetLane != null && targetLane != clip.trackIndex ->
-                            textClipManager.moveClipToLane(clip.id, targetLane)
+                        targetLane != null -> {
+                            val occupied = textClipManager.clips
+                                .filter { it.id != clip.id && it.trackIndex == targetLane }
+                                .map { it.startTimeMs to it.endTimeMs }
+                            clip.startTimeMs = TimelineDropPlacement.resolve(
+                                clip.startTimeMs, clip.durationMs, occupied
+                            )
+                            if (targetLane != clip.trackIndex) textClipManager.moveClipToLane(clip.id, targetLane)
+                        }
                     }
                     textClipManager.compactLanes()
                     selectedTextClipId = clip.id
@@ -9523,7 +9535,7 @@ class MainActivity : AppCompatActivity() {
                         rawY > lastLaneLocation[1] + lastLaneEntry.value.height + dp(6)
 
                     if (droppedBelowLastLane) {
-                        pushUndoSnapshot()
+                        if (!audioDragUndoSaved) pushUndoSnapshot()
                         val oldScrollY = audioTracksScroll.scrollY
                         val moved = audioClipManager.createLaneAndMoveClip(clip.id)
                         if (moved) {
@@ -9537,52 +9549,59 @@ class MainActivity : AppCompatActivity() {
                             syncAudioPlayback()
                         }
                     } else {
-                    val targetEntry = audioTrackViews.entries
-                        .mapNotNull { entry ->
-                            val location = IntArray(2)
-                            entry.value.getLocationOnScreen(location)
-                            val top = location[1].toFloat()
-                            val bottom = top + entry.value.height
-                            if (rawY >= top - dp(6) && rawY <= bottom + dp(6)) {
-                                Triple(entry.key, entry.value, kotlin.math.abs(rawY - (top + bottom) / 2f))
-                            } else null
-                        }
-                        .minByOrNull { it.third }
-                        ?: audioTrackViews.entries
-                            .map { entry ->
+                        val targetEntry = audioTrackViews.entries
+                            .mapNotNull { entry ->
+                                val location = IntArray(2)
+                                entry.value.getLocationOnScreen(location)
+                                val top = location[1].toFloat()
+                                val bottom = top + entry.value.height
+                                if (rawY >= top - dp(6) && rawY <= bottom + dp(6)) {
+                                    Triple(entry.key, entry.value, kotlin.math.abs(rawY - (top + bottom) / 2f))
+                                } else null
+                            }
+                            .minByOrNull { it.third }
+                            ?: audioTrackViews.entries.map { entry ->
                                 val location = IntArray(2)
                                 entry.value.getLocationOnScreen(location)
                                 val centerY = location[1] + entry.value.height / 2f
                                 Triple(entry.key, entry.value, kotlin.math.abs(rawY - centerY))
-                            }
-                            .minByOrNull { it.third }
-                    val sourceLaneId = audioClipManager.lanes.firstOrNull { lane ->
-                        lane.clips.any { it.id == clip.id }
-                    }?.id
-                    if (targetEntry != null && targetEntry.first != sourceLaneId) {
-                        val oldScrollY = audioTracksScroll.scrollY
-                        pushUndoSnapshot()
-                        val moved = audioClipManager.moveClipToLane(clip.id, targetEntry.first)
-                        if (!moved) {
-                            if (undoStack.isNotEmpty()) undoStack.removeLast()
-                            Toast.makeText(this, "Layer tujuan masih bertabrakan dengan audio lain.", Toast.LENGTH_SHORT).show()
-                            saveCurrentProject()
-                        } else {
-                            selectedAudioClipId = clip.id
-                            saveCurrentProject()
-                            refreshAudioTracks()
-                            audioTracksScroll.post {
-                                audioTracksScroll.scrollTo(0, oldScrollY)
-                                selectAudioClip(clip.id)
-                                audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
-                            }
-                            syncAudioPlayback()
+                            }.minByOrNull { it.third }
+
+                        val sourceLane = audioClipManager.lanes.firstOrNull { lane ->
+                            lane.clips.any { it.id == clip.id }
                         }
-                    } else {
-                        // Posisi horizontal tetap disimpan meskipun clip dilepas di layer asal.
-                        saveCurrentProject()
+                        val targetLane = targetEntry?.first?.let { id ->
+                            audioClipManager.lanes.firstOrNull { it.id == id }
+                        } ?: sourceLane
+
+                        if (targetLane != null) {
+                            val occupied = targetLane.clips.filter { it.id != clip.id }
+                                .map { it.startTimeMs to it.endTimeMs }
+                            clip.startTimeMs = TimelineDropPlacement.resolve(
+                                clip.startTimeMs, clip.durationMs, occupied
+                            )
+                            if (targetLane.id != sourceLane?.id) {
+                                if (!audioDragUndoSaved) pushUndoSnapshot()
+                                val oldScrollY = audioTracksScroll.scrollY
+                                val moved = audioClipManager.moveClipToLane(clip.id, targetLane.id)
+                                if (moved) {
+                                    selectedAudioClipId = clip.id
+                                    saveCurrentProject()
+                                    refreshAudioTracks()
+                                    audioTracksScroll.post {
+                                        audioTracksScroll.scrollTo(0, oldScrollY)
+                                        selectAudioClip(clip.id)
+                                        audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
+                                    }
+                                    syncAudioPlayback()
+                                }
+                            } else {
+                                saveCurrentProject()
+                                refreshAudioTracks()
+                            }
+                        }
                     }
-                    }
+                    audioDragUndoSaved = false
                 },
                 mainVideoSnapTargets = { videoClipManager.clips.flatMap { listOf(it.timelineStartMs, it.timelineEndMs) } }
             )

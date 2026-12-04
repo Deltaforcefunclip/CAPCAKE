@@ -406,12 +406,12 @@ class AudioTrackView(
                 val snapped = snapTime(clip, rawProposed)
                 val snappedStart = snapped.timeMs.coerceAtLeast(0L)
 
-                val useSnap = snapped.snapped && !hasCollision(clip, snappedStart)
+                val useSnap = snapped.snapped && (verticalFloatingActive || !hasCollision(clip, snappedStart))
                 val finalStart = if (useSnap) snappedStart else rawProposed
-                val finalStartSafe = if (!hasCollision(clip, finalStart)) {
+                val finalStartSafe = if (verticalFloatingActive || !hasCollision(clip, finalStart)) {
                     finalStart
                 } else {
-                    // Tetap tahan di posisi valid terakhir saat bertemu klip lain.
+                    // Drag horizontal biasa tetap berhenti di posisi valid terakhir.
                     clip.startTimeMs
                 }
 
@@ -419,7 +419,7 @@ class AudioTrackView(
                     snapped.targetTimeMs
                 } else null
 
-                if (finalStartSafe != clip.startTimeMs && !hasCollision(clip, finalStartSafe)) {
+                if (finalStartSafe != clip.startTimeMs && (verticalFloatingActive || !hasCollision(clip, finalStartSafe))) {
                     clip.startTimeMs = finalStartSafe
                     lastAppliedStartMs = finalStartSafe
                     onClipMoved()

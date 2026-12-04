@@ -365,9 +365,9 @@ class TextTrackView(
                 val rawStart = (dragOriginTimeMs + deltaMs).coerceAtLeast(0L)
                 val snap = snapTime(clip, rawStart)
                 val snappedStart = snap.timeMs.coerceAtLeast(0L)
-                val useSnap = snap.snapped && !hasCollision(clip, snappedStart)
+                val useSnap = snap.snapped && (verticalFloatingActive || !hasCollision(clip, snappedStart))
                 val proposed = if (useSnap) snappedStart else rawStart
-                if (!hasCollision(clip, proposed)) {
+                if (verticalFloatingActive || !hasCollision(clip, proposed)) {
                     clip.startTimeMs = proposed
                     snapGuideTimeMs = if (useSnap) snap.targetTimeMs else null
                     onChanged()
