@@ -3514,8 +3514,7 @@ class MainActivity : AppCompatActivity() {
                 .setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
                         .setStartPositionMs(clip.sourceStartMs.coerceAtLeast(0L))
-                        .setEndPositionMs((clip.sourceStartMs +
-                                            (clip.durationMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
+                        .setEndPositionMs((clip.sourceStartMs + clip.durationMs)
                                             .coerceAtLeast(clip.sourceStartMs + 1L))
                         .build()
                 )
@@ -9837,7 +9836,9 @@ class MainActivity : AppCompatActivity() {
                                 .setClippingConfiguration(
                                     MediaItem.ClippingConfiguration.Builder()
                                         .setStartPositionMs(clip.sourceStartMs.coerceAtLeast(0L))
-                                        .setEndPositionMs((clip.sourceStartMs + clip.durationMs).coerceAtLeast(clip.sourceStartMs + 1L))
+                                        .setEndPositionMs((clip.sourceStartMs +
+                                            (clip.durationMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
+                                            .coerceAtLeast(clip.sourceStartMs + 1L))
                                         .build()
                                 ).build()
                         )
