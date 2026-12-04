@@ -9535,7 +9535,6 @@ class MainActivity : AppCompatActivity() {
                         rawY > lastLaneLocation[1] + lastLaneEntry.value.height + dp(6)
 
                     if (droppedBelowLastLane) {
-                        if (!audioDragUndoSaved) pushUndoSnapshot()
                         val oldScrollY = audioTracksScroll.scrollY
                         val moved = audioClipManager.createLaneAndMoveClip(clip.id)
                         if (moved) {
@@ -9581,7 +9580,7 @@ class MainActivity : AppCompatActivity() {
                                 clip.startTimeMs, clip.durationMs, occupied
                             )
                             if (targetLane.id != sourceLane?.id) {
-                                if (!audioDragUndoSaved) pushUndoSnapshot()
+                                pushUndoSnapshot()
                                 val oldScrollY = audioTracksScroll.scrollY
                                 val moved = audioClipManager.moveClipToLane(clip.id, targetLane.id)
                                 if (moved) {
@@ -9601,7 +9600,6 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    audioDragUndoSaved = false
                 },
                 mainVideoSnapTargets = { videoClipManager.clips.flatMap { listOf(it.timelineStartMs, it.timelineEndMs) } }
             )
