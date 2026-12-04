@@ -939,13 +939,13 @@ class MainActivity : AppCompatActivity() {
 
     private val pickAudio =
         registerForActivityResult(
-            ActivityResultContracts.OpenDocument()
-        ) { uri ->
+            ActivityResultContracts.OpenMultipleDocuments()
+        ) { uris ->
             val category = pendingLibraryCategory
             pendingLibraryCategory = null
-            if (uri != null && category != null) {
-                // Penyalinan file dilakukan di background; dialog baru dibuka setelah selesai.
-                saveAudioToLibrary(uri, category)
+            if (uris.isNotEmpty() && category != null) {
+                // Semua file disalin berurutan di background; tidak ada yang masuk ke timeline.
+                saveAudioFilesToLibrary(uris, category)
             }
         }
 
@@ -1486,39 +1486,59 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun saveAudioToLibrary(uri: Uri, category: String) {
+    private fun saveAudioFilesToLibrary(uris: List<Uri>, category: String) {
         audioLibraryExecutor.execute {
-            var errorMessage: String? = null
-            try {
-                val displayName = contentResolver.query(
-                    uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
-                } ?: "Audio_${System.currentTimeMillis()}"
-                val safeName = displayName.filterNot { ch ->
-                    ch == 92.toChar() || ch == '/' || ch == ':' || ch == '*' ||
-                        ch == '?' || ch == 34.toChar() || ch == '<' || ch == '>' || ch == '|'
-                }.ifBlank { "Audio_${System.currentTimeMillis()}" }
-                val dot = safeName.lastIndexOf('.')
-                val base = if (dot > 0) safeName.substring(0, dot) else safeName
-                val ext = if (dot > 0) safeName.substring(dot) else ""
-                var destination = File(audioLibraryDirectory(category), safeName)
-                var index = 1
-                while (destination.exists()) {
-                    destination = File(audioLibraryDirectory(category), "${base}_${index++}${ext}")
+            var savedCount = 0
+            val failures = mutableListOf<String>()
+            val directory = audioLibraryDirectory(category)
+            if (!directory.exists() && !directory.mkdirs()) {
+                failures.add("Folder koleksi tidak dapat dibuat.")
+            } else {
+                uris.forEachIndexed { index, uri ->
+                    try {
+                        val displayName = contentResolver.query(
+                            uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0) else null
+                        } ?: "Audio_${System.currentTimeMillis()}_${index + 1}"
+
+                        val safeName = displayName.filterNot { ch ->
+                            ch == 92.toChar() || ch == '/' || ch == ':' || ch == '*' ||
+                                ch == '?' || ch == 34.toChar() || ch == '<' || ch == '>' || ch == '|'
+                        }.ifBlank { "Audio_${System.currentTimeMillis()}_${index + 1}" }
+                        val dot = safeName.lastIndexOf('.')
+                        val base = if (dot > 0) safeName.substring(0, dot) else safeName
+                        val ext = if (dot > 0) safeName.substring(dot) else ""
+                        var destination = File(directory, safeName)
+                        var suffix = 1
+                        while (destination.exists()) {
+                            destination = File(directory, "${base}_${suffix++}${ext}")
+                        }
+
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            destination.outputStream().use { output -> input.copyTo(output) }
+                        } ?: throw IllegalStateException("File tidak dapat dibaca.")
+                        savedCount++
+                    } catch (e: Exception) {
+                        failures.add(e.message ?: "file ke-${index + 1} gagal disalin")
+                    }
                 }
-                contentResolver.openInputStream(uri)?.use { input ->
-                    destination.outputStream().use { output -> input.copyTo(output) }
-                } ?: throw IllegalStateException("Tidak dapat membaca file.")
-            } catch (e: Exception) {
-                errorMessage = e.message ?: "file tidak terbaca"
             }
 
             runOnUiThread {
-                if (errorMessage == null) {
+                if (savedCount > 0) {
                     showAudioLibrary(category)
+                    val categoryName = if (category == "sound_effect") "Sound Effect" else "Music"
+                    val message = if (failures.isEmpty()) {
+                        "$savedCount file berhasil ditambahkan ke $categoryName."
+                    } else {
+                        "$savedCount file berhasil ditambahkan, ${failures.size} gagal."
+                    }
+                    showMessage(message)
                 } else {
-                    showMessage("Gagal menyimpan audio: $errorMessage")
+                    showMessage("Tidak ada file yang berhasil ditambahkan" +
+                        (failures.firstOrNull()?.let { ": $it" } ?: "."))
+                    showAudioLibrary(category)
                 }
             }
         }
@@ -1532,7 +1552,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.BLACK)
         }
         val addButton = TextView(this).apply {
-            text = "＋  Tambah"
+            text = "＋  Tambah Audio"
             textSize = 16f
             setTextColor(green)
             gravity = Gravity.CENTER
@@ -1597,7 +1617,7 @@ class MainActivity : AppCompatActivity() {
                 ?: emptyList()
             if (files.isEmpty()) {
                 list.addView(TextView(this).apply {
-                    text = "Belum ada audio. Tekan + Tambah untuk memasukkan file."
+                    text = "Belum ada audio. Tekan + Tambah Audio untuk memilih satu atau banyak file."
                     textSize = 13f
                     setTextColor(Color.LTGRAY)
                     gravity = Gravity.CENTER
