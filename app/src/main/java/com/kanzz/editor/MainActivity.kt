@@ -5383,7 +5383,10 @@ class MainActivity : AppCompatActivity() {
                 effectName = chosen,
                 startTimeMs = currentTimelinePosition(),
                 durationMs = 2000L,
-                intensity = if (chosen == "Black & White") 1f else 0.65f
+                intensity = if (chosen == "Black & White") 1f else if (chosen == "Jantung Bergetar") 0.95f else 0.65f,
+                glowSpread = if (chosen == "Jantung Bergetar") 0.35f else 0.35f,
+                warmth = if (chosen == "Jantung Bergetar") 0.45f else 0.5f,
+                softFocus = if (chosen == "Jantung Bergetar") 0.90f else 0.35f
             )
             effectClipManager.add(clip)
             selectedEffectClipId = clip.id
@@ -5916,9 +5919,10 @@ class MainActivity : AppCompatActivity() {
             addSlider("Pemisahan RGB", clip.glowSpread) { clip.glowSpread = it }
             addSlider("Radial Blur", clip.softFocus) { clip.softFocus = it }
         } else if (clip.effectName == "Jantung Bergetar") {
-            addSlider("Kekuatan Getaran", clip.intensity) { clip.intensity = it }
-            addSlider("Panjang Sapuan", clip.softFocus) { clip.softFocus = it }
-            addSlider("Kecepatan Getaran", clip.warmth) { clip.warmth = it }
+            addSlider("Kekuatan Sapuan", clip.intensity) { clip.intensity = it }
+            addSlider("Panjang Garis Sapuan", clip.softFocus) { clip.softFocus = it }
+            addSlider("Area Fokus Tengah", clip.glowSpread) { clip.glowSpread = it }
+            addSlider("Kecepatan Denyut", clip.warmth) { clip.warmth = it }
         } else {
             addSlider("Intensity", clip.intensity) { clip.intensity = it }
             addSlider("Kekuatan Guncangan", clip.intensity) { clip.intensity = it }
