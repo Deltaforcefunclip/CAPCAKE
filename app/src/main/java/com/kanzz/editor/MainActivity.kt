@@ -5903,8 +5903,8 @@ class MainActivity : AppCompatActivity() {
         val oldSpread = clip.glowSpread
         val oldWarmth = clip.warmth
         val oldSoftFocus = clip.softFocus
-        addSlider("Intensity", clip.intensity) { clip.intensity = it }
         if (clip.effectName == "Cahaya Lembut") {
+            addSlider("Intensity", clip.intensity) { clip.intensity = it }
             addSlider("Light Spread", clip.glowSpread) { clip.glowSpread = it }
             addSlider("Tone / Warmth", clip.warmth) { clip.warmth = it }
             addSlider("Soft Focus / Blur", clip.softFocus) { clip.softFocus = it }
@@ -5912,7 +5912,10 @@ class MainActivity : AppCompatActivity() {
             addSlider("Kekuatan Zoom Radial", clip.intensity) { clip.intensity = it }
             addSlider("Pemisahan RGB", clip.glowSpread) { clip.glowSpread = it }
             addSlider("Radial Blur", clip.softFocus) { clip.softFocus = it }
-        } else addSlider("Kekuatan Guncangan", clip.intensity) { clip.intensity = it }
+        } else {
+            addSlider("Intensity", clip.intensity) { clip.intensity = it }
+            addSlider("Kekuatan Guncangan", clip.intensity) { clip.intensity = it }
+        }
         val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
             .setView(panel).setNegativeButton("BATAL", null)
             .setPositiveButton("SELESAI", null).create()
