@@ -249,43 +249,44 @@ void main() {
         return;
     }
 
-    // Mode 5: Jantung Bergetar — directional radial streak.
-    // Semua tap membaca tekstur frame yang sama; tidak ada temporal/frame blending.
-    // Sampel hanya bergerak dari tepi menuju pusat agar tidak membentuk ghost ganda.
+    // Mode 5: Jantung Bergetar — sapuan radial yang kuat dan kontinu.
+    // Semua sampel membaca frame yang sama (spatial blur), bukan frame waktu berbeda.
     if (uEffectMode > 4.5 && uEffectMode < 5.5) {
         vec2 radial = vTextureCoord - vec2(0.5);
         float radius = length(radial);
         vec2 inward = radius > 0.0001 ? -radial / radius : vec2(0.0);
-        float edge = smoothstep(0.035, 0.62, radius);
         float power = clamp(uIntensity, 0.0, 1.0);
         float lengthControl = clamp(uSoftFocus, 0.0, 1.0);
         float speedControl = clamp(uWarmth, 0.0, 1.0);
+        float focusControl = clamp(uGlowSpread, 0.0, 1.0);
 
-        // Denyut jantung mengubah panjang sapuan secara perlahan, bukan menggeser gambar.
-        float beat = 0.5 + 0.5 * sin(uEffectTime * (2.2 + speedControl * 3.8));
-        float pulse = 0.82 + 0.18 * beat;
-        float streakLength = (0.018 + lengthControl * 0.145) * power * pulse * edge;
+        // Slider Area Fokus: nilai tinggi menjaga area tengah lebih luas dan tegas.
+        float focusRadius = mix(0.30, 0.68, focusControl);
+        float edge = smoothstep(0.025, focusRadius, radius);
 
-        // Jitter spasial sangat kecil memecah kontur sampel teratur, mengurangi kesan lapisan.
-        float noise = fract(sin(dot(gl_FragCoord.xy, vec2(127.1, 311.7))) * 43758.5453) - 0.5;
-        vec2 origin = clamp(sampleCoord + inward * noise * 0.0007, 0.0, 1.0);
+        // Denyut mengatur panjang sapuan dengan gerakan halus, tanpa menggeser frame.
+        float beatRate = mix(1.2, 5.8, speedControl);
+        float beat = 0.5 + 0.5 * sin(uEffectTime * beatRate * 6.2831853);
+        float pulse = 0.72 + 0.28 * beat;
 
-        // 16 tap terdistribusi rapat sepanjang satu arah: tepi -> pusat.
-        // Bobot menurun lembut agar hasil menyatu seperti sapuan, bukan salinan objek.
+        // Panjang sapuan lebih besar dan tetap responsif pada intensitas.
+        float streakLength = (0.035 + lengthControl * 0.235) * (0.22 + power * 0.78) * pulse * edge;
+
+        // 24 tap rapat dari titik tepi menuju pusat; akumulasi rata-rata menghindari siluet ganda.
         vec3 streak = vec3(0.0);
         float totalWeight = 0.0;
-        for (int i = 0; i < 16; i++) {
-            float t = (float(i) + 0.5) / 16.0;
-            float weight = 1.0 - t * 0.72;
-            vec2 tapCoord = clamp(origin + inward * streakLength * t, 0.0, 1.0);
+        for (int i = 0; i < 24; i++) {
+            float t = (float(i) + 0.5) / 24.0;
+            float weight = 0.72 + 0.28 * (1.0 - t);
+            vec2 tapCoord = clamp(sampleCoord + inward * streakLength * t, 0.0, 1.0);
             streak += texture2D(sTexture, tapCoord).rgb * weight;
             totalWeight += weight;
         }
         streak /= max(totalWeight, 0.0001);
 
-        // Pertahankan detail di pusat; sapuan meningkat progresif menuju tepi.
-        float streakMix = edge * power * (0.58 + lengthControl * 0.34);
-        vec3 result = mix(original.rgb, streak, clamp(streakMix, 0.0, 0.94));
+        // Slider Kekuatan mengendalikan intensitas sapuan secara langsung.
+        float streakMix = edge * power * (0.72 + lengthControl * 0.25);
+        vec3 result = mix(original.rgb, streak, clamp(streakMix, 0.0, 0.98));
         gl_FragColor = vec4(clamp(result, 0.0, 1.0), original.a);
         return;
     }
