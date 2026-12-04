@@ -191,6 +191,12 @@ void main() {
         return;
     }
 
+    // Shake hanya menggeser frame; jangan jatuh ke jalur Dreamy/blur.
+    if (uEffectMode > 2.5 && uEffectMode < 3.5) {
+        gl_FragColor = original;
+        return;
+    }
+
     vec2 r = vec2(max(uBlurRadius, 0.0005));
     vec3 blurred = original.rgb * 0.25;
     blurred += texture2D(sTexture, clamp(sampleCoord + vec2( r.x, 0.0), 0.0, 1.0)).rgb * 0.125;
