@@ -10112,83 +10112,92 @@ class MainActivity : AppCompatActivity() {
     private fun syncAudioPlayback() {
         if (!::player.isInitialized) return
 
+        // Siapkan decoder sebelum playhead tiba. Pemanasan hanya aktif ketika
+        // timeline benar-benar diputar dan hanya untuk clip dalam 5 detik ke depan.
         val timelinePosition = currentTimelinePosition()
         val videoIsPlaying = player.isPlaying
+        val preRollWindowMs = 5_000L
 
         audioClipManager.clips.forEach { clip ->
-            val audioPlayer = audioPlayers[clip.id]
+            val clipDistanceMs = clip.startTimeMs - timelinePosition
+            val isInsideClip = timelinePosition >= clip.startTimeMs &&
+                timelinePosition < clip.endTimeMs
+            val shouldPrepare = videoIsPlaying &&
+                (isInsideClip || clipDistanceMs in 0L..preRollWindowMs)
 
-            if (!videoIsPlaying ||
-                timelinePosition < clip.startTimeMs ||
-                timelinePosition >= clip.endTimeMs
-            ) {
-                audioPlayer?.pause()
+            var instance = audioPlayers[clip.id]
+            if (!shouldPrepare) {
+                instance?.let { prepared ->
+                    prepared.volume = 0f
+                    if (prepared.playWhenReady || prepared.isPlaying) prepared.pause()
+                }
                 return@forEach
             }
 
-            val desiredPosition = (
-                (timelinePosition - clip.startTimeMs).coerceAtLeast(0L) * clip.speed
-            ).toLong().coerceAtLeast(0L)
-
-            val gainProcessor = audioGainProcessors[clip.id] ?: GainAudioProcessor().also { audioGainProcessors[clip.id] = it }
+            val gainProcessor = audioGainProcessors[clip.id]
+                ?: GainAudioProcessor().also { audioGainProcessors[clip.id] = it }
             gainProcessor.gain = clip.volume.coerceIn(0f, 2f)
-            val instance = audioPlayer ?: run {
+
+            if (instance == null) {
                 val factory = createGainRenderersFactory(gainProcessor)
-                ExoPlayer.Builder(this, factory).build().also { created ->
-                created.setAudioAttributes(
-                    androidx.media3.common.AudioAttributes.Builder()
-                        .setUsage(C.USAGE_MEDIA)
-                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                        .build(),
-                    false
-                )
-                created.volume = 1f
-                val audioItem = MediaItem.Builder()
-                    .setUri(Uri.parse(clip.filePath))
-                    .setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(clip.sourceStartMs.coerceAtLeast(0L))
-                            .setEndPositionMs((clip.sourceStartMs + clip.durationMs).coerceAtLeast(1L))
-                            .build()
+                instance = ExoPlayer.Builder(this, factory).build().also { created ->
+                    created.setAudioAttributes(
+                        androidx.media3.common.AudioAttributes.Builder()
+                            .setUsage(C.USAGE_MEDIA)
+                            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                            .build(),
+                        false
                     )
-                    .build()
-                created.setMediaItem(audioItem)
-                // Tentukan posisi dan aktifkan playback sebelum prepare.
-                // ExoPlayer akan mulai otomatis segera setelah STATE_READY,
-                // tanpa menunggu callback atau siklus sync berikutnya.
-                created.seekTo(desiredPosition)
-                created.playWhenReady = true
-                audioPlayers[clip.id] = created
-                created.prepare()
+                    created.volume = 0f
+                    val audioItem = MediaItem.Builder()
+                        .setUri(Uri.parse(clip.filePath))
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(clip.sourceStartMs.coerceAtLeast(0L))
+                                .setEndPositionMs((clip.sourceStartMs + clip.durationMs).coerceAtLeast(1L))
+                                .build()
+                        )
+                        .build()
+                    created.setMediaItem(audioItem)
+                    // Prepare tanpa suara; output baru dibuka saat clip aktif.
+                    created.playWhenReady = false
+                    audioPlayers[clip.id] = created
+                    created.prepare()
                 }
             }
 
             val clipTimelinePosition = (timelinePosition - clip.startTimeMs).coerceAtLeast(0L)
+            instance.playbackParameters = PlaybackParameters(clip.speed.coerceIn(0.25f, 3.25f))
+
+            if (!isInsideClip) {
+                instance.volume = 0f
+                if (instance.playWhenReady || instance.isPlaying) instance.pause()
+                return@forEach
+            }
+
+            val desiredPosition = (clipTimelinePosition * clip.speed).toLong().coerceAtLeast(0L)
             instance.volume = AudioFadeEnvelope.gain(
                 clipTimelinePosition, clip.durationMs, clip.fadeInMs, clip.fadeOutMs
             )
-            instance.playbackParameters = PlaybackParameters(clip.speed.coerceIn(0.25f, 3.25f))
 
-            // Setelah satu klip audio selesai, ExoPlayer masuk STATE_ENDED.
-            // Tanpa seek ulang, player lama tidak pernah kembali ke STATE_READY
-            // sehingga efek suara tersebut hanya terdengar pada pemutaran pertama.
-            if (instance.playbackState == Player.STATE_ENDED) {
+            // playWhenReady boleh aktif saat BUFFERING: ExoPlayer mulai otomatis
+            // segera setelah READY, tanpa menunggu siklus polling selanjutnya.
+            if (instance.playbackState == Player.STATE_ENDED || !instance.playWhenReady) {
                 instance.seekTo(desiredPosition)
                 instance.playWhenReady = true
-            } else if (instance.playbackState == Player.STATE_READY) {
-                if (!instance.isPlaying) {
-                    instance.seekTo(desiredPosition)
-                    instance.playWhenReady = true
-                } else if (kotlin.math.abs(instance.currentPosition - desiredPosition) > 350L) {
-                    // Koreksi drift sesekali agar audio tetap sinkron tanpa tersendat tiap frame.
-                    instance.seekTo(desiredPosition)
-                }
+            } else if (instance.playbackState == Player.STATE_READY &&
+                kotlin.math.abs(instance.currentPosition - desiredPosition) > 350L
+            ) {
+                instance.seekTo(desiredPosition)
             }
         }
 
         val activeIds = audioClipManager.clips.map { it.id }.toSet()
         val removedIds = audioPlayers.keys.filter { it !in activeIds }
-        removedIds.forEach { id -> audioPlayers.remove(id)?.release(); audioGainProcessors.remove(id) }
+        removedIds.forEach { id ->
+            audioPlayers.remove(id)?.release()
+            audioGainProcessors.remove(id)
+        }
     }
 
     private fun createToolItem(
