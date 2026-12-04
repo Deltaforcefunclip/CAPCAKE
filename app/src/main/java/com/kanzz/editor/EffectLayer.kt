@@ -178,15 +178,7 @@ class EffectTrackView(
             val right = controller.timeToX(clip.endTimeMs)
             if (right < 0f || left > width) return@forEach
             val rect = RectF(left, 3f * density, right.coerceAtLeast(left + 8f), height - 3f * density)
-            if (verticalFloatingActive && touched?.id == clip.id) {
-                val placeholder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0xFF777777.toInt(); style = Paint.Style.STROKE
-                    strokeWidth = 1.5f * density
-                    pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f * density, 4f * density), 0f)
-                }
-                canvas.drawRoundRect(rect, 4f * density, 4f * density, placeholder)
-                return@forEach
-            }
+            if (verticalFloatingActive && touched?.id == clip.id) return@forEach
             canvas.drawRoundRect(rect, 4f * density, 4f * density, fill)
             if (clip.id == selectedId) {
                 canvas.drawRoundRect(rect, 4f * density, 4f * density, border)
@@ -199,7 +191,7 @@ class EffectTrackView(
             canvas.drawText(clip.effectName, rect.left + 8f * density, rect.centerY() + 3.5f * density, label)
             canvas.restore()
         }
-        snapGuideTimeMs?.let { time -> val x = controller.timeToX(time); if (x in 0f..width.toFloat()) canvas.drawLine(x, 0f, x, height.toFloat(), snapGuidePaint) }
+        if (!verticalFloatingActive) snapGuideTimeMs?.let { time -> val x = controller.timeToX(time); if (x in 0f..width.toFloat()) canvas.drawLine(x, 0f, x, height.toFloat(), snapGuidePaint) }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -253,7 +245,6 @@ class EffectTrackView(
                             0xFF8E63D9.toInt(), clip.effectName
                         )
                     }
-                    if (verticalFloatingActive) floatingClip?.update(event.rawX, event.rawY)
                     val delta = ((event.x - dragOriginX) / controller.pixelsPerMs).toLong()
                     val rawStart = (dragOriginTimeMs + delta).coerceAtLeast(0L)
                     val snap = snapTime(clip, rawStart)
@@ -268,6 +259,7 @@ class EffectTrackView(
                     } else {
                         snapGuideTimeMs = null
                     }
+                    if (verticalFloatingActive) floatingClip?.updateAtTimelineX(this, controller.timeToX(clip.startTimeMs), event.rawY)
                     invalidate()
                     return true
                 }

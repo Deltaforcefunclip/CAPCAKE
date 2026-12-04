@@ -147,15 +147,7 @@ class AudioTrackView(
             val endX = controller.timeToX(clip.endTimeMs)
             if (endX < 0f || startX > width.toFloat()) return@forEach
             val rect = RectF(startX, 3f * density, endX.coerceAtLeast(startX + 4f), height - 3f * density)
-            if (verticalFloatingActive && touchedClip?.id == clip.id) {
-                val placeholder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0xFF777777.toInt(); style = Paint.Style.STROKE
-                    strokeWidth = 1.5f * density
-                    pathEffect = android.graphics.DashPathEffect(floatArrayOf(6f * density, 4f * density), 0f)
-                }
-                canvas.drawRoundRect(rect, 4f * density, 4f * density, placeholder)
-                return@forEach
-            }
+            if (verticalFloatingActive && touchedClip?.id == clip.id) return@forEach
             canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
 
             val waveform = waveforms[clip.id]
@@ -248,7 +240,7 @@ class AudioTrackView(
         }
 
         // Garis magnetik muncul saat awal/ujung audio tepat sejajar dengan target.
-        snapGuideTimeMs?.let { timeMs ->
+        if (!verticalFloatingActive) snapGuideTimeMs?.let { timeMs ->
             val x = controller.timeToX(timeMs)
             if (x in 0f..width.toFloat()) {
                 canvas.drawLine(x, 0f, x, height.toFloat(), snapGuidePaint)
@@ -409,10 +401,6 @@ class AudioTrackView(
                         0xFF168B65.toInt(), clip.name
                     )
                 }
-                if (verticalFloatingActive) {
-                    floatingClip?.update(event.rawX, event.rawY)
-                    invalidate()
-                }
                 val deltaMs = ((event.x - dragOriginX) / controller.pixelsPerMs).toLong()
                 val rawProposed = (dragOriginTimeMs + deltaMs).coerceAtLeast(0L)
                 val snapped = snapTime(clip, rawProposed)
@@ -436,6 +424,7 @@ class AudioTrackView(
                     lastAppliedStartMs = finalStartSafe
                     onClipMoved()
                 }
+                if (verticalFloatingActive) floatingClip?.updateAtTimelineX(this, controller.timeToX(clip.startTimeMs), event.rawY)
                 lastTouchX = event.x
                 invalidate()
                 return true

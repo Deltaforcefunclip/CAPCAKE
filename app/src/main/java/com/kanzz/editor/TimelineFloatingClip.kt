@@ -50,5 +50,16 @@ internal class TimelineFloatingClip(
         drawable.setBounds(left, top, left + clipWidth.toInt().coerceAtLeast(8), top + clipHeight.toInt().coerceAtLeast(12))
         if (!attached) { root.overlay.add(drawable); attached = true } else drawable.invalidateSelf()
     }
+    /** Place the floating clip at the timeline's snapped X while keeping the finger-following Y. */
+    fun updateAtTimelineX(anchor: View, leftInAnchor: Float, rawY: Float) {
+        val anchorLocation = IntArray(2)
+        val rootLocation = IntArray(2)
+        anchor.getLocationOnScreen(anchorLocation)
+        root.getLocationOnScreen(rootLocation)
+        val left = (anchorLocation[0] + leftInAnchor - rootLocation[0]).toInt()
+        val top = (rawY - rootLocation[1] - clipHeight / 2f).toInt()
+        drawable.setBounds(left, top, left + clipWidth.toInt().coerceAtLeast(8), top + clipHeight.toInt().coerceAtLeast(12))
+        if (!attached) { root.overlay.add(drawable); attached = true } else drawable.invalidateSelf()
+    }
     fun remove() { if (attached) root.overlay.remove(drawable); attached = false }
 }
