@@ -4640,7 +4640,7 @@ class MainActivity : AppCompatActivity() {
 
                     "Atur" -> {
                         effectClipManager.find(selectedEffectClipId)?.let { clip ->
-                            if (clip.effectName in setOf("Cahaya Lembut", "Guncang", "Chrome Blur")) showEffectPanel()
+                            if (clip.effectName in setOf("Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar")) showEffectPanel()
                             else showMessage("Pengaturan ${clip.effectName} belum tersedia.")
                         }
                     }
