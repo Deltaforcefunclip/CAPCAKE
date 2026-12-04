@@ -249,6 +249,29 @@ void main() {
         return;
     }
 
+    // Mode 5: Jantung Bergetar. Multi-tap hanya dari frame saat ini.
+    // Tidak memakai frame history, frame blending, atau duplikasi frame.
+    if (uEffectMode > 4.5 && uEffectMode < 5.5) {
+        vec2 radial = vTextureCoord - vec2(0.5);
+        float radius = length(radial);
+        vec2 direction = radius > 0.0001 ? radial / radius : vec2(0.0);
+        float edge = smoothstep(0.025, 0.66, radius);
+        float power = clamp(uIntensity, 0.0, 1.0);
+        float pulse = 0.88 + 0.12 * sin(uEffectTime * (4.0 + uWarmth * 5.0));
+        float streakLength = (0.012 + clamp(uSoftFocus, 0.0, 1.0) * 0.085) * power * pulse * edge;
+        vec2 stepDir = direction * streakLength;
+        vec2 warped = clamp(sampleCoord - direction * (0.002 + uBlurRadius * 1.4) * power * edge, 0.0, 1.0);
+        vec3 streak = texture2D(sTexture, warped).rgb * 0.30;
+        streak += texture2D(sTexture, clamp(warped - stepDir * 0.25, 0.0, 1.0)).rgb * 0.22;
+        streak += texture2D(sTexture, clamp(warped - stepDir * 0.55, 0.0, 1.0)).rgb * 0.18;
+        streak += texture2D(sTexture, clamp(warped - stepDir * 0.90, 0.0, 1.0)).rgb * 0.14;
+        streak += texture2D(sTexture, clamp(warped + stepDir * 0.30, 0.0, 1.0)).rgb * 0.10;
+        streak += texture2D(sTexture, clamp(warped + stepDir * 0.65, 0.0, 1.0)).rgb * 0.06;
+        float blend = edge * power * (0.30 + clamp(uSoftFocus, 0.0, 1.0) * 0.58);
+        gl_FragColor = vec4(clamp(mix(original.rgb, streak, blend), 0.0, 1.0), original.a);
+        return;
+    }
+
     // Mode 2: Cahaya Lembut. Diffusion veil yang menyatukan cahaya
     // dengan detail asli, bukan sekadar memberi tint warna.
     if (uEffectMode > 1.5 && uEffectMode < 2.5) {
