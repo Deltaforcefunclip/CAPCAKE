@@ -378,7 +378,8 @@ class MainActivity : AppCompatActivity() {
     )
     private var playbackGroups: List<PlaybackGroup> = emptyList()
 
-    // Jam playback virtual untuk bagian timeline setelah video utama berakhir.
+    // Posisi tail tetap aktif saat dijeda agar scrub manual tidak kembali ke posisi ExoPlayer.
+    private var isLayerTailPositionActive = false
     private var isLayerTailPlaying = false
     private var layerTailPositionMs = 0L
     private var layerTailStartedAtElapsedMs = 0L
@@ -400,6 +401,7 @@ class MainActivity : AppCompatActivity() {
         if (projectEnd <= mainEnd) return
         player.pause()
         player.playWhenReady = false
+        isLayerTailPositionActive = true
         isLayerTailPlaying = true
         layerTailPositionMs = layerTailPositionMs.coerceIn(mainEnd, projectEnd)
         layerTailStartedAtElapsedMs = SystemClock.elapsedRealtime()
@@ -705,7 +707,8 @@ class MainActivity : AppCompatActivity() {
                 val reachedMainEnd = player.playbackState == Player.STATE_ENDED ||
                     (player.isPlaying && mainEnd > 0L &&
                         currentTimelinePosition() >= mainEnd)
-                if (reachedMainEnd && projectEnd > mainEnd && !isLayerTailPlaying) {
+                if (reachedMainEnd && projectEnd > mainEnd && !isLayerTailPlaying &&
+                    (!isLayerTailPositionActive || layerTailPositionMs < projectEnd)) {
                     layerTailPositionMs = mainEnd
                     recordPlaybackDiagnostic(
                         "LAYER_TAIL_START source=playbackUpdater mainEnd=${mainEnd}ms " +
@@ -996,7 +999,9 @@ class MainActivity : AppCompatActivity() {
                         "PLAYER_STATE state=$state playWhenReady=$playWhenReady isPlaying=$isPlaying " +
                             "item=$currentMediaItemIndex position=${currentPosition}ms"
                     )
-                    if (state == Player.STATE_ENDED && projectDurationMs() > videoClipManager.durationMs && !isLayerTailPlaying) {
+                    if (state == Player.STATE_ENDED && projectDurationMs() > videoClipManager.durationMs &&
+                        !isLayerTailPlaying &&
+                        (!isLayerTailPositionActive || layerTailPositionMs < projectDurationMs())) {
                         layerTailPositionMs = videoClipManager.durationMs
                         recordPlaybackDiagnostic(
                             "LAYER_TAIL_START source=stateCallback mainEnd=${videoClipManager.durationMs}ms " +
@@ -3890,9 +3895,9 @@ class MainActivity : AppCompatActivity() {
 
     /** Posisi player dalam timeline hasil edit, bukan posisi file sumber. */
     private fun currentTimelinePosition(): Long {
-        if (isLayerTailPlaying) {
-            updateLayerTailPosition()
-            return layerTailPositionMs.coerceIn(0L, projectDurationMs())
+        if (isLayerTailPositionActive) {
+            if (isLayerTailPlaying) updateLayerTailPosition()
+            return layerTailPositionMs.coerceIn(videoClipManager.durationMs, projectDurationMs())
         }
         if (videoClipManager.clips.isEmpty()) return player.currentPosition.coerceAtLeast(0L)
         val group = playbackGroups.getOrNull(player.currentMediaItemIndex)
@@ -3953,6 +3958,8 @@ class MainActivity : AppCompatActivity() {
     /** Mulai scrubbing dengan preview langsung mengikuti gerakan jari. */
     private fun beginTimelineScrubbing() {
         if (isTimelineScrubbing) return
+        // Hentikan jam virtual sebelum scrub; posisi tail tetap dipertahankan.
+        if (isLayerTailPlaying) pauseLayerTailPlayback()
         isTimelineScrubbing = true
         if (player.isPlaying) player.pause()
         player.setScrubbingModeEnabled(true)
@@ -3998,6 +4005,7 @@ class MainActivity : AppCompatActivity() {
             player.pause()
             player.playWhenReady = false
             isLayerTailPlaying = false
+            isLayerTailPositionActive = true
             handler.removeCallbacks(layerTailPlaybackRunnable)
             layerTailPositionMs = target
             setLayerTailPreview(true)
@@ -4007,6 +4015,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         isLayerTailPlaying = false
+        isLayerTailPositionActive = false
         handler.removeCallbacks(layerTailPlaybackRunnable)
         setLayerTailPreview(false)
         val clip = videoClipManager.clips.firstOrNull { target < it.timelineEndMs }
