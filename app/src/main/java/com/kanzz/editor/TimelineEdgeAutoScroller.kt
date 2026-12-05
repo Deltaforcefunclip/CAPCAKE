@@ -64,8 +64,14 @@ internal class TimelineEdgeAutoScroller(
                         gestureDownTime.coerceAtMost(now), now,
                         MotionEvent.ACTION_MOVE, fingerX, fingerY, 0
                     )
-                    view.dispatchTouchEvent(synthetic)
-                    synthetic.recycle()
+                    try {
+                        // Panggil handler view secara langsung. dispatchTouchEvent()
+                        // menjalankan ulang rantai parent/OnTouchListener dan dapat
+                        // berkompetisi dengan gesture asli sehingga offset bergetar.
+                        view.onTouchEvent(synthetic)
+                    } finally {
+                        synthetic.recycle()
+                    }
                     view.rootView.postInvalidateOnAnimation()
                 }
             }
@@ -94,7 +100,7 @@ internal class TimelineEdgeAutoScroller(
         view.post {
             controller.trimAutoScrollExtraPx = 0f
             controller.clampOffset()
-            onScrolled(fingerX)
+            view.rootView.postInvalidateOnAnimation()
         }
     }
 }
