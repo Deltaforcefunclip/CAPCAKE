@@ -3,7 +3,6 @@ package com.kanzz.editor
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
-import android.util.Log
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -24,6 +23,10 @@ internal class TimelineEdgeAutoScroller(
     private var lastDiagnosticMs = 0L
     private val edgeSize get() = 44f * view.resources.displayMetrics.density
     private val maxSpeed get() = 1500f * view.resources.displayMetrics.density
+
+    private fun diagnostic(message: String) {
+        controller.onDiagnostic?.invoke("TRIM_AUTO_SCROLL $message")
+    }
 
     private val frame = object : Runnable {
         override fun run() {
@@ -60,15 +63,11 @@ internal class TimelineEdgeAutoScroller(
                     lastDiagnosticMs = now
                     val maximumOffset = controller.durationMs * controller.pixelsPerMs -
                         controller.viewportWidthPx / 2f + controller.trimAutoScrollExtraPx
-                    Log.d(
-                        "TimelineTrimAutoScroll",
-                        "EDGE fingerX=" + fingerX + " width=" + w +
-                            " penetration=" + penetration + " direction=" + direction +
-                            " before=" + before + " requested=" + requestedOffset +
-                            " after=" + controller.offsetPx + " max=" + maximumOffset +
-                            " duration=" + controller.durationMs +
-                            " extra=" + controller.trimAutoScrollExtraPx +
-                            " pps=" + controller.pixelsPerMs
+                    diagnostic(
+                        "EDGE fingerX=$fingerX width=$w penetration=$penetration direction=$direction " +
+                            "before=$before requested=$requestedOffset after=${controller.offsetPx} " +
+                            "max=$maximumOffset duration=${controller.durationMs} " +
+                            "extra=${controller.trimAutoScrollExtraPx} pps=${controller.pixelsPerMs}"
                     )
                 }
                 if (abs(controller.offsetPx - before) > 0.01f) {
@@ -101,7 +100,7 @@ internal class TimelineEdgeAutoScroller(
         fingerY = y
         if (downTime > 0L) gestureDownTime = downTime
         if (!running) {
-            Log.d("TimelineTrimAutoScroll", "START fingerX=" + fingerX + " width=" + view.width + " offset=" + controller.offsetPx)
+            diagnostic("START fingerX=$fingerX width=${view.width} offset=${controller.offsetPx}")
             running = true
             lastFrameMs = 0L
             view.postOnAnimation(frame)
@@ -109,7 +108,7 @@ internal class TimelineEdgeAutoScroller(
     }
 
     fun stop() {
-        Log.d("TimelineTrimAutoScroll", "STOP fingerX=" + fingerX + " offset=" + controller.offsetPx)
+        diagnostic("STOP fingerX=$fingerX offset=${controller.offsetPx}")
         running = false
         view.removeCallbacks(frame)
         lastFrameMs = 0L
