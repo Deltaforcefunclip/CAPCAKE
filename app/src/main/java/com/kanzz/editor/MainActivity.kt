@@ -13749,7 +13749,7 @@ class TimelineView(
                 if (event.pointerCount == 1 && !scaleDetector.isInProgress) {
                     if (trimClipId != null) {
                         moved = true
-                        trimAutoScroller.update(event.x)
+                        trimAutoScroller.update(event.x, event.y, event.downTime)
                         val delta = ((event.x - trimDownX + controller.offsetPx - trimOriginOffsetPx) / pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
                         // Trim kiri signed: geser handle ke kiri untuk memulihkan
                         // bagian awal sumber, ke kanan untuk memangkasnya.
