@@ -44,7 +44,7 @@ internal class TimelineEdgeAutoScroller(
                 controller.clampOffset()
                 if (abs(controller.offsetPx - before) > 0.01f) {
                     onScrolled()
-                    view.postInvalidateOnAnimation()
+                    view.rootView.postInvalidateOnAnimation()
                 }
             }
             if (running) view.postOnAnimation(this)
