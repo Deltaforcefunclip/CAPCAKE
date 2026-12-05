@@ -41,9 +41,11 @@ internal class TimelineEdgeAutoScroller(
                 else -> 0f
             }
             if (penetration != 0f && dt > 0f) {
+                // Kanan memajukan timeline, kiri memundurkan timeline.
+                val direction = if (penetration > 0f) 1f else -1f
                 val speed = maxSpeed * penetration * penetration
                 val before = controller.offsetPx
-                controller.offsetPx += speed * dt
+                controller.offsetPx += direction * speed * dt
                 controller.clampOffset()
                 if (abs(controller.offsetPx - before) > 0.01f) {
                     onScrolled()
