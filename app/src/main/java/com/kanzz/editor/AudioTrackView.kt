@@ -341,7 +341,7 @@ class AudioTrackView(
                 val trimClip = touchedClip
                 if (trimClip != null && (gestureMode == 2 || gestureMode == 3)) {
                     if (controller.pixelsPerMs <= 0f) return true
-                    trimAutoScroller.update(event.x)
+                    trimAutoScroller.update(event.x, event.y, event.downTime)
                     val deltaMs = ((event.x - downX + controller.offsetPx - trimOriginOffsetPx) / controller.pixelsPerMs).toLong()
                     if (deltaMs != 0L && !trimUndoStarted) {
                         trimUndoStarted = true
