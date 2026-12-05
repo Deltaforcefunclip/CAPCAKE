@@ -63,6 +63,8 @@ class AudioTrackView(
     private var originDurationMs = 0L
     private var originSourceStartMs = 0L
     private var trimUndoStarted = false
+    private var trimOriginOffsetPx = 0f
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { invalidate() }
     private var lastTouchX = 0f
     private var downX = 0f
     private var downY = 0f
@@ -317,6 +319,7 @@ class AudioTrackView(
                     originStartMs = clip.startTimeMs
                     originDurationMs = clip.durationMs
                     originSourceStartMs = clip.sourceStartMs
+                    trimOriginOffsetPx = controller.offsetPx
                     val left = controller.timeToX(clip.startTimeMs)
                     val right = controller.timeToX(clip.endTimeMs)
                     val edge = 26f * density
@@ -338,7 +341,8 @@ class AudioTrackView(
                 val trimClip = touchedClip
                 if (trimClip != null && (gestureMode == 2 || gestureMode == 3)) {
                     if (controller.pixelsPerMs <= 0f) return true
-                    val deltaMs = ((event.x - downX) / controller.pixelsPerMs).toLong()
+                    trimAutoScroller.update(event.x)
+                    val deltaMs = ((event.x - downX + controller.offsetPx - trimOriginOffsetPx) / controller.pixelsPerMs).toLong()
                     if (deltaMs != 0L && !trimUndoStarted) {
                         trimUndoStarted = true
                         onClipTrimStart(trimClip)
@@ -347,10 +351,14 @@ class AudioTrackView(
                         val speed = trimClip.speed.coerceIn(0.25f, 4f)
                         val minStart = (originStartMs -
                             (originSourceStartMs / speed).toLong()).coerceAtLeast(0L)
+                        val previousBoundary = lane.clips.asSequence()
+                            .filter { it.id != trimClip.id && it.endTimeMs <= originStartMs }
+                            .maxOfOrNull { it.endTimeMs } ?: 0L
+                        val lowerBound = maxOf(minStart, previousBoundary)
                         val rawStart = (originStartMs + deltaMs)
-                            .coerceIn(minStart, originStartMs + originDurationMs - 100L)
+                            .coerceIn(lowerBound, originStartMs + originDurationMs - 100L)
                         val snap = TrimSnapEngine.snap(rawStart, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
-                        val proposedStart = snap.timeMs.coerceIn(minStart, originStartMs + originDurationMs - 100L)
+                        val proposedStart = snap.timeMs.coerceIn(lowerBound, originStartMs + originDurationMs - 100L)
                         snapGuideTimeMs = snap.targetTimeMs
                         val proposedSourceStart = (originSourceStartMs +
                             ((proposedStart - originStartMs) * speed).toLong()).coerceAtLeast(0L)
@@ -369,9 +377,13 @@ class AudioTrackView(
                         val speed = trimClip.speed.coerceIn(0.25f, 4f)
                         val maxDuration = ((trimClip.sourceDurationMs - originSourceStartMs)
                             .coerceAtLeast(0L) / speed).toLong().coerceAtLeast(100L)
+                        val nextBoundary = lane.clips.asSequence()
+                            .filter { it.id != trimClip.id && it.startTimeMs >= originStartMs + originDurationMs }
+                            .minOfOrNull { it.startTimeMs } ?: Long.MAX_VALUE
+                        val maxEnd = minOf(originStartMs + maxDuration, nextBoundary)
                         val rawEnd = (originStartMs + originDurationMs + deltaMs)
                         val snap = TrimSnapEngine.snap(rawEnd, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
-                        val proposedEnd = snap.timeMs.coerceIn(originStartMs + 100L, originStartMs + maxDuration)
+                        val proposedEnd = snap.timeMs.coerceIn(originStartMs + 100L, maxEnd.coerceAtLeast(originStartMs + 100L))
                         snapGuideTimeMs = snap.targetTimeMs
                         val proposedDuration = proposedEnd - originStartMs
                         val overlaps = lane.clips.any { other ->
@@ -450,6 +462,7 @@ class AudioTrackView(
             }
 
             MotionEvent.ACTION_UP -> {
+                trimAutoScroller.stop()
                 panVelocityTracker?.addMovement(event)
                 handler.removeCallbacks(longPressRunnable)
                 if (isScrollingTimeline) {
@@ -485,6 +498,7 @@ class AudioTrackView(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                trimAutoScroller.stop()
                 panFlingAnimator?.cancel()
                 panFlingAnimator = null
                 panVelocityTracker?.recycle()
