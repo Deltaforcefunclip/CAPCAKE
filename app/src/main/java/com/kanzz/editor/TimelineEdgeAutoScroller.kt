@@ -94,7 +94,7 @@ internal class TimelineEdgeAutoScroller(
         view.post {
             controller.trimAutoScrollExtraPx = 0f
             controller.clampOffset()
-            onScrolled()
+            onScrolled(fingerX)
         }
     }
 }
