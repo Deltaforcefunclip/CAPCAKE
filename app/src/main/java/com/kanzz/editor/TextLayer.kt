@@ -310,7 +310,7 @@ class TextTrackView(
                 val clip = touched ?: return true
                 if (controller.pixelsPerMs <= 0f) return true
                 if (mode == 2 || mode == 3) {
-                    trimAutoScroller.update(event.x)
+                    trimAutoScroller.update(event.x, event.y, event.downTime)
                     val deltaMs = ((event.x - downX + controller.offsetPx - trimOriginOffsetPx) / controller.pixelsPerMs).toLong()
                     if (mode == 2) {
                         val fixedEnd = originStart + originDuration
