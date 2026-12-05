@@ -224,7 +224,7 @@ class OverlayVideoTrackView(
     private val gestureHandler = Handler(Looper.getMainLooper())
     private var trimOriginOffsetPx = 0f
     private var lastTrimNotifyAt = 0L
-    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { invalidate() }
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { _ -> invalidate() }
     private var movedBeforeLongPress = false
     private var panningTimeline = false
     private var lastPanX = 0f
