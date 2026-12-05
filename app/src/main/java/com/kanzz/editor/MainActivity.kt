@@ -697,7 +697,7 @@ class MainActivity : AppCompatActivity() {
             // Tunggu decoder READY; pengiriman seek berulang justru membuatnya
             // terus-menerus kembali BUFFERING (terlihat pada log perangkat).
             if (player.playbackState == Player.STATE_BUFFERING) {
-                handler.postDelayed(this, 100L)
+                handler.postDelayed(scrubFinishRunnable, 100L)
                 return@Runnable
             }
 
