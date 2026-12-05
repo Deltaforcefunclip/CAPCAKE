@@ -10759,6 +10759,16 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+            // Proyek tanpa video utama tetap dapat diekspor sebagai kanvas hitam.
+            // Ukuran preview dipakai sebagai rasio awal; pilihan resolusi/FPS tetap
+            // disediakan seperti ekspor biasa.
+            if (profiles.isEmpty() && videoClipManager.clips.isEmpty()) {
+                val canvasWidth = previewFrameContainer.width.takeIf { it > 0 } ?: 1080
+                val canvasHeight = previewFrameContainer.height.takeIf { it > 0 } ?: 1920
+                profiles.add(
+                    ExportSourceProfile("black-background", canvasWidth, canvasHeight, 0f)
+                )
+            }
             runOnUiThread { onComplete(profiles) }
         }.start()
     }
@@ -10810,19 +10820,21 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        profiles.distinctBy { it.width to it.height }
-            .sortedWith(compareBy<ExportSourceProfile> { it.width * it.height }
-                .thenBy { it.width })
-            .forEach { profile ->
-                resolutionOptions.add(
-                    ResolutionChoice(
-                        profile.width,
-                        profile.height,
-                        "Sumber Video • ${profile.resolutionLabel}",
-                        sourceVideo = true
+        if (videoClipManager.clips.isNotEmpty()) {
+            profiles.distinctBy { it.width to it.height }
+                .sortedWith(compareBy<ExportSourceProfile> { it.width * it.height }
+                    .thenBy { it.width })
+                .forEach { profile ->
+                    resolutionOptions.add(
+                        ResolutionChoice(
+                            profile.width,
+                            profile.height,
+                            "Sumber Video • ${profile.resolutionLabel}",
+                            sourceVideo = true
+                        )
                     )
-                )
-            }
+                }
+        }
 
         val sourceRatioDimensions = profiles.mapNotNull { profile ->
             val sourceAspect = profile.width.toFloat() /
@@ -10844,7 +10856,8 @@ class MainActivity : AppCompatActivity() {
             ResolutionChoice(
                 sourceRatioDimensions.first,
                 sourceRatioDimensions.second,
-                "Sumber Rasio • ${sourceRatioDimensions.first}×${sourceRatioDimensions.second}",
+                (if (videoClipManager.clips.isEmpty()) "Rasio Kanvas" else "Sumber Rasio") +
+                    " • ${sourceRatioDimensions.first}×${sourceRatioDimensions.second}",
                 sourceRatio = true
             )
         )
@@ -11047,8 +11060,8 @@ class MainActivity : AppCompatActivity() {
             showMessage("Ekspor sedang berjalan.")
             return
         }
-        if (videoClipManager.clips.isEmpty()) {
-            showMessage("Tidak ada klip video untuk diekspor.")
+        if (projectDurationMs() <= 0L) {
+            showMessage("Tidak ada klip atau layer untuk diekspor.")
             return
         }
         analyzeExportSources(::showExportSourceAnalysis)
