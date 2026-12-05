@@ -71,24 +71,15 @@ internal class TimelineEdgeAutoScroller(
                     )
                 }
                 if (abs(controller.offsetPx - before) > 0.01f) {
-                    // Perbarui nilai trim langsung dari koordinat jari yang tetap,
-                    // bukan dengan menyuntikkan ACTION_MOVE sintetis.
+                    // Hitung ulang trim dari posisi jari yang tetap setelah offset
+                    // berubah. Tidak perlu ACTION_MOVE sintetis: event buatan dapat
+                    // masuk lagi ke gesture utama dan memicu seek/refresh yang tidak
+                    // berkaitan dengan auto-scroll.
                     onScrolled(fingerX)
-                    // Layer track masih memakai handler ACTION_MOVE yang sama dengan
-                    // gesture normal; kirim ulang setelah offset berubah.
-                    val synthetic = MotionEvent.obtain(
-                        gestureDownTime.coerceAtMost(now), now,
-                        MotionEvent.ACTION_MOVE, fingerX, fingerY, 0
-                    )
-                    try {
-                        // Panggil handler view secara langsung. dispatchTouchEvent()
-                        // menjalankan ulang rantai parent/OnTouchListener dan dapat
-                        // berkompetisi dengan gesture asli sehingga offset bergetar.
-                        view.onTouchEvent(synthetic)
-                    } finally {
-                        synthetic.recycle()
-                    }
-                    view.rootView.postInvalidateOnAnimation()
+
+                    // Gambar ulang TimelineView utama pada frame berikutnya.
+                    // Callback onScrolled juga menyegarkan seluruh track layer.
+                    view.postInvalidateOnAnimation()
                 }
             }
             if (running) view.postOnAnimation(this)
