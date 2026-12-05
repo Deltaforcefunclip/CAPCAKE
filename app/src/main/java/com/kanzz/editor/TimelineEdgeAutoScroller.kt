@@ -1,14 +1,14 @@
 package com.kanzz.editor
 
 import android.os.SystemClock
-import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
 import kotlin.math.max
 
 /**
- * Auto-scroll timeline saat handle trim ditahan dekat tepi viewport.
- * offset controller tetap menjadi satu-satunya sumber koordinat untuk semua layer.
+ * Auto-scroll dipicu oleh area tombol tak terlihat di tepi viewport.
+ * Selama jari/handle berada di area tersebut, seluruh timeline bergerak
+ * di bawah jari. Keluar dari area langsung menghentikan auto-scroll.
  */
 internal class TimelineEdgeAutoScroller(
     private val view: View,
@@ -16,99 +16,101 @@ internal class TimelineEdgeAutoScroller(
     private val onScrolled: (Float) -> Unit
 ) {
     private var fingerX = 0f
-    private var fingerY = 0f
-    private var gestureDownTime = 0L
     private var lastFrameMs = 0L
     private var running = false
     private var lastDiagnosticMs = 0L
-    private val edgeSize get() = 44f * view.resources.displayMetrics.density
-    private val maxSpeed get() = 1500f * view.resources.displayMetrics.density
+
+    private val triggerSize get() = 44f * view.resources.displayMetrics.density
+    private val scrollSpeed get() = 720f * view.resources.displayMetrics.density
 
     private fun diagnostic(message: String) {
         controller.onDiagnostic?.invoke("TRIM_AUTO_SCROLL $message")
     }
 
+    private fun edgeDirection(): Float {
+        val width = view.width.toFloat()
+        if (width <= 0f) return 0f
+        return when {
+            fingerX <= triggerSize -> -1f
+            fingerX >= width - triggerSize -> 1f
+            else -> 0f
+        }
+    }
+
     private val frame = object : Runnable {
         override fun run() {
-            if (!running || view.width <= 0) return
+            if (!running) return
+            val direction = edgeDirection()
+            if (direction == 0f || view.width <= 0) {
+                pauseAtEdge()
+                return
+            }
+
             val now = SystemClock.uptimeMillis()
             val dt = if (lastFrameMs == 0L) 0f else
                 ((now - lastFrameMs).coerceIn(0L, 40L) / 1000f)
             lastFrameMs = now
-            val edge = edgeSize
-            val w = view.width.toFloat()
-            val penetration = when {
-                fingerX >= w - edge -> ((fingerX - (w - edge)) / edge).coerceIn(0f, 1f)
-                fingerX <= edge -> -((edge - fingerX) / edge).coerceIn(0f, 1f)
-                else -> 0f
-            }
-            if (penetration != 0f && dt > 0f) {
-                // Kanan memajukan timeline, kiri memundurkan timeline.
-                val direction = if (penetration > 0f) 1f else -1f
-                val speed = maxSpeed * penetration * penetration
-                val before = controller.offsetPx
-                val requestedOffset = controller.offsetPx + direction * speed * dt
 
-                // Tambahkan ruang scroll sementara di kanan viewport.
-                // Durasi proyek tidak disentuh agar callback layer tidak menghapus
-                // ruang ini ketika menyinkronkan durasi proyek.
+            if (dt > 0f) {
+                val before = controller.offsetPx
+                val requested = before + direction * scrollSpeed * dt
                 if (direction > 0f) {
                     controller.trimAutoScrollExtraPx =
                         max(controller.trimAutoScrollExtraPx, controller.viewportWidthPx * 2f)
                 }
-
-                controller.offsetPx = requestedOffset
+                controller.offsetPx = requested
                 controller.clampOffset()
-                if (now - lastDiagnosticMs >= 200L) {
+
+                if (now - lastDiagnosticMs >= 250L) {
                     lastDiagnosticMs = now
-                    val maximumOffset = controller.durationMs * controller.pixelsPerMs -
-                        controller.viewportWidthPx / 2f + controller.trimAutoScrollExtraPx
                     diagnostic(
-                        "EDGE fingerX=$fingerX width=$w penetration=$penetration direction=$direction " +
-                            "before=$before requested=$requestedOffset after=${controller.offsetPx} " +
-                            "max=$maximumOffset duration=${controller.durationMs} " +
-                            "extra=${controller.trimAutoScrollExtraPx} pps=${controller.pixelsPerMs}"
+                        "EDGE_TRIGGER direction=$direction fingerX=$fingerX width=${view.width} " +
+                            "before=$before after=${controller.offsetPx} speed=$scrollSpeed"
                     )
                 }
-                if (abs(controller.offsetPx - before) > 0.01f) {
-                    // Hitung ulang trim dari posisi jari yang tetap setelah offset
-                    // berubah. Tidak perlu ACTION_MOVE sintetis: event buatan dapat
-                    // masuk lagi ke gesture utama dan memicu seek/refresh yang tidak
-                    // berkaitan dengan auto-scroll.
-                    onScrolled(fingerX)
 
-                    // Gambar ulang TimelineView utama pada frame berikutnya.
-                    // Callback onScrolled juga menyegarkan seluruh track layer.
+                if (abs(controller.offsetPx - before) > 0.01f) {
+                    onScrolled(fingerX)
                     view.postInvalidateOnAnimation()
                 }
             }
-            if (running) view.postOnAnimation(this)
+
+            if (running && edgeDirection() != 0f) view.postOnAnimation(this)
+            else pauseAtEdge()
         }
     }
 
     fun update(x: Float, y: Float = 0f, downTime: Long = 0L) {
         fingerX = x.coerceIn(0f, view.width.toFloat())
-        fingerY = y
-        if (downTime > 0L) gestureDownTime = downTime
+        if (edgeDirection() == 0f) {
+            if (running) {
+                diagnostic("LEAVE_TRIGGER fingerX=$fingerX offset=${controller.offsetPx}")
+                pauseAtEdge()
+            }
+            return
+        }
+
         if (!running) {
             controller.trimAutoScrollActive = true
-            diagnostic("START fingerX=$fingerX width=${view.width} offset=${controller.offsetPx}")
             running = true
             lastFrameMs = 0L
+            diagnostic("ENTER_TRIGGER fingerX=$fingerX width=${view.width} offset=${controller.offsetPx}")
             view.postOnAnimation(frame)
         }
     }
 
-    fun stop() {
-        diagnostic("STOP fingerX=$fingerX offset=${controller.offsetPx}")
+    private fun pauseAtEdge() {
         running = false
         view.removeCallbacks(frame)
         lastFrameMs = 0L
+        controller.trimAutoScrollActive = false
+        view.postInvalidateOnAnimation()
+    }
 
-        // Stop dipanggil sebelum trim di-commit pada ACTION_UP. Bersihkan
-        // ruang tambahan setelah callback commit selesai memperbarui durasi proyek.
+    fun stop() {
+        diagnostic("STOP fingerX=$fingerX offset=${controller.offsetPx}")
+        pauseAtEdge()
         view.post {
-            controller.trimAutoScrollActive = false
             controller.trimAutoScrollExtraPx = 0f
             controller.clampOffset()
             view.rootView.postInvalidateOnAnimation()
