@@ -28,6 +28,9 @@ class SharedTimelineController {
     // Callback ringan agar tingkat zoom tersimpan per project setiap kali berubah.
     var onZoomChanged: ((Float) -> Unit)? = null
 
+    // Salurkan diagnostik semua track ke panel Diagnostik internal aplikasi.
+    var onDiagnostic: ((String) -> Unit)? = null
+
 
     // =================================
     // DURASI
