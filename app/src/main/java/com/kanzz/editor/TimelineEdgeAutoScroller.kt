@@ -3,6 +3,7 @@ package com.kanzz.editor
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.util.Log
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -20,6 +21,7 @@ internal class TimelineEdgeAutoScroller(
     private var gestureDownTime = 0L
     private var lastFrameMs = 0L
     private var running = false
+    private var lastDiagnosticMs = 0L
     private val edgeSize get() = 44f * view.resources.displayMetrics.density
     private val maxSpeed get() = 1500f * view.resources.displayMetrics.density
 
@@ -54,6 +56,21 @@ internal class TimelineEdgeAutoScroller(
 
                 controller.offsetPx = requestedOffset
                 controller.clampOffset()
+                if (now - lastDiagnosticMs >= 200L) {
+                    lastDiagnosticMs = now
+                    val maximumOffset = controller.durationMs * controller.pixelsPerMs -
+                        controller.viewportWidthPx / 2f + controller.trimAutoScrollExtraPx
+                    Log.d(
+                        "TimelineTrimAutoScroll",
+                        "EDGE fingerX=" + fingerX + " width=" + w +
+                            " penetration=" + penetration + " direction=" + direction +
+                            " before=" + before + " requested=" + requestedOffset +
+                            " after=" + controller.offsetPx + " max=" + maximumOffset +
+                            " duration=" + controller.durationMs +
+                            " extra=" + controller.trimAutoScrollExtraPx +
+                            " pps=" + controller.pixelsPerMs
+                    )
+                }
                 if (abs(controller.offsetPx - before) > 0.01f) {
                     // Perbarui nilai trim langsung dari koordinat jari yang tetap,
                     // bukan dengan menyuntikkan ACTION_MOVE sintetis.
@@ -84,6 +101,7 @@ internal class TimelineEdgeAutoScroller(
         fingerY = y
         if (downTime > 0L) gestureDownTime = downTime
         if (!running) {
+            Log.d("TimelineTrimAutoScroll", "START fingerX=" + fingerX + " width=" + view.width + " offset=" + controller.offsetPx)
             running = true
             lastFrameMs = 0L
             view.postOnAnimation(frame)
@@ -91,6 +109,7 @@ internal class TimelineEdgeAutoScroller(
     }
 
     fun stop() {
+        Log.d("TimelineTrimAutoScroll", "STOP fingerX=" + fingerX + " offset=" + controller.offsetPx)
         running = false
         view.removeCallbacks(frame)
         lastFrameMs = 0L
