@@ -65,6 +65,8 @@ class AudioTrackView(
     private var trimUndoStarted = false
     private var trimOriginOffsetPx = 0f
     private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { _ -> invalidate() }
+    private val dragAutoScroller = TimelineEdgeAutoScroller(this, controller) { _ -> invalidate() }
+    private var dragOriginOffsetPx = 0f
     private var lastTouchX = 0f
     private var downX = 0f
     private var downY = 0f
@@ -119,6 +121,7 @@ class AudioTrackView(
             longPressTriggered = true
             dragOriginX = downX
             dragOriginTimeMs = clip.startTimeMs
+            dragOriginOffsetPx = controller.offsetPx
             lastAppliedStartMs = clip.startTimeMs
             parent?.requestDisallowInterceptTouchEvent(true)
             invalidate()
@@ -415,6 +418,7 @@ class AudioTrackView(
 
                 val clip = touchedClip ?: return true
                 if (controller.pixelsPerMs <= 0f) return true
+                dragAutoScroller.update(event.x, event.y, event.downTime)
 
                 // Posisi dihitung dari titik awal gesture, bukan akumulasi delta.
                 // Ini mencegah gerakan tersendat setelah jari tertahan collision.
@@ -432,7 +436,7 @@ class AudioTrackView(
                         0xFF168B65.toInt(), clip.name
                     )
                 }
-                val deltaMs = ((event.x - dragOriginX) / controller.pixelsPerMs).toLong()
+                val deltaMs = ((event.x - dragOriginX + controller.offsetPx - dragOriginOffsetPx) / controller.pixelsPerMs).toLong()
                 val rawProposed = (dragOriginTimeMs + deltaMs).coerceAtLeast(0L)
                 val snapped = snapTime(clip, rawProposed)
                 val snappedStart = snapped.timeMs.coerceAtLeast(0L)
@@ -463,6 +467,7 @@ class AudioTrackView(
 
             MotionEvent.ACTION_UP -> {
                 trimAutoScroller.stop()
+                dragAutoScroller.stop()
                 panVelocityTracker?.addMovement(event)
                 handler.removeCallbacks(longPressRunnable)
                 if (isScrollingTimeline) {
@@ -505,6 +510,7 @@ class AudioTrackView(
 
             MotionEvent.ACTION_CANCEL -> {
                 trimAutoScroller.stop()
+                dragAutoScroller.stop()
                 panFlingAnimator?.cancel()
                 panFlingAnimator = null
                 panVelocityTracker?.recycle()

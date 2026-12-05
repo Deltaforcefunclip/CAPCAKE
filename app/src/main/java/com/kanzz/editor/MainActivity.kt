@@ -3137,69 +3137,6 @@ class MainActivity : AppCompatActivity() {
         }
         audioTimelineFrame.addView(genericLayerPlaceholder, FrameLayout.LayoutParams(-1, dp(36)))
 
-        // Tombol uji auto-scroll ditempatkan di area layer, bukan timeline video utama.
-        // Tombol uji manual auto-scroll. Tahan tombol untuk menggeser
-        // viewport bersama pada semua track tanpa perlu memilih/menarik klip.
-        fun addManualAutoScrollButton(direction: Float, label: String, gravity: Int) {
-            val button = TextView(this).apply {
-                text = label
-                textSize = 17f
-                typeface = android.graphics.Typeface.DEFAULT_BOLD
-                setGravity(Gravity.CENTER)
-                setTextColor(Color.WHITE)
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(Color.rgb(48, 58, 64))
-                    cornerRadius = dp(7).toFloat()
-                    setStroke(dp(1), green)
-                }
-                elevation = dp(7).toFloat()
-                isClickable = true
-                isFocusable = true
-                contentDescription = if (direction < 0f) "Uji auto-scroll kiri" else "Uji auto-scroll kanan"
-            }
-            val scrollFrame = object : Runnable {
-                override fun run() {
-                    if (button.tag != true) return
-                    timelineController.setDuration(projectDurationMs())
-                    val before = timelineController.offsetPx
-                    timelineController.offsetPx += direction * dp(14).toFloat()
-                    timelineController.clampOffset()
-                    if (kotlin.math.abs(timelineController.offsetPx - before) > 0.01f) {
-                        updateTimelineLayerLockPositions()
-                        timeline.postInvalidateOnAnimation()
-                        audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
-                        invalidateTextTrackViews()
-                        invalidateEffectTrackViews()
-                        viewInvalidateOverlayTracks()
-                    }
-                    button.postOnAnimation(this)
-                }
-            }
-            button.setOnTouchListener { v, event ->
-                when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
-                        v.tag = true
-                        v.postOnAnimation(scrollFrame)
-                        true
-                    }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        v.tag = false
-                        v.removeCallbacks(scrollFrame)
-                        true
-                    }
-                    else -> true
-                }
-            }
-            val params = FrameLayout.LayoutParams(dp(34), dp(38), gravity).apply {
-                leftMargin = if (gravity == (Gravity.CENTER_VERTICAL or Gravity.START)) dp(5) else 0
-                rightMargin = if (gravity == (Gravity.CENTER_VERTICAL or Gravity.END)) dp(5) else 0
-            }
-            audioTimelineFrame.addView(button, params)
-        }
-        addManualAutoScrollButton(-1f, "◀", Gravity.CENTER_VERTICAL or Gravity.START)
-        addManualAutoScrollButton(1f, "▶", Gravity.CENTER_VERTICAL or Gravity.END)
-
-
         val audioPlayheadLine = object : View(this) {
             private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE

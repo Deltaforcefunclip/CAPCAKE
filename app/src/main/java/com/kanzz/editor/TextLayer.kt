@@ -138,6 +138,8 @@ class TextTrackView(
     private var trimOriginOffsetPx = 0f
     private var lastTrimNotifyAt = 0L
     private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { _ -> invalidate() }
+    private val dragAutoScroller = TimelineEdgeAutoScroller(this, controller) { _ -> invalidate() }
+    private var dragOriginOffsetPx = 0f
     private var longPressTriggered = false
     private var verticalFloatingActive = false
     private var floatingClip: TimelineFloatingClip? = null
@@ -185,6 +187,7 @@ class TextTrackView(
             longPressTriggered = true
             dragOriginX = downX
             dragOriginTimeMs = clip.startTimeMs
+            dragOriginOffsetPx = controller.offsetPx
             parent?.requestDisallowInterceptTouchEvent(true)
             invalidate()
         }
@@ -309,6 +312,7 @@ class TextTrackView(
 
                 val clip = touched ?: return true
                 if (controller.pixelsPerMs <= 0f) return true
+                if (longPressTriggered && mode == 1) dragAutoScroller.update(event.x, event.y, event.downTime)
                 if (mode == 2 || mode == 3) {
                     trimAutoScroller.update(event.x, event.y, event.downTime)
                     val deltaMs = ((event.x - downX + controller.offsetPx - trimOriginOffsetPx) / controller.pixelsPerMs).toLong()
@@ -370,7 +374,7 @@ class TextTrackView(
                         0xFFE5674E.toInt(), clip.text
                     )
                 }
-                val deltaMs = ((event.x - dragOriginX) / controller.pixelsPerMs).toLong()
+                val deltaMs = ((event.x - dragOriginX + controller.offsetPx - dragOriginOffsetPx) / controller.pixelsPerMs).toLong()
                 val rawStart = (dragOriginTimeMs + deltaMs).coerceAtLeast(0L)
                 val snap = snapTime(clip, rawStart)
                 val snappedStart = snap.timeMs.coerceAtLeast(0L)
@@ -391,6 +395,7 @@ class TextTrackView(
 
             MotionEvent.ACTION_UP -> {
                 trimAutoScroller.stop()
+                dragAutoScroller.stop()
                 panVelocityTracker?.addMovement(event)
                 handler.removeCallbacks(longPressRunnable)
                 if (isScrollingTimeline) {
@@ -430,6 +435,7 @@ class TextTrackView(
 
             MotionEvent.ACTION_CANCEL -> {
                 trimAutoScroller.stop()
+                dragAutoScroller.stop()
                 panFlingAnimator?.cancel()
                 panFlingAnimator = null
                 panVelocityTracker?.recycle()

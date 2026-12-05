@@ -118,6 +118,8 @@ class EffectTrackView(
     private var originDuration = 0L
     private var trimOriginOffsetPx = 0f
     private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { _ -> invalidate() }
+    private val dragAutoScroller = TimelineEdgeAutoScroller(this, controller) { _ -> invalidate() }
+    private var dragOriginOffsetPx = 0f
     private var mode = 0 // 1 move, 2 trim start, 3 trim end
     private var moved = false
     private var editStarted = false
@@ -132,6 +134,7 @@ class EffectTrackView(
             longPressTriggered = true
             dragOriginX = downX
             dragOriginTimeMs = touched!!.startTimeMs
+            dragOriginOffsetPx = controller.offsetPx
             parent?.requestDisallowInterceptTouchEvent(true)
         }
     }
@@ -234,6 +237,7 @@ class EffectTrackView(
                 ) handler.removeCallbacks(longPressRunnable)
                 val clip = touched
                 if (longPressTriggered && clip != null && controller.pixelsPerMs > 0f) {
+                    dragAutoScroller.update(event.x, event.y, event.downTime)
                     val verticalDelta = event.rawY - downY
                     val horizontalDelta = event.x - downX
                     if (!verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
@@ -248,7 +252,7 @@ class EffectTrackView(
                             0xFF8E63D9.toInt(), clip.effectName
                         )
                     }
-                    val delta = ((event.x - dragOriginX) / controller.pixelsPerMs).toLong()
+                    val delta = ((event.x - dragOriginX + controller.offsetPx - dragOriginOffsetPx) / controller.pixelsPerMs).toLong()
                     val rawStart = (dragOriginTimeMs + delta).coerceAtLeast(0L)
                     val snap = snapTime(clip, rawStart)
                     val snappedStart = snap.timeMs.coerceAtLeast(0L)
@@ -321,6 +325,7 @@ class EffectTrackView(
             }
             MotionEvent.ACTION_UP -> {
                 trimAutoScroller.stop()
+                dragAutoScroller.stop()
                 handler.removeCallbacks(longPressRunnable)
                 if (longPressTriggered) {
                     floatingClip?.remove(); floatingClip = null
@@ -353,6 +358,7 @@ class EffectTrackView(
             }
             MotionEvent.ACTION_CANCEL -> {
                 trimAutoScroller.stop()
+                dragAutoScroller.stop()
                 handler.removeCallbacks(longPressRunnable)
                 parent?.requestDisallowInterceptTouchEvent(false)
                 touched = null
