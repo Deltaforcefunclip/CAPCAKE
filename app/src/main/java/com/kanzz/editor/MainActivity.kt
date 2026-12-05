@@ -383,13 +383,27 @@ class MainActivity : AppCompatActivity() {
     private var layerTailPositionMs = 0L
     private var layerTailStartedAtElapsedMs = 0L
 
+    private fun setLayerTailPreview(active: Boolean) {
+        if (::previewFrameContainer.isInitialized) {
+            previewFrameContainer.setBackgroundColor(Color.BLACK)
+        }
+        if (::playerView.isInitialized) {
+            // Sembunyikan frame terakhir video utama; layer tetap dirender di atas
+            // background hitam seperti area kosong pada editor CapCut.
+            playerView.alpha = if (active) 0f else 1f
+        }
+    }
+
     private fun startLayerTailPlayback() {
         val mainEnd = videoClipManager.durationMs
         val projectEnd = projectDurationMs()
         if (projectEnd <= mainEnd) return
+        player.pause()
+        player.playWhenReady = false
         isLayerTailPlaying = true
         layerTailPositionMs = layerTailPositionMs.coerceIn(mainEnd, projectEnd)
         layerTailStartedAtElapsedMs = SystemClock.elapsedRealtime()
+        setLayerTailPreview(true)
         handler.removeCallbacks(layerTailPlaybackRunnable)
         handler.post(layerTailPlaybackRunnable)
         updatePlayButton()
@@ -686,12 +700,16 @@ class MainActivity : AppCompatActivity() {
             if (::timeLabel.isInitialized) {
                 // Fallback polling: beberapa jalur playlist/decoder dapat mencapai ENDED
                 // tanpa callback state yang tertangkap oleh listener utama.
-                if (player.playbackState == Player.STATE_ENDED &&
-                    projectDurationMs() > videoClipManager.durationMs && !isLayerTailPlaying) {
-                    layerTailPositionMs = videoClipManager.durationMs
+                val mainEnd = videoClipManager.durationMs
+                val projectEnd = projectDurationMs()
+                val reachedMainEnd = player.playbackState == Player.STATE_ENDED ||
+                    (player.isPlaying && mainEnd > 0L &&
+                        currentTimelinePosition() >= (mainEnd - 80L).coerceAtLeast(0L))
+                if (reachedMainEnd && projectEnd > mainEnd && !isLayerTailPlaying) {
+                    layerTailPositionMs = mainEnd
                     recordPlaybackDiagnostic(
-                        "LAYER_TAIL_START source=playbackUpdater mainEnd=${videoClipManager.durationMs}ms " +
-                            "projectEnd=${projectDurationMs()}ms"
+                        "LAYER_TAIL_START source=playbackUpdater mainEnd=${mainEnd}ms " +
+                            "projectEnd=${projectEnd}ms state=${player.playbackState}"
                     )
                     startLayerTailPlayback()
                 }
@@ -3976,11 +3994,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         val target = positionMs.coerceIn(0L, projectDurationMs())
-        if (target >= videoClipManager.durationMs && target < projectDurationMs()) {
+        if (target >= videoClipManager.durationMs && target <= projectDurationMs()) {
             player.pause()
+            player.playWhenReady = false
             isLayerTailPlaying = false
             handler.removeCallbacks(layerTailPlaybackRunnable)
             layerTailPositionMs = target
+            setLayerTailPreview(true)
             timelineController.setPosition(target)
             updateTime()
             updatePlayButton()
@@ -3988,6 +4008,7 @@ class MainActivity : AppCompatActivity() {
         }
         isLayerTailPlaying = false
         handler.removeCallbacks(layerTailPlaybackRunnable)
+        setLayerTailPreview(false)
         val clip = videoClipManager.clips.firstOrNull { target < it.timelineEndMs }
             ?: videoClipManager.clips.last()
         val localTimelineMs = (target - clip.timelineStartMs).coerceIn(0L, clip.timelineDurationMs)
@@ -10611,11 +10632,9 @@ class MainActivity : AppCompatActivity() {
         } else {
             currentTimelinePosition()
         }
-        val duration = if (videoClipManager.clips.isNotEmpty()) {
-            projectDurationMs()
-        } else {
-            player.duration.coerceAtLeast(0L)
-        }
+        val duration = projectDurationMs().coerceAtLeast(
+            if (videoClipManager.clips.isEmpty()) player.duration.coerceAtLeast(0L) else 0L
+        )
 
         timeLabel.text =
             "${format(position)} / ${format(duration)}"
