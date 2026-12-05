@@ -1122,7 +1122,7 @@ class MainActivity : AppCompatActivity() {
             val empty = TextView(this).apply {
                 text = "Belum ada project.\n\nBuat project pertamamu!"
                 textSize = 15f
-                gravity = Gravity.CENTER
+                setGravity(Gravity.CENTER)
                 setTextColor(Color.GRAY)
                 setPadding(0, dp(50), 0, dp(50))
             }
