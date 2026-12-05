@@ -12944,7 +12944,12 @@ class TimelineView(
     private var trimDeltaMs: Long = 0L
     private var trimDownX: Float = 0f
     private var trimOriginOffsetPx = 0f
-    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { onViewportChanged() }
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { fingerX ->
+        trimDeltaMs = ((fingerX - trimDownX + controller.offsetPx - trimOriginOffsetPx) /
+            pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
+        invalidate()
+        onViewportChanged()
+    }
     private val dragLongPress = Runnable {
         if (pointerDown && pressedClip != null) {
             isDraggingClip = true
