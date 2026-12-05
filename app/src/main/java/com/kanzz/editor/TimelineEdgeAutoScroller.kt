@@ -1,10 +1,7 @@
 package com.kanzz.editor
 
-import android.os.Handler
-import android.os.Looper
 import android.os.SystemClock
 import android.view.View
-import android.view.MotionEvent
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -15,12 +12,10 @@ import kotlin.math.max
 internal class TimelineEdgeAutoScroller(
     private val view: View,
     private val controller: SharedTimelineController,
-    private val onScrolled: () -> Unit
+    private val onScrolled: (Float) -> Unit
 ) {
-    private val handler = Handler(Looper.getMainLooper())
     private var fingerX = 0f
     private var fingerY = 0f
-    private var gestureDownTime = 0L
     private var lastFrameMs = 0L
     private var running = false
     private val edgeSize get() = 44f * view.resources.displayMetrics.density
@@ -58,15 +53,9 @@ internal class TimelineEdgeAutoScroller(
                 controller.offsetPx = requestedOffset
                 controller.clampOffset()
                 if (abs(controller.offsetPx - before) > 0.01f) {
-                    onScrolled()
-                    // Re-dispatch the held trim pointer after viewport movement so
-                    // the clip edge continues following a stationary finger.
-                    val synthetic = MotionEvent.obtain(
-                        gestureDownTime.coerceAtMost(now), now,
-                        MotionEvent.ACTION_MOVE, fingerX, fingerY, 0
-                    )
-                    view.dispatchTouchEvent(synthetic)
-                    synthetic.recycle()
+                    // Perbarui nilai trim langsung dari koordinat jari yang tetap,
+                    // bukan dengan menyuntikkan ACTION_MOVE sintetis.
+                    onScrolled(fingerX)
                     view.rootView.postInvalidateOnAnimation()
                 }
             }
@@ -77,7 +66,6 @@ internal class TimelineEdgeAutoScroller(
     fun update(x: Float, y: Float = 0f, downTime: Long = 0L) {
         fingerX = x.coerceIn(0f, view.width.toFloat())
         fingerY = y
-        if (downTime > 0L) gestureDownTime = downTime
         if (!running) {
             running = true
             lastFrameMs = 0L
