@@ -25,6 +25,9 @@ class SharedTimelineController {
     // Tidak mengubah durasi proyek/clip yang sebenarnya.
     var trimAutoScrollExtraPx = 0f
 
+    // Mencegah setDuration() memusatkan playhead dan menimpa offset saat trim.
+    var trimAutoScrollActive = false
+
     // Callback ringan agar tingkat zoom tersimpan per project setiap kali berubah.
     var onZoomChanged: ((Float) -> Unit)? = null
 
