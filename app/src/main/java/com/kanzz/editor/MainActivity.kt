@@ -704,7 +704,8 @@ class MainActivity : AppCompatActivity() {
                 // tanpa callback state yang tertangkap oleh listener utama.
                 val mainEnd = videoClipManager.durationMs
                 val projectEnd = projectDurationMs()
-                val reachedMainEnd = player.playbackState == Player.STATE_ENDED ||
+                val reachedMainEnd =
+                    (player.playbackState == Player.STATE_ENDED && player.playWhenReady) ||
                     (player.isPlaying && mainEnd > 0L &&
                         currentTimelinePosition() >= mainEnd)
                 if (reachedMainEnd && projectEnd > mainEnd && !isLayerTailPlaying &&
@@ -999,8 +1000,8 @@ class MainActivity : AppCompatActivity() {
                         "PLAYER_STATE state=$state playWhenReady=$playWhenReady isPlaying=$isPlaying " +
                             "item=$currentMediaItemIndex position=${currentPosition}ms"
                     )
-                    if (state == Player.STATE_ENDED && projectDurationMs() > videoClipManager.durationMs &&
-                        !isLayerTailPlaying &&
+                    if (state == Player.STATE_ENDED && playWhenReady &&
+                        projectDurationMs() > videoClipManager.durationMs && !isLayerTailPlaying &&
                         (!isLayerTailPositionActive || layerTailPositionMs < projectDurationMs())) {
                         layerTailPositionMs = videoClipManager.durationMs
                         recordPlaybackDiagnostic(
