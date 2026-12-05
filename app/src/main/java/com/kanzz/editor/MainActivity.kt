@@ -704,7 +704,7 @@ class MainActivity : AppCompatActivity() {
                 val projectEnd = projectDurationMs()
                 val reachedMainEnd = player.playbackState == Player.STATE_ENDED ||
                     (player.isPlaying && mainEnd > 0L &&
-                        currentTimelinePosition() >= (mainEnd - 80L).coerceAtLeast(0L))
+                        currentTimelinePosition() >= mainEnd)
                 if (reachedMainEnd && projectEnd > mainEnd && !isLayerTailPlaying) {
                     layerTailPositionMs = mainEnd
                     recordPlaybackDiagnostic(
