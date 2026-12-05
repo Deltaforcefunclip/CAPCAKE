@@ -658,6 +658,14 @@ class MainActivity : AppCompatActivity() {
     private var pendingScrubPositionMs = 0L
     private var isTimelineScrubbing = false
     private var scrubSeekScheduled = false
+
+    // Callback settle harus bisa dibatalkan. Callback anonim sebelumnya dapat
+    // berjalan setelah sesi scrub baru dimulai dan mematikan status sesi yang baru.
+    private val scrubSettleRunnable = Runnable {
+        isTimelineScrubbing = false
+        updateTime()
+    }
+
     private val scrubSeekRunnable = Runnable {
         scrubSeekScheduled = false
         if (isTimelineScrubbing) {
@@ -666,21 +674,21 @@ class MainActivity : AppCompatActivity() {
             )
         }
     }
+
     private val scrubFinishRunnable = Runnable {
         if (isTimelineScrubbing) {
             handler.removeCallbacks(scrubSeekRunnable)
             scrubSeekScheduled = false
-            // Akhiri mode scrubbing, lalu pastikan frame terakhir diposisikan secara presisi.
+
+            // Tutup sesi decoder sekali, lalu lakukan seek presisi ke target terbaru.
             player.setScrubbingModeEnabled(false)
             player.setSeekParameters(SeekParameters.EXACT)
             val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
             seekTimelinePosition(finalTarget)
 
-            // Tahan indikator waktu pada target jari sampai seek akhir diproses.
-            handler.postDelayed({
-                isTimelineScrubbing = false
-                updateTime()
-            }, 150L)
+            // Jangan biarkan callback settle sesi lama menimpa sesi scrub berikutnya.
+            handler.removeCallbacks(scrubSettleRunnable)
+            handler.postDelayed(scrubSettleRunnable, 150L)
         }
     }
 
@@ -3993,6 +4001,7 @@ class MainActivity : AppCompatActivity() {
         // agar seek lama tidak datang setelah animasi navigasi selesai.
         handler.removeCallbacks(scrubFinishRunnable)
         handler.removeCallbacks(scrubSeekRunnable)
+        handler.removeCallbacks(scrubSettleRunnable)
         scrubSeekScheduled = false
         if (isTimelineScrubbing) {
             player.setScrubbingModeEnabled(false)
@@ -4005,7 +4014,13 @@ class MainActivity : AppCompatActivity() {
 
     /** Mulai scrubbing dengan preview langsung mengikuti gerakan jari. */
     private fun beginTimelineScrubbing() {
+        // Sesi baru mengambil alih seluruh callback penutup/settle sesi sebelumnya.
+        // Ini penting saat gesture baru dimulai tepat setelah seek presisi.
+        handler.removeCallbacks(scrubFinishRunnable)
+        handler.removeCallbacks(scrubSettleRunnable)
+
         if (isTimelineScrubbing) return
+
         // Hentikan jam virtual sebelum scrub; posisi tail tetap dipertahankan.
         if (isLayerTailPlaying) pauseLayerTailPlayback()
         isTimelineScrubbing = true
