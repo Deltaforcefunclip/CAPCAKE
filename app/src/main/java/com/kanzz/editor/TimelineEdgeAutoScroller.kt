@@ -14,8 +14,8 @@ import kotlin.math.max
 internal class TimelineEdgeAutoScroller(
     private val view: View,
     private val controller: SharedTimelineController,
-    private val onScrolled: (Float) -> Unit,
-    private val replayTouchMoves: Boolean = true
+    private val replayTouchMoves: Boolean = true,
+    private val onScrolled: (Float) -> Unit
 ) {
     private var fingerX = 0f
     private var fingerY = 0f
