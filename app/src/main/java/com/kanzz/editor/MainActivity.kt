@@ -12945,9 +12945,14 @@ class TimelineView(
     private var trimDeltaMs: Long = 0L
     private var trimDownX: Float = 0f
     private var trimOriginOffsetPx = 0f
+    private var lastTrimDrawDiagnosticMs = 0L
     private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { fingerX ->
         trimDeltaMs = ((fingerX - trimDownX + controller.offsetPx - trimOriginOffsetPx) /
             pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
+        controller.onDiagnostic?.invoke(
+            "TRIM_VIEWPORT_UPDATE fingerX=$fingerX offset=${controller.offsetPx} " +
+                "deltaMs=$trimDeltaMs width=$width shown=$isShown visibility=$visibility"
+        )
         invalidate()
         onViewportChanged()
     }
@@ -13410,6 +13415,23 @@ class TimelineView(
     override fun onDraw(canvas: Canvas) {
 
         super.onDraw(canvas)
+
+        // Diagnosis: pastikan offset auto-scroll benar-benar sampai ke View
+        // timeline utama dan dipakai saat menggambar, bukan hanya berubah di controller.
+        val diagnosticNow = android.os.SystemClock.uptimeMillis()
+        if (controller.trimAutoScrollActive && diagnosticNow - lastTrimDrawDiagnosticMs >= 250L) {
+            lastTrimDrawDiagnosticMs = diagnosticNow
+            val activeTrimClip = videoClips.clips.firstOrNull { it.id == trimClipId }
+            val clipStart = activeTrimClip?.timelineStartMs ?: -1L
+            val clipEnd = if (activeTrimClip != null) activeTrimClip.timelineEndMs else -1L
+            controller.onDiagnostic?.invoke(
+                "TRIM_VIEWPORT_DRAW offset=${controller.offsetPx} pps=$pixelsPerMs " +
+                    "width=$width height=$height shown=$isShown visibility=$visibility " +
+                    "scrollX=$scrollX translationX=$translationX duration=$duration " +
+                    "clipStart=$clipStart clipEnd=$clipEnd clipLeft=${if (clipStart >= 0L) timeToX(clipStart) else -1f} " +
+                    "clipRight=${if (clipEnd >= 0L) timeToX(clipEnd) else -1f}"
+            )
+        }
 
         if (duration <= 0) {
 
