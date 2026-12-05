@@ -1,6 +1,7 @@
 package com.kanzz.editor
 
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
 import kotlin.math.max
@@ -16,6 +17,8 @@ internal class TimelineEdgeAutoScroller(
     private val onScrolled: (Float) -> Unit
 ) {
     private var fingerX = 0f
+    private var fingerY = 0f
+    private var gestureDownTime = 0L
     private var lastFrameMs = 0L
     private var running = false
     private var lastDiagnosticMs = 0L
@@ -70,8 +73,24 @@ internal class TimelineEdgeAutoScroller(
                 }
 
                 if (abs(controller.offsetPx - before) > 0.01f) {
+                    // Ulangi ACTION_MOVE dengan koordinat jari yang sama.
+                    // Offset timeline sudah berubah, sehingga setiap layer
+                    // menghitung ulang trim memakai posisi viewport terbaru.
+                    val move = MotionEvent.obtain(
+                        if (gestureDownTime > 0L) gestureDownTime else now,
+                        now,
+                        MotionEvent.ACTION_MOVE,
+                        fingerX,
+                        fingerY,
+                        0
+                    )
+                    try {
+                        view.onTouchEvent(move)
+                    } finally {
+                        move.recycle()
+                    }
                     onScrolled(fingerX)
-                    view.postInvalidateOnAnimation()
+                    view.rootView.postInvalidateOnAnimation()
                 }
             }
 
@@ -82,6 +101,8 @@ internal class TimelineEdgeAutoScroller(
 
     fun update(x: Float, y: Float = 0f, downTime: Long = 0L) {
         fingerX = x.coerceIn(0f, view.width.toFloat())
+        fingerY = y
+        if (downTime > 0L) gestureDownTime = downTime
         if (edgeDirection() == 0f) {
             if (running) {
                 diagnostic("LEAVE_TRIGGER fingerX=$fingerX offset=${controller.offsetPx}")
