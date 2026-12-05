@@ -137,7 +137,7 @@ class TextTrackView(
     private var originDuration = 0L
     private var trimOriginOffsetPx = 0f
     private var lastTrimNotifyAt = 0L
-    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { invalidate() }
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { _ -> invalidate() }
     private var longPressTriggered = false
     private var verticalFloatingActive = false
     private var floatingClip: TimelineFloatingClip? = null
