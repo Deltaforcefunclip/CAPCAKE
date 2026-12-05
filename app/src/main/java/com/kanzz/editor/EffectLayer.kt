@@ -267,7 +267,7 @@ class EffectTrackView(
                     return true
                 }
                 if (clip != null && controller.pixelsPerMs > 0f) {
-                    if (abs(event.x - downX) < 4f * density) {
+                    if (abs(event.x - downX) < 4f * density && mode != 2 && mode != 3) {
                         lastX = event.x
                         return true
                     }
@@ -280,7 +280,7 @@ class EffectTrackView(
                             val previousBoundary = clips.asSequence()
                                 .filter { it.id != clip.id && it.endTimeMs <= originStart }
                                 .maxOfOrNull { it.endTimeMs } ?: 0L
-                            val minStart = previousBoundary.coerceAtMost(end - 250L)
+                            val minStart = previousBoundary.coerceAtMost(end - 100L)
                             val rawStart = (originStart + delta).coerceIn(minStart, end - 250L)
                             val snap = TrimSnapEngine.snap(rawStart, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
                             val start = snap.timeMs.coerceIn(minStart, end - 250L)
@@ -293,7 +293,7 @@ class EffectTrackView(
                             val nextBoundary = clips.asSequence()
                                 .filter { it.id != clip.id && it.startTimeMs >= originalEnd }
                                 .minOfOrNull { it.startTimeMs } ?: Long.MAX_VALUE
-                            val maxEnd = nextBoundary.coerceAtLeast(originStart + 250L)
+                            val maxEnd = nextBoundary.coerceAtLeast(originStart + 100L)
                             val rawEnd = (originalEnd + delta).coerceIn(originStart + 250L, maxEnd)
                             val snap = TrimSnapEngine.snap(rawEnd, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
                             val end = snap.timeMs.coerceIn(originStart + 250L, maxEnd)
