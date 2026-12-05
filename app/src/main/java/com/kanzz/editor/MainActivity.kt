@@ -667,6 +667,7 @@ class MainActivity : AppCompatActivity() {
     private val scrubSettleRunnable = Runnable {
         isTimelineScrubbing = false
         updateTime()
+        if (previewVisualPipelineUpdatePending) updatePreviewVisualPipeline()
     }
 
     private val scrubSeekRunnable: Runnable = Runnable {
@@ -1038,6 +1039,10 @@ class MainActivity : AppCompatActivity() {
                         "PLAYER_STATE state=$state playWhenReady=$playWhenReady isPlaying=$isPlaying " +
                             "item=$currentMediaItemIndex position=${currentPosition}ms"
                     )
+                    if (state == Player.STATE_READY && previewVisualPipelineUpdatePending &&
+                        !isTimelineScrubbing) {
+                        handler.post { updatePreviewVisualPipeline() }
+                    }
                     if (state == Player.STATE_ENDED && playWhenReady &&
                         projectDurationMs() > videoClipManager.durationMs && !isLayerTailPlaying &&
                         (!isLayerTailPositionActive || layerTailPositionMs < projectDurationMs())) {
@@ -5479,6 +5484,9 @@ class MainActivity : AppCompatActivity() {
      * melalui PreviewState; perubahan intensitas tidak membangun ulang pipeline.
      */
     private var previewVisualPipelineSignature: String = "OFF"
+    // Perubahan SurfaceProcessor ditunda saat scrub/BUFFERING agar tidak
+    // mengganggu proses seek dan membuat decoder tertahan di BUFFERING.
+    private var previewVisualPipelineUpdatePending = false
     private val effectPreviewStates = linkedMapOf<String, DreamyPreviewState>()
 
     /**
@@ -5536,7 +5544,16 @@ class MainActivity : AppCompatActivity() {
         }
         val baseShaderActive = gradeActive || transitionActive || zoomActive
         val signature = "base=" + baseShaderActive + ";effects=" + activeIds.joinToString(",")
-        if (signature == previewVisualPipelineSignature) return
+        if (signature == previewVisualPipelineSignature) {
+            previewVisualPipelineUpdatePending = false
+            return
+        }
+        // Jangan mengganti efek SurfaceProcessor saat decoder sedang seek,
+        // BUFFERING, atau jari masih menggeser timeline. Terapkan sekali setelah READY.
+        if (isTimelineScrubbing || player.playbackState != Player.STATE_READY) {
+            previewVisualPipelineUpdatePending = true
+            return
+        }
 
         val effects = ArrayList<androidx.media3.common.Effect>(activeEffects.size + 1)
         if (baseShaderActive) {
