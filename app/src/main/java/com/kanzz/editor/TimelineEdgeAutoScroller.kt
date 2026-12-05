@@ -1,0 +1,68 @@
+package com.kanzz.editor
+
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.View
+import kotlin.math.abs
+import kotlin.math.max
+
+/**
+ * Auto-scroll timeline saat handle trim ditahan dekat tepi viewport.
+ * offset controller tetap menjadi satu-satunya sumber koordinat untuk semua layer.
+ */
+internal class TimelineEdgeAutoScroller(
+    private val view: View,
+    private val controller: SharedTimelineController,
+    private val onScrolled: () -> Unit
+) {
+    private val handler = Handler(Looper.getMainLooper())
+    private var fingerX = 0f
+    private var lastFrameMs = 0L
+    private var running = false
+    private val edgeSize get() = 44f * view.resources.displayMetrics.density
+    private val maxSpeed get() = 1500f * view.resources.displayMetrics.density
+
+    private val frame = object : Runnable {
+        override fun run() {
+            if (!running || view.width <= 0) return
+            val now = SystemClock.uptimeMillis()
+            val dt = if (lastFrameMs == 0L) 0f else
+                ((now - lastFrameMs).coerceIn(0L, 40L) / 1000f)
+            lastFrameMs = now
+            val edge = edgeSize
+            val w = view.width.toFloat()
+            val penetration = when {
+                fingerX >= w - edge -> ((fingerX - (w - edge)) / edge).coerceIn(0f, 1f)
+                fingerX <= edge -> -((edge - fingerX) / edge).coerceIn(0f, 1f)
+                else -> 0f
+            }
+            if (penetration != 0f && dt > 0f) {
+                val speed = maxSpeed * penetration * penetration
+                val before = controller.offsetPx
+                controller.offsetPx += speed * dt
+                controller.clampOffset()
+                if (abs(controller.offsetPx - before) > 0.01f) {
+                    onScrolled()
+                    view.postInvalidateOnAnimation()
+                }
+            }
+            if (running) view.postOnAnimation(this)
+        }
+    }
+
+    fun update(x: Float) {
+        fingerX = x.coerceIn(0f, view.width.toFloat())
+        if (!running) {
+            running = true
+            lastFrameMs = 0L
+            view.postOnAnimation(frame)
+        }
+    }
+
+    fun stop() {
+        running = false
+        view.removeCallbacks(frame)
+        lastFrameMs = 0L
+    }
+}
