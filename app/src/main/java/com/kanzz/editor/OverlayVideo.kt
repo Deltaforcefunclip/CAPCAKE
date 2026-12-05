@@ -222,6 +222,8 @@ class OverlayVideoTrackView(
     private var trimChanged = false
     private var trimUndoCaptured = false
     private val gestureHandler = Handler(Looper.getMainLooper())
+    private var trimOriginOffsetPx = 0f
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { invalidate() }
     private var movedBeforeLongPress = false
     private var panningTimeline = false
     private var lastPanX = 0f
@@ -346,6 +348,7 @@ class OverlayVideoTrackView(
                 touched?.let { clip ->
                     trimDownX = event.x
                     trimOriginStart = clip.startTimeMs
+                    trimOriginOffsetPx = controller.offsetPx
                     trimOriginSourceStart = clip.sourceStartMs
                     trimOriginDuration = clip.durationMs
                     val leftX = controller.timeToX(clip.startTimeMs)
@@ -387,7 +390,8 @@ class OverlayVideoTrackView(
                 if (trimMode != 0 && clip != null) {
                     val ppm = controller.pixelsPerMs
                     if (ppm <= 0f) return true
-                    val deltaMs = ((event.x - trimDownX) / ppm).toLong()
+                    trimAutoScroller.update(event.x)
+                    val deltaMs = ((event.x - trimDownX + controller.offsetPx - trimOriginOffsetPx) / ppm).toLong()
                     if (!trimUndoCaptured) {
                         onEditStart()
                         trimUndoCaptured = true
@@ -488,6 +492,7 @@ class OverlayVideoTrackView(
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                trimAutoScroller.stop()
                 gestureHandler.removeCallbacks(longPressDrag)
                 if (event.actionMasked == MotionEvent.ACTION_CANCEL && trimChanged) {
                     touched?.let { clip ->
