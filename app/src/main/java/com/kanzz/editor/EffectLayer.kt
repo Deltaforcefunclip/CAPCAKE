@@ -326,7 +326,17 @@ class EffectTrackView(
                     floatingClip?.remove(); floatingClip = null
                     touched?.let { onClipDropped(it, event.rawY) }
                 }
-                if (moved && editStarted) onChanged()
+                if (moved && editStarted) {
+                    if (mode == 2 || mode == 3) {
+                        touched?.let { clip ->
+                            val target = if (mode == 2) clip.startTimeMs else clip.endTimeMs
+                            controller.positionMs = target
+                            controller.centerPlayhead()
+                            onTimelineScrolled(target)
+                        }
+                    }
+                    onChanged()
+                }
                 val tappedClip = touched
                 val isCleanTap = tappedClip != null && !longPressTriggered &&
                     !editStarted && abs(event.x - downX) <= 8f * density
