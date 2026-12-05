@@ -13040,10 +13040,6 @@ class TimelineView(
             // kembali ke posisi playhead dan membuat timeline tampak bergetar.
             if (!controller.trimAutoScrollActive) {
                 controller.centerPlayhead()
-            } else {
-                recordPlaybackDiagnostic(
-                    "TRIM_AUTO_SCROLL CENTER_SUPPRESSED duration=$duration position=$startPosition offset=${controller.offsetPx}"
-                )
             }
         }
 
