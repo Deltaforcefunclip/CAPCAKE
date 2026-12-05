@@ -238,9 +238,15 @@ class EffectTrackView(
                 val clip = touched
                 if (longPressTriggered && clip != null && controller.pixelsPerMs > 0f) {
                     dragAutoScroller.update(event.x, event.y, event.downTime)
+                    val horizontalEdgeZone = event.x <= 44f * density || event.x >= width - 44f * density
+                    if (horizontalEdgeZone && verticalFloatingActive) {
+                        floatingClip?.remove()
+                        floatingClip = null
+                        verticalFloatingActive = false
+                    }
                     val verticalDelta = event.rawY - downY
                     val horizontalDelta = event.x - downX
-                    if (!verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
+                    if (!horizontalEdgeZone && !verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
                         abs(verticalDelta) > abs(horizontalDelta) * 0.65f
                     ) {
                         verticalFloatingActive = true

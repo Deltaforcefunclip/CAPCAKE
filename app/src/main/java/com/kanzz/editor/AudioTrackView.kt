@@ -422,9 +422,15 @@ class AudioTrackView(
 
                 // Posisi dihitung dari titik awal gesture, bukan akumulasi delta.
                 // Ini mencegah gerakan tersendat setelah jari tertahan collision.
+                val horizontalEdgeZone = event.x <= 44f * density || event.x >= width - 44f * density
+                if (horizontalEdgeZone && verticalFloatingActive) {
+                    floatingClip?.remove()
+                    floatingClip = null
+                    verticalFloatingActive = false
+                }
                 val verticalDelta = event.rawY - downY
                 val horizontalDelta = event.x - downX
-                if (!verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
+                if (!horizontalEdgeZone && !verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
                     abs(verticalDelta) > abs(horizontalDelta) * 0.65f
                 ) {
                     verticalFloatingActive = true

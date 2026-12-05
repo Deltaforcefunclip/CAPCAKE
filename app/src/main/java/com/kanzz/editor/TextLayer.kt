@@ -360,9 +360,15 @@ class TextTrackView(
                 }
                 val location = IntArray(2)
                 getLocationOnScreen(location)
+                val horizontalEdgeZone = event.x <= 44f * density || event.x >= width - 44f * density
+                if (horizontalEdgeZone && verticalFloatingActive) {
+                    floatingClip?.remove()
+                    floatingClip = null
+                    verticalFloatingActive = false
+                }
                 val verticalDelta = event.rawY - (downY + location[1])
                 val horizontalDelta = event.x - downX
-                if (!verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
+                if (!horizontalEdgeZone && !verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
                     abs(verticalDelta) > abs(horizontalDelta) * 0.65f
                 ) {
                     verticalFloatingActive = true
