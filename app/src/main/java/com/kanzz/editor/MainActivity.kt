@@ -2863,6 +2863,21 @@ class MainActivity : AppCompatActivity() {
         // Auto-scroll dari layer harus menggambar ulang timeline utama dan
         // seluruh layer karena semuanya memakai offset controller yang sama.
         timelineController.onViewportChanged = {
+            // Ketika auto-scroll layer menggeser timeline utama, waktu di bawah
+            // playhead tengah ikut berubah. Perbarui posisi dan preview pada frame
+            // tersebut; jangan biarkan controller/player memakai frame sebelum scroll.
+            if (timelineController.shouldHoldPlayheadForLayerDrag() && timeline.width > 0) {
+                val viewportPosition = timelineController.xToTime(timeline.width / 2f)
+                    .coerceIn(0L, projectDurationMs())
+                timelineController.positionMs = viewportPosition
+                pendingScrubPositionMs = viewportPosition
+                beginTimelineScrubbing()
+                requestScrubSeek(viewportPosition)
+                handler.removeCallbacks(scrubFinishRunnable)
+                handler.postDelayed(scrubFinishRunnable, 180L)
+                updateTime()
+            }
+
             timeline.postInvalidateOnAnimation()
             updateTimelineLayerLockPositions()
             audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
