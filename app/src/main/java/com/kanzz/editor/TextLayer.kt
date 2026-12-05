@@ -135,6 +135,8 @@ class TextTrackView(
     private var dragOriginTimeMs = 0L
     private var originStart = 0L
     private var originDuration = 0L
+    private var trimOriginOffsetPx = 0f
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { invalidate() }
     private var longPressTriggered = false
     private var verticalFloatingActive = false
     private var floatingClip: TimelineFloatingClip? = null
@@ -268,6 +270,7 @@ class TextTrackView(
                     selectedId = clip.id
                     originStart = clip.startTimeMs
                     originDuration = clip.durationMs
+                    trimOriginOffsetPx = controller.offsetPx
                     val left = controller.timeToX(clip.startTimeMs)
                     val right = controller.timeToX(clip.endTimeMs)
                     val edge = 26f * density
@@ -306,7 +309,8 @@ class TextTrackView(
                 val clip = touched ?: return true
                 if (controller.pixelsPerMs <= 0f) return true
                 if (mode == 2 || mode == 3) {
-                    val deltaMs = ((event.x - downX) / controller.pixelsPerMs).toLong()
+                    trimAutoScroller.update(event.x)
+                    val deltaMs = ((event.x - downX + controller.offsetPx - trimOriginOffsetPx) / controller.pixelsPerMs).toLong()
                     if (mode == 2) {
                         val fixedEnd = originStart + originDuration
                         // Batasi trim kiri pada clip sebelumnya di lane yang sama.
@@ -381,6 +385,7 @@ class TextTrackView(
             }
 
             MotionEvent.ACTION_UP -> {
+                trimAutoScroller.stop()
                 panVelocityTracker?.addMovement(event)
                 handler.removeCallbacks(longPressRunnable)
                 if (isScrollingTimeline) {
@@ -413,6 +418,7 @@ class TextTrackView(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                trimAutoScroller.stop()
                 panFlingAnimator?.cancel()
                 panFlingAnimator = null
                 panVelocityTracker?.recycle()
