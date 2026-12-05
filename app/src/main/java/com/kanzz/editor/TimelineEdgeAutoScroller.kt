@@ -100,6 +100,7 @@ internal class TimelineEdgeAutoScroller(
         fingerY = y
         if (downTime > 0L) gestureDownTime = downTime
         if (!running) {
+            controller.trimAutoScrollActive = true
             diagnostic("START fingerX=$fingerX width=${view.width} offset=${controller.offsetPx}")
             running = true
             lastFrameMs = 0L
@@ -116,6 +117,7 @@ internal class TimelineEdgeAutoScroller(
         // Stop dipanggil sebelum trim di-commit pada ACTION_UP. Bersihkan
         // ruang tambahan setelah callback commit selesai memperbarui durasi proyek.
         view.post {
+            controller.trimAutoScrollActive = false
             controller.trimAutoScrollExtraPx = 0f
             controller.clampOffset()
             view.rootView.postInvalidateOnAnimation()
