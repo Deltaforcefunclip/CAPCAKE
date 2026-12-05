@@ -12944,7 +12944,6 @@ class TimelineView(
     private var trimDeltaMs: Long = 0L
     private var trimDownX: Float = 0f
     private var trimOriginOffsetPx = 0f
-    private var trimOriginBoundaryMs = 0L
     private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { onViewportChanged() }
     private val dragLongPress = Runnable {
         if (pointerDown && pressedClip != null) {
@@ -13684,7 +13683,6 @@ class TimelineView(
                 trimDeltaMs = 0L
                 trimDownX = event.x
                 trimOriginOffsetPx = controller.offsetPx
-                trimOriginBoundaryMs = 0L
 
                 val trackTop = 27f * density
                 val trackBottom = 92f * density
@@ -13705,11 +13703,9 @@ class TimelineView(
                     if (abs(event.x - leftX) <= handleHit) {
                         trimClipId = hitClip.id
                         trimEdge = -1
-                        trimOriginBoundaryMs = hitClip.timelineStartMs
                     } else if (abs(event.x - rightX) <= handleHit) {
                         trimClipId = hitClip.id
                         trimEdge = 1
-                        trimOriginBoundaryMs = hitClip.timelineEndMs
                     }
                 }
 
