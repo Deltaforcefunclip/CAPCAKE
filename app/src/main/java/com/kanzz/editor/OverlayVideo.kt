@@ -507,6 +507,12 @@ class OverlayVideoTrackView(
                     }
                     runCatching { onChanged() }
                 } else if (dragging || trimChanged) {
+                    if (trimChanged && touched != null) {
+                        val target = if (trimMode < 0) touched!!.startTimeMs else touched!!.endTimeMs
+                        controller.positionMs = target
+                        controller.centerPlayhead()
+                        onTimelineScrolled(target)
+                    }
                     runCatching { onChanged() }
                 }
                 snapGuideTimeMs = null
