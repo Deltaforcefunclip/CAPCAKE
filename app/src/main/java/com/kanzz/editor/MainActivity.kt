@@ -435,6 +435,9 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             if (!isLayerTailPlaying) return
             updateLayerTailPosition()
+            // Durasi controller harus selalu mengikuti ujung layer terjauh.
+            // Tanpa sinkronisasi ini setPosition/xToTime terjepit di akhir video utama.
+            timelineController.setDuration(projectDurationMs())
             timelineController.setPosition(layerTailPositionMs)
             updateTime()
             syncAudioPlayback()
@@ -2929,6 +2932,9 @@ class MainActivity : AppCompatActivity() {
 
             private fun applyPanDelta(deltaX: Float) {
                 if (deltaX == 0f) return
+                // Perbarui batas scroll sebelum xToTime; durasi bisa lebih panjang
+                // karena klip layer, bukan hanya karena video utama.
+                timelineController.setDuration(projectDurationMs())
                 timelineController.offsetPx -= deltaX
                 timelineController.clampOffset()
                 viewInvalidateOverlayTracks()
@@ -10634,6 +10640,9 @@ class MainActivity : AppCompatActivity() {
 
         if (!::timeLabel.isInitialized) return
 
+        // Layer dapat diperpanjang setelah durasi video utama ditetapkan.
+        // Sinkronkan batas controller sebelum membaca/menampilkan posisi playhead.
+        timelineController.setDuration(projectDurationMs())
         val position = if (isRefreshingEditedPreview) {
             // Pertahankan titik edit yang sudah dipasang di controller.
             timelineController.positionMs.coerceIn(0L, projectDurationMs())
