@@ -344,8 +344,9 @@ class EffectTrackView(
                 return true
             }
             MotionEvent.ACTION_UP -> {
-                trimAutoScroller.stop()
-                dragAutoScroller.stop()
+                val preserveDragViewport = longPressTriggered
+                trimAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
+                dragAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
                 handler.removeCallbacks(longPressRunnable)
                 if (longPressTriggered) {
                     floatingClip?.remove(); floatingClip = null
@@ -380,8 +381,9 @@ class EffectTrackView(
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
-                trimAutoScroller.stop()
-                dragAutoScroller.stop()
+                val preserveDragViewport = longPressTriggered
+                trimAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
+                dragAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
                 handler.removeCallbacks(longPressRunnable)
                 parent?.requestDisallowInterceptTouchEvent(false)
                 if (longPressTriggered) controller.endLayerClipDrag()

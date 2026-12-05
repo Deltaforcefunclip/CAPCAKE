@@ -537,8 +537,9 @@ class OverlayVideoTrackView(
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                trimAutoScroller.stop()
-                dragAutoScroller.stop()
+                val preserveDragViewport = dragging
+                trimAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
+                dragAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
                 gestureHandler.removeCallbacks(longPressDrag)
                 if (event.actionMasked == MotionEvent.ACTION_CANCEL && dragging) {
                     controller.endLayerClipDrag()

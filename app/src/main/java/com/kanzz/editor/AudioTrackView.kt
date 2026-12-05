@@ -488,8 +488,9 @@ class AudioTrackView(
             }
 
             MotionEvent.ACTION_UP -> {
-                trimAutoScroller.stop()
-                dragAutoScroller.stop()
+                val preserveDragViewport = longPressTriggered
+                trimAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
+                dragAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
                 panVelocityTracker?.addMovement(event)
                 handler.removeCallbacks(longPressRunnable)
                 if (isScrollingTimeline) {
@@ -534,8 +535,9 @@ class AudioTrackView(
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                trimAutoScroller.stop()
-                dragAutoScroller.stop()
+                val preserveDragViewport = longPressTriggered
+                trimAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
+                dragAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
                 panFlingAnimator?.cancel()
                 panFlingAnimator = null
                 panVelocityTracker?.recycle()

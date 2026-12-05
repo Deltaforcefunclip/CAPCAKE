@@ -128,12 +128,23 @@ internal class TimelineEdgeAutoScroller(
         view.postInvalidateOnAnimation()
     }
 
-    fun stop() {
-        diagnostic("STOP fingerX=$fingerX offset=${controller.offsetPx}")
+    fun stop(preserveScrollPosition: Boolean = false) {
+        diagnostic("STOP fingerX=$fingerX offset=${controller.offsetPx} preserve=$preserveScrollPosition")
         pauseAtEdge()
         view.post {
-            controller.trimAutoScrollExtraPx = 0f
+            if (preserveScrollPosition) {
+                // Drag klip dapat membawa viewport melewati batas durasi proyek.
+                // Pertahankan hanya ekstensi minimum yang diperlukan agar offset
+                // terakhir tetap valid setelah jari dilepas.
+                val baseMaximum = controller.durationMs * controller.pixelsPerMs -
+                    controller.viewportWidthPx / 2f
+                controller.trimAutoScrollExtraPx =
+                    (controller.offsetPx - baseMaximum).coerceAtLeast(0f)
+            } else {
+                controller.trimAutoScrollExtraPx = 0f
+            }
             controller.clampOffset()
+            controller.onViewportChanged?.invoke()
             view.rootView.postInvalidateOnAnimation()
         }
     }
