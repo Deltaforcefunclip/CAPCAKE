@@ -1122,7 +1122,7 @@ class MainActivity : AppCompatActivity() {
             val empty = TextView(this).apply {
                 text = "Belum ada project.\n\nBuat project pertamamu!"
                 textSize = 15f
-                setGravity(Gravity.CENTER)
+                gravity = Gravity.CENTER
                 setTextColor(Color.GRAY)
                 setPadding(0, dp(50), 0, dp(50))
             }
@@ -2903,7 +2903,7 @@ class MainActivity : AppCompatActivity() {
                 text = label
                 textSize = 17f
                 typeface = android.graphics.Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
+                setGravity(Gravity.CENTER)
                 setTextColor(Color.WHITE)
                 background = android.graphics.drawable.GradientDrawable().apply {
                     setColor(Color.rgb(48, 58, 64))
