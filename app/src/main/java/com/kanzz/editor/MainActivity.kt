@@ -658,6 +658,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingScrubPositionMs = 0L
     private var isTimelineScrubbing = false
     private var scrubSeekScheduled = false
+    // Satu percobaan pemulihan untuk kegagalan AudioTrack per sesi editor.
+    private var audioInitRecoveryAttempted = false
 
     // Callback settle harus bisa dibatalkan. Callback anonim sebelumnya dapat
     // berjalan setelah sesi scrub baru dimulai dan mematikan status sesi yang baru.
@@ -680,8 +682,9 @@ class MainActivity : AppCompatActivity() {
             handler.removeCallbacks(scrubSeekRunnable)
             scrubSeekScheduled = false
 
-            // Tutup sesi decoder sekali, lalu lakukan seek presisi ke target terbaru.
-            player.setScrubbingModeEnabled(false)
+            // Akhiri scrub dengan seek presisi. Mode scrub eksperimental tidak
+            // digunakan karena dapat meninggalkan decoder dalam BUFFERING pada
+            // beberapa perangkat setelah rangkaian seek cepat.
             player.setSeekParameters(SeekParameters.EXACT)
             val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
             seekTimelinePosition(finalTarget)
@@ -1051,6 +1054,57 @@ class MainActivity : AppCompatActivity() {
                     recordPlaybackDiagnostic(
                         "PLAYER_ERROR code=${error.errorCodeName} message=${error.message}"
                     )
+                    if (error.errorCode ==
+                        androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED &&
+                        !audioInitRecoveryAttempted
+                    ) {
+                        audioInitRecoveryAttempted = true
+                        val resumeIndex = player.currentMediaItemIndex
+                        val resumePosition = player.currentPosition.coerceAtLeast(0L)
+                        val resumePlayback = player.playWhenReady
+                        recordPlaybackDiagnostic(
+                            "AUDIO_INIT_RECOVERY_START item=$resumeIndex position=${resumePosition}ms " +
+                                "resume=$resumePlayback"
+                        )
+                        player.pause()
+                        player.playWhenReady = false
+                        val recoveryListener = object : Player.Listener {
+                            override fun onPlaybackStateChanged(state: Int) {
+                                if (state != Player.STATE_READY) return
+                                player.removeListener(this)
+                                if (resumeIndex in 0 until player.mediaItemCount) {
+                                    player.seekTo(resumeIndex, resumePosition)
+                                }
+                                player.playWhenReady = resumePlayback
+                                recordPlaybackDiagnostic(
+                                    "AUDIO_INIT_RECOVERY_READY item=${player.currentMediaItemIndex} " +
+                                        "position=${player.currentPosition}ms resume=$resumePlayback"
+                                )
+                            }
+
+                            override fun onPlayerError(retryError: androidx.media3.common.PlaybackException) {
+                                player.removeListener(this)
+                                recordPlaybackDiagnostic(
+                                    "AUDIO_INIT_RECOVERY_FAILED code=${retryError.errorCodeName} " +
+                                        "message=${retryError.message}"
+                                )
+                            }
+                        }
+                        player.addListener(recoveryListener)
+                        handler.postDelayed({
+                            if (!isFinishing && !isDestroyed &&
+                                player.playbackState == Player.STATE_IDLE
+                            ) {
+                                recordPlaybackDiagnostic("AUDIO_INIT_RECOVERY_PREPARE")
+                                player.prepare()
+                            } else {
+                                player.removeListener(recoveryListener)
+                                recordPlaybackDiagnostic(
+                                    "AUDIO_INIT_RECOVERY_SKIPPED state=${player.playbackState}"
+                                )
+                            }
+                        }, 350L)
+                    }
                 }
             })
         }
@@ -4004,7 +4058,6 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(scrubSettleRunnable)
         scrubSeekScheduled = false
         if (isTimelineScrubbing) {
-            player.setScrubbingModeEnabled(false)
             player.setSeekParameters(SeekParameters.EXACT)
             isTimelineScrubbing = false
         }
@@ -4025,7 +4078,9 @@ class MainActivity : AppCompatActivity() {
         if (isLayerTailPlaying) pauseLayerTailPlayback()
         isTimelineScrubbing = true
         if (player.isPlaying) player.pause()
-        player.setScrubbingModeEnabled(true)
+        // Gunakan keyframe terdekat selama jari bergerak; seek presisi hanya
+        // dilakukan sekali setelah jari dilepas.
+        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         updatePlayButton()
     }
 
