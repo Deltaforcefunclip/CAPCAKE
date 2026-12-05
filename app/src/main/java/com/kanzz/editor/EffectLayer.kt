@@ -118,7 +118,20 @@ class EffectTrackView(
     private var originDuration = 0L
     private var trimOriginOffsetPx = 0f
     private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { _ -> invalidate() }
-    private val dragAutoScroller = TimelineEdgeAutoScroller(this, controller) { _ -> invalidate() }
+    private val clipDragController = ClipDragController()
+    private val dragAutoScroller = TimelineEdgeAutoScroller(this, controller, { fingerX ->
+        val clip = touched
+        if (longPressTriggered && clip != null && controller.pixelsPerMs > 0f && !verticalFloatingActive) {
+            val rawStart = clipDragController.proposedStartMs(fingerX, controller.offsetPx, controller.pixelsPerMs)
+            val snap = snapTime(clip, rawStart)
+            val candidate = if (snap.snapped && !hasCollision(clip, snap.timeMs)) snap.timeMs else rawStart
+            if (!hasCollision(clip, candidate)) {
+                clip.startTimeMs = candidate
+                snapGuideTimeMs = if (snap.snapped && candidate == snap.timeMs) snap.targetTimeMs else null
+            }
+        }
+        invalidate()
+    }, replayTouchMoves = false)
     private var dragOriginOffsetPx = 0f
     private var mode = 0 // 1 move, 2 trim start, 3 trim end
     private var moved = false
@@ -135,6 +148,7 @@ class EffectTrackView(
             dragOriginX = downX
             dragOriginTimeMs = touched!!.startTimeMs
             dragOriginOffsetPx = controller.offsetPx
+            clipDragController.begin(touched!!.startTimeMs, downX, controller.offsetPx)
             parent?.requestDisallowInterceptTouchEvent(true)
         }
     }
@@ -258,8 +272,7 @@ class EffectTrackView(
                             0xFF8E63D9.toInt(), clip.effectName
                         )
                     }
-                    val delta = ((event.x - dragOriginX + controller.offsetPx - dragOriginOffsetPx) / controller.pixelsPerMs).toLong()
-                    val rawStart = (dragOriginTimeMs + delta).coerceAtLeast(0L)
+                    val rawStart = clipDragController.proposedStartMs(event.x, controller.offsetPx, controller.pixelsPerMs)
                     val snap = snapTime(clip, rawStart)
                     val snappedStart = snap.timeMs.coerceAtLeast(0L)
                     val finalStart = if (snap.snapped && (verticalFloatingActive || !hasCollision(clip, snappedStart))) {
@@ -354,6 +367,7 @@ class EffectTrackView(
                 if (isCleanTap) tappedClip?.let { onClipTapped(it) }
                 parent?.requestDisallowInterceptTouchEvent(false)
                 touched = null
+                clipDragController.reset()
                 verticalFloatingActive = false
                 floatingClip?.remove(); floatingClip = null
                 mode = 0
@@ -368,6 +382,7 @@ class EffectTrackView(
                 handler.removeCallbacks(longPressRunnable)
                 parent?.requestDisallowInterceptTouchEvent(false)
                 touched = null
+                clipDragController.reset()
                 verticalFloatingActive = false
                 floatingClip?.remove(); floatingClip = null
                 mode = 0

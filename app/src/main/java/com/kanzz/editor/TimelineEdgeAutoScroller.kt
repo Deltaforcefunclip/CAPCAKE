@@ -14,7 +14,8 @@ import kotlin.math.max
 internal class TimelineEdgeAutoScroller(
     private val view: View,
     private val controller: SharedTimelineController,
-    private val onScrolled: (Float) -> Unit
+    private val onScrolled: (Float) -> Unit,
+    private val replayTouchMoves: Boolean = true
 ) {
     private var fingerX = 0f
     private var fingerY = 0f
@@ -73,21 +74,19 @@ internal class TimelineEdgeAutoScroller(
                 }
 
                 if (abs(controller.offsetPx - before) > 0.01f) {
-                    // Ulangi ACTION_MOVE dengan koordinat jari yang sama.
-                    // Offset timeline sudah berubah, sehingga setiap layer
-                    // menghitung ulang trim memakai posisi viewport terbaru.
-                    val move = MotionEvent.obtain(
-                        if (gestureDownTime > 0L) gestureDownTime else now,
-                        now,
-                        MotionEvent.ACTION_MOVE,
-                        fingerX,
-                        fingerY,
-                        0
-                    )
-                    try {
-                        view.onTouchEvent(move)
-                    } finally {
-                        move.recycle()
+                    // Trim masih memakai replay gerakan lama. Drag klip tidak
+                    // mengirim MotionEvent buatan; callback menghitung ulang posisi
+                    // klip dari koordinat jari dan offset timeline terbaru.
+                    if (replayTouchMoves) {
+                        val move = MotionEvent.obtain(
+                            if (gestureDownTime > 0L) gestureDownTime else now,
+                            now,
+                            MotionEvent.ACTION_MOVE,
+                            fingerX,
+                            fingerY,
+                            0
+                        )
+                        try { view.onTouchEvent(move) } finally { move.recycle() }
                     }
                     onScrolled(fingerX)
                     view.rootView.postInvalidateOnAnimation()
