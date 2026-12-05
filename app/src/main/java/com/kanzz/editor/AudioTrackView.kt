@@ -64,9 +64,9 @@ class AudioTrackView(
     private var originSourceStartMs = 0L
     private var trimUndoStarted = false
     private var trimOriginOffsetPx = 0f
-    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { _ -> invalidate() }
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller, onScrolled = { _ -> invalidate() })
     private val clipDragController = ClipDragController()
-    private val dragAutoScroller = TimelineEdgeAutoScroller(this, controller, replayTouchMoves = false) { fingerX ->
+    private val dragAutoScroller = TimelineEdgeAutoScroller(this, controller, replayTouchMoves = false, onScrolled = { fingerX ->
         val clip = touchedClip
         if (longPressTriggered && clip != null && controller.pixelsPerMs > 0f && !verticalFloatingActive) {
             val rawStart = clipDragController.proposedStartMs(fingerX, controller.offsetPx, controller.pixelsPerMs)
@@ -80,7 +80,7 @@ class AudioTrackView(
             }
         }
         invalidate()
-    }
+    })
     private var dragOriginOffsetPx = 0f
     private var lastTouchX = 0f
     private var downX = 0f

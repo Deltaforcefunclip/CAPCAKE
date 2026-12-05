@@ -117,9 +117,9 @@ class EffectTrackView(
     private var originStart = 0L
     private var originDuration = 0L
     private var trimOriginOffsetPx = 0f
-    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { _ -> invalidate() }
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller, onScrolled = { _ -> invalidate() })
     private val clipDragController = ClipDragController()
-    private val dragAutoScroller = TimelineEdgeAutoScroller(this, controller, replayTouchMoves = false) { fingerX ->
+    private val dragAutoScroller = TimelineEdgeAutoScroller(this, controller, replayTouchMoves = false, onScrolled = { fingerX ->
         val clip = touched
         if (longPressTriggered && clip != null && controller.pixelsPerMs > 0f && !verticalFloatingActive) {
             val rawStart = clipDragController.proposedStartMs(fingerX, controller.offsetPx, controller.pixelsPerMs)
@@ -131,7 +131,7 @@ class EffectTrackView(
             }
         }
         invalidate()
-    }
+    })
     private var dragOriginOffsetPx = 0f
     private var mode = 0 // 1 move, 2 trim start, 3 trim end
     private var moved = false

@@ -2860,6 +2860,17 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
+        // Auto-scroll dari layer harus menggambar ulang timeline utama dan
+        // seluruh layer karena semuanya memakai offset controller yang sama.
+        timelineController.onViewportChanged = {
+            timeline.postInvalidateOnAnimation()
+            updateTimelineLayerLockPositions()
+            audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
+            invalidateTextTrackViews()
+            invalidateEffectTrackViews()
+            viewInvalidateOverlayTracks()
+        }
+
         timeline.updateSelection(videoSelected)
 
         // Tombol import video berada di layer terpisah dari TimelineView.
@@ -12955,7 +12966,7 @@ class TimelineView(
     private var trimDownX: Float = 0f
     private var trimOriginOffsetPx = 0f
     private var lastTrimDrawDiagnosticMs = 0L
-    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { fingerX ->
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller, onScrolled = { fingerX ->
         trimDeltaMs = ((fingerX - trimDownX + controller.offsetPx - trimOriginOffsetPx) /
             pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
         controller.onDiagnostic?.invoke(
@@ -12964,7 +12975,7 @@ class TimelineView(
         )
         invalidate()
         onViewportChanged()
-    }
+    })
     private val dragLongPress = Runnable {
         if (pointerDown && pressedClip != null) {
             isDraggingClip = true

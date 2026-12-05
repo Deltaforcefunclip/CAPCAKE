@@ -34,6 +34,9 @@ class SharedTimelineController {
     // Salurkan diagnostik semua track ke panel Diagnostik internal aplikasi.
     var onDiagnostic: ((String) -> Unit)? = null
 
+    // Sinkronkan redraw semua track ketika offset viewport bersama berubah.
+    var onViewportChanged: (() -> Unit)? = null
+
 
     // =================================
     // DURASI

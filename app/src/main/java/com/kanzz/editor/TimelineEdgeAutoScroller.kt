@@ -89,6 +89,7 @@ internal class TimelineEdgeAutoScroller(
                         try { view.onTouchEvent(move) } finally { move.recycle() }
                     }
                     onScrolled(fingerX)
+                    controller.onViewportChanged?.invoke()
                     view.rootView.postInvalidateOnAnimation()
                 }
             }
