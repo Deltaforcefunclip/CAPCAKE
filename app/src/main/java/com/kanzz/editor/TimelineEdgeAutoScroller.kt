@@ -45,7 +45,22 @@ internal class TimelineEdgeAutoScroller(
                 val direction = if (penetration > 0f) 1f else -1f
                 val speed = maxSpeed * penetration * penetration
                 val before = controller.offsetPx
-                controller.offsetPx += direction * speed * dt
+                val requestedOffset = controller.offsetPx + direction * speed * dt
+
+                // Saat trim memanjang ke kanan, controller biasanya masih dibatasi
+                // durasi proyek sebelum trim disimpan. Tambahkan ruang scroll sementara
+                // agar viewport dapat terus bergerak mengikuti jari.
+                if (direction > 0f && controller.pixelsPerMs > 0f) {
+                    val requiredDuration = (
+                        (requestedOffset + controller.viewportWidthPx) /
+                            controller.pixelsPerMs
+                        ).toLong().coerceAtLeast(0L) + 1_000L
+                    if (requiredDuration > controller.durationMs) {
+                        controller.durationMs = requiredDuration
+                    }
+                }
+
+                controller.offsetPx = requestedOffset
                 controller.clampOffset()
                 if (abs(controller.offsetPx - before) > 0.01f) {
                     onScrolled()
