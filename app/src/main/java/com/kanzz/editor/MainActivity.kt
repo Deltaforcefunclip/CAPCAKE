@@ -5225,27 +5225,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateDreamyPreviewOverlay() {
         val position = if (::timelineController.isInitialized) currentTimelinePosition() else 0L
-        val activeEffect = effectClipManager.clips.firstOrNull {
-            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") &&
-                position >= it.startTimeMs && position < it.endTimeMs
-        }
-        val strength = ((activeEffect?.intensity ?: 0f) *
-            (activeEffect?.opacity ?: 0f)).coerceIn(0f, 1f)
-
-        // Mode 1 = BW, 2 = Cahaya Lembut, 3 = Guncang, 4 = Chrome Blur.
-        dreamyPreviewState.intensity = strength
-        dreamyPreviewState.effectTimeSeconds = activeEffect?.let { ((position - it.startTimeMs).coerceAtLeast(0L) / 1000f) } ?: 0f
-        dreamyPreviewState.glowSpread = activeEffect?.glowSpread?.coerceIn(0f, 1f) ?: 0.35f
-        dreamyPreviewState.warmth = activeEffect?.warmth?.coerceIn(0f, 1f) ?: 0.5f
-        dreamyPreviewState.softFocus = activeEffect?.softFocus?.coerceIn(0f, 1f) ?: 0.35f
-        dreamyPreviewState.effectMode = when (activeEffect?.effectName) {
-            "Black & White" -> 1f
-            "Cahaya Lembut" -> 2f
-            "Guncang" -> 3f
-            "Chrome Blur" -> 4f
-                    "Jantung Bergetar" -> 5f
-            else -> 0f
-        }
+        // Effect Layer diproses sebagai beberapa pass shader berurutan.
+        // State utama hanya menangani color grading dan transisi/zoom.
+        dreamyPreviewState.intensity = 0f
+        dreamyPreviewState.effectMode = 0f
+        dreamyPreviewState.effectTimeSeconds = 0f
+        dreamyPreviewState.glowSpread = 0.35f
+        dreamyPreviewState.warmth = 0.5f
+        dreamyPreviewState.softFocus = 0.35f
         // Ambil clip langsung dari PlaybackGroup/clock sumber aktif.
         // currentTimelinePosition() dapat tertahan pada batas clip saat playlist
         // memakai proxy atau beberapa clip digabung; itu membuat zoom clip pertama
@@ -5313,13 +5300,12 @@ class MainActivity : AppCompatActivity() {
      * melalui PreviewState; perubahan intensitas tidak membangun ulang pipeline.
      */
     private var previewVisualPipelineSignature: String = "OFF"
+    private val effectPreviewStates = linkedMapOf<String, DreamyPreviewState>()
 
     private fun updatePreviewVisualPipeline() {
         if (!::player.isInitialized) return
 
         val gradeActive = !dreamyPreviewState.colorGrading.isDefault
-        val effectActive = dreamyPreviewState.intensity > 0.001f &&
-            dreamyPreviewState.effectMode > 0.5f
         val transitionActive = dreamyPreviewState.pullInFade > 0.001f ||
             dreamyPreviewState.pullInBlur > 0.001f ||
             dreamyPreviewState.pullInZoom > 1.001f
@@ -5327,15 +5313,56 @@ class MainActivity : AppCompatActivity() {
         val zoomActive = previewClip?.let {
             it.zoomInDurationMs > 0L || it.zoomOutDurationMs > 0L
         } == true
-        val visualShaderActive = gradeActive || effectActive || transitionActive || zoomActive
-        val signature = "visual=" + visualShaderActive + ";zoom=" + zoomActive
+
+        val position = if (::timelineController.isInitialized) currentTimelinePosition() else 0L
+        val activeEffects = effectClipManager.clips.filter {
+            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") &&
+                it.intensity * it.opacity > 0.001f &&
+                position >= it.startTimeMs && position < it.endTimeMs
+        }
+        val activeIds = activeEffects.map { it.id }
+        val baseShaderActive = gradeActive || transitionActive || zoomActive
+        val signature = "base=" + baseShaderActive + ";effects=" + activeIds.joinToString(",")
         if (signature == previewVisualPipelineSignature) return
-        val effects = ArrayList<androidx.media3.common.Effect>(1)
-        if (visualShaderActive) effects.add(DreamyGlEffect(intensity = 0f, glowSpread = 0.35f, warmth = 0.5f, previewState = dreamyPreviewState))
+
+        val effects = ArrayList<androidx.media3.common.Effect>(activeEffects.size + 1)
+        if (baseShaderActive) {
+            effects.add(DreamyGlEffect(
+                intensity = 0f,
+                glowSpread = 0.35f,
+                warmth = 0.5f,
+                previewState = dreamyPreviewState
+            ))
+        }
+        activeEffects.forEach { clip ->
+            val state = effectPreviewStates.getOrPut(clip.id) { DreamyPreviewState() }
+            state.intensity = (clip.intensity * clip.opacity).coerceIn(0f, 1f)
+            state.glowSpread = clip.glowSpread.coerceIn(0f, 1f)
+            state.warmth = clip.warmth.coerceIn(0f, 1f)
+            state.softFocus = clip.softFocus.coerceIn(0f, 1f)
+            state.effectTimeSeconds = ((position - clip.startTimeMs).coerceAtLeast(0L) / 1000f)
+            state.effectMode = when (clip.effectName) {
+                "Black & White" -> 1f
+                "Cahaya Lembut" -> 2f
+                "Guncang" -> 3f
+                "Chrome Blur" -> 4f
+                "Jantung Bergetar" -> 5f
+                else -> 0f
+            }
+            effects.add(DreamyGlEffect(
+                intensity = 1f,
+                glowSpread = 0.35f,
+                warmth = 0.5f,
+                previewState = state
+            ))
+        }
         player.setVideoEffects(effects)
         previewVisualPipelineSignature = signature
-        recordPlaybackDiagnostic("VISUAL_PIPELINE signature=" + signature + " effects=" + effects.size +
-            " grade=" + gradeActive + " effect=" + effectActive + " transition=" + transitionActive)
+        recordPlaybackDiagnostic(
+            "VISUAL_PIPELINE signature=" + signature + " effects=" + effects.size +
+                " grade=" + gradeActive + " effectLayers=" + activeEffects.size +
+                " transition=" + transitionActive
+        )
     }
     private fun buildDreamyColorMatrix(amount: Float): RgbMatrix {
         val strength = amount.coerceIn(0f, 1f)
