@@ -136,6 +136,7 @@ class TextTrackView(
     private var originStart = 0L
     private var originDuration = 0L
     private var trimOriginOffsetPx = 0f
+    private var lastTrimNotifyAt = 0L
     private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { invalidate() }
     private var longPressTriggered = false
     private var verticalFloatingActive = false
@@ -345,7 +346,11 @@ class TextTrackView(
                     // Nilai animasi tetap dipertahankan selama masih muat.
                     clip.zoomInDurationMs = clip.zoomInDurationMs.coerceAtMost(clip.durationMs)
                     clip.zoomOutDurationMs = clip.zoomOutDurationMs.coerceAtMost(clip.durationMs)
-                    onChanged()
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (now - lastTrimNotifyAt >= 100L) {
+                        lastTrimNotifyAt = now
+                        onChanged()
+                    }
                     invalidate()
                     return true
                 }
