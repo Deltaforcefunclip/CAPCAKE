@@ -117,7 +117,7 @@ class EffectTrackView(
     private var originStart = 0L
     private var originDuration = 0L
     private var trimOriginOffsetPx = 0f
-    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { invalidate() }
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { _ -> invalidate() }
     private var mode = 0 // 1 move, 2 trim start, 3 trim end
     private var moved = false
     private var editStarted = false
