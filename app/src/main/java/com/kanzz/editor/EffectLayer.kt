@@ -116,6 +116,8 @@ class EffectTrackView(
     private var lastX = 0f
     private var originStart = 0L
     private var originDuration = 0L
+    private var trimOriginOffsetPx = 0f
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { invalidate() }
     private var mode = 0 // 1 move, 2 trim start, 3 trim end
     private var moved = false
     private var editStarted = false
@@ -211,6 +213,7 @@ class EffectTrackView(
                 touched?.let { clip ->
                     originStart = clip.startTimeMs
                     originDuration = clip.durationMs
+                    trimOriginOffsetPx = controller.offsetPx
                     val left = controller.timeToX(clip.startTimeMs)
                     val right = controller.timeToX(clip.endTimeMs)
                     val edge = 22f * density
@@ -269,21 +272,31 @@ class EffectTrackView(
                         return true
                     }
                     if (!editStarted) { onEditStarted(); editStarted = true }
-                    val delta = ((event.x - downX) / controller.pixelsPerMs).toLong()
+                    if (mode == 2 || mode == 3) trimAutoScroller.update(event.x)
+                    val delta = ((event.x - downX + controller.offsetPx - trimOriginOffsetPx) / controller.pixelsPerMs).toLong()
                     when (mode) {
                         2 -> {
                             val end = originStart + originDuration
-                            val rawStart = (originStart + delta).coerceIn(0L, end - 100L)
+                            val previousBoundary = clips.asSequence()
+                                .filter { it.id != clip.id && it.endTimeMs <= originStart }
+                                .maxOfOrNull { it.endTimeMs } ?: 0L
+                            val minStart = previousBoundary.coerceAtMost(end - 250L)
+                            val rawStart = (originStart + delta).coerceIn(minStart, end - 250L)
                             val snap = TrimSnapEngine.snap(rawStart, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
-                            val start = snap.timeMs.coerceIn(0L, end - 100L)
+                            val start = snap.timeMs.coerceIn(minStart, end - 250L)
                             snapGuideTimeMs = snap.targetTimeMs
                             clip.startTimeMs = start
                             clip.durationMs = end - start
                         }
                         3 -> {
-                            val rawEnd = (originStart + originDuration + delta).coerceAtLeast(originStart + 100L)
+                            val originalEnd = originStart + originDuration
+                            val nextBoundary = clips.asSequence()
+                                .filter { it.id != clip.id && it.startTimeMs >= originalEnd }
+                                .minOfOrNull { it.startTimeMs } ?: Long.MAX_VALUE
+                            val maxEnd = nextBoundary.coerceAtLeast(originStart + 250L)
+                            val rawEnd = (originalEnd + delta).coerceIn(originStart + 250L, maxEnd)
                             val snap = TrimSnapEngine.snap(rawEnd, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
-                            val end = snap.timeMs.coerceAtLeast(originStart + 100L)
+                            val end = snap.timeMs.coerceIn(originStart + 250L, maxEnd)
                             snapGuideTimeMs = snap.targetTimeMs
                             clip.durationMs = end - originStart
                         }
@@ -307,6 +320,7 @@ class EffectTrackView(
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                trimAutoScroller.stop()
                 handler.removeCallbacks(longPressRunnable)
                 if (longPressTriggered) {
                     floatingClip?.remove(); floatingClip = null
@@ -328,6 +342,7 @@ class EffectTrackView(
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
+                trimAutoScroller.stop()
                 handler.removeCallbacks(longPressRunnable)
                 parent?.requestDisallowInterceptTouchEvent(false)
                 touched = null
