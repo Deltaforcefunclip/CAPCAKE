@@ -47,17 +47,12 @@ internal class TimelineEdgeAutoScroller(
                 val before = controller.offsetPx
                 val requestedOffset = controller.offsetPx + direction * speed * dt
 
-                // Saat trim memanjang ke kanan, controller biasanya masih dibatasi
-                // durasi proyek sebelum trim disimpan. Tambahkan ruang scroll sementara
-                // agar viewport dapat terus bergerak mengikuti jari.
-                if (direction > 0f && controller.pixelsPerMs > 0f) {
-                    val requiredDuration = (
-                        (requestedOffset + controller.viewportWidthPx) /
-                            controller.pixelsPerMs
-                        ).toLong().coerceAtLeast(0L) + 1_000L
-                    if (requiredDuration > controller.durationMs) {
-                        controller.durationMs = requiredDuration
-                    }
+                // Tambahkan ruang scroll sementara di kanan viewport.
+                // Durasi proyek tidak disentuh agar callback layer tidak menghapus
+                // ruang ini ketika menyinkronkan durasi proyek.
+                if (direction > 0f) {
+                    controller.trimAutoScrollExtraPx =
+                        max(controller.trimAutoScrollExtraPx, controller.viewportWidthPx * 2f)
                 }
 
                 controller.offsetPx = requestedOffset
@@ -94,5 +89,13 @@ internal class TimelineEdgeAutoScroller(
         running = false
         view.removeCallbacks(frame)
         lastFrameMs = 0L
+
+        // Stop dipanggil sebelum trim di-commit pada ACTION_UP. Bersihkan
+        // ruang tambahan setelah callback commit selesai memperbarui durasi proyek.
+        view.post {
+            controller.trimAutoScrollExtraPx = 0f
+            controller.clampOffset()
+            onScrolled()
+        }
     }
 }
