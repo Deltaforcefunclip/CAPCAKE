@@ -5302,6 +5302,23 @@ class MainActivity : AppCompatActivity() {
     private var previewVisualPipelineSignature: String = "OFF"
     private val effectPreviewStates = linkedMapOf<String, DreamyPreviewState>()
 
+    /**
+     * Satu sumber waktu untuk semua efek visual preview.
+     * Saat scrub, playhead UI mendahului posisi decoder karena seek di-debounce.
+     * Saat pause, posisi timeline adalah acuan; saat playback, gunakan clock player
+     * yang sudah dipetakan ke timeline (termasuk speed dan PlaybackGroup).
+     */
+    private fun visualPreviewTimelinePosition(): Long {
+        if (!::timelineController.isInitialized) {
+            return if (::player.isInitialized) player.currentPosition.coerceAtLeast(0L) else 0L
+        }
+        return when {
+            isTimelineScrubbing -> pendingScrubPositionMs
+            ::player.isInitialized && player.isPlaying -> currentTimelinePosition()
+            else -> timelineController.positionMs
+        }.coerceAtLeast(0L)
+    }
+
     private fun updatePreviewVisualPipeline() {
         if (!::player.isInitialized) return
 
@@ -5314,7 +5331,7 @@ class MainActivity : AppCompatActivity() {
             it.zoomInDurationMs > 0L || it.zoomOutDurationMs > 0L
         } == true
 
-        val position = if (::timelineController.isInitialized) currentTimelinePosition() else 0L
+        val position = visualPreviewTimelinePosition()
         val activeEffects = effectClipManager.clips.filter {
             it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") &&
                 it.intensity * it.opacity > 0.001f &&
