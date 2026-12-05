@@ -20,6 +20,7 @@ internal class TimelineEdgeAutoScroller(
     private val handler = Handler(Looper.getMainLooper())
     private var fingerX = 0f
     private var fingerY = 0f
+    private var gestureDownTime = 0L
     private var lastFrameMs = 0L
     private var running = false
     private val edgeSize get() = 44f * view.resources.displayMetrics.density
@@ -49,7 +50,7 @@ internal class TimelineEdgeAutoScroller(
                     // Re-dispatch the held trim pointer after viewport movement so
                     // the clip edge continues following a stationary finger.
                     val synthetic = MotionEvent.obtain(
-                        (now - 16L).coerceAtLeast(0L), now,
+                        gestureDownTime.coerceAtMost(now), now,
                         MotionEvent.ACTION_MOVE, fingerX, fingerY, 0
                     )
                     view.dispatchTouchEvent(synthetic)
@@ -61,9 +62,10 @@ internal class TimelineEdgeAutoScroller(
         }
     }
 
-    fun update(x: Float, y: Float = 0f) {
+    fun update(x: Float, y: Float = 0f, downTime: Long = 0L) {
         fingerX = x.coerceIn(0f, view.width.toFloat())
         fingerY = y
+        if (downTime > 0L) gestureDownTime = downTime
         if (!running) {
             running = true
             lastFrameMs = 0L
