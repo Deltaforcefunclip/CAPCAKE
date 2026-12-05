@@ -404,8 +404,14 @@ class TextTrackView(
                     floatingClip?.remove(); floatingClip = null
                     touched?.let { onClipDropped(it, event.rawY) }
                 } else if (!isScrollingTimeline && touched != null) {
-                    // Perubahan trim sudah diterapkan langsung selama jari bergerak.
-                    if (mode == 2 || mode == 3) onChanged()
+                    // Setelah trim, playhead mengikuti tepi clip yang baru diubah.
+                    if (mode == 2 || mode == 3) {
+                        val target = if (mode == 2) touched!!.startTimeMs else touched!!.endTimeMs
+                        controller.positionMs = target
+                        controller.centerPlayhead()
+                        onTimelineScrolled(target)
+                        onChanged()
+                    }
                 }
                 val tappedClip = touched
                 val isCleanTap = tappedClip != null && !isScrollingTimeline &&
