@@ -477,7 +477,13 @@ class AudioTrackView(
                     touchedClip?.let { onClipDropped(it, event.rawY) }
                 }
                 if (trimUndoStarted) {
-                    touchedClip?.let { onClipTrimFinish(it) }
+                    touchedClip?.let { clip ->
+                        val target = if (gestureMode == 2) clip.startTimeMs else clip.endTimeMs
+                        controller.positionMs = target
+                        controller.centerPlayhead()
+                        onTimelineScrolled(target)
+                        onClipTrimFinish(clip)
+                    }
                 }
                 val tappedClip = touchedClip
                 val isCleanTap = tappedClip != null && !isScrollingTimeline &&
