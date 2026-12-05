@@ -4,6 +4,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
+import android.view.MotionEvent
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -18,6 +19,7 @@ internal class TimelineEdgeAutoScroller(
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private var fingerX = 0f
+    private var fingerY = 0f
     private var lastFrameMs = 0L
     private var running = false
     private val edgeSize get() = 44f * view.resources.displayMetrics.density
@@ -44,6 +46,14 @@ internal class TimelineEdgeAutoScroller(
                 controller.clampOffset()
                 if (abs(controller.offsetPx - before) > 0.01f) {
                     onScrolled()
+                    // Re-dispatch the held trim pointer after viewport movement so
+                    // the clip edge continues following a stationary finger.
+                    val synthetic = MotionEvent.obtain(
+                        (now - 16L).coerceAtLeast(0L), now,
+                        MotionEvent.ACTION_MOVE, fingerX, fingerY, 0
+                    )
+                    view.dispatchTouchEvent(synthetic)
+                    synthetic.recycle()
                     view.rootView.postInvalidateOnAnimation()
                 }
             }
@@ -51,8 +61,9 @@ internal class TimelineEdgeAutoScroller(
         }
     }
 
-    fun update(x: Float) {
+    fun update(x: Float, y: Float = 0f) {
         fingerX = x.coerceIn(0f, view.width.toFloat())
+        fingerY = y
         if (!running) {
             running = true
             lastFrameMs = 0L
