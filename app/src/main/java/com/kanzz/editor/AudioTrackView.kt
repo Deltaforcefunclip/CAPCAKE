@@ -64,7 +64,7 @@ class AudioTrackView(
     private var originSourceStartMs = 0L
     private var trimUndoStarted = false
     private var trimOriginOffsetPx = 0f
-    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { invalidate() }
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { _ -> invalidate() }
     private var lastTouchX = 0f
     private var downX = 0f
     private var downY = 0f
