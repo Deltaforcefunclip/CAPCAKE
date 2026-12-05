@@ -2845,7 +2845,15 @@ class MainActivity : AppCompatActivity() {
                 if (videoClipManager.trimClipEdges(clipId, leftDeltaMs, rightDeltaMs)) {
                     selectedVideoClipId = clipId
                     timeline.selectClip(clipId)
-                    refreshEditedPreview(oldPosition.coerceAtMost(projectDurationMs()))
+                    val trimmedClip = videoClipManager.clips.firstOrNull { it.id == clipId }
+                    val targetPosition = when {
+                        leftDeltaMs != 0L -> trimmedClip?.timelineStartMs
+                        rightDeltaMs != 0L -> trimmedClip?.timelineEndMs
+                        else -> null
+                    } ?: oldPosition.coerceAtMost(projectDurationMs())
+                    controller.positionMs = targetPosition
+                    controller.centerPlayhead()
+                    refreshEditedPreview(targetPosition.coerceAtMost(projectDurationMs()))
                     saveCurrentProject()
                     updateToolMenu()
                 }
