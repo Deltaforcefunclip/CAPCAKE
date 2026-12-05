@@ -272,7 +272,7 @@ class EffectTrackView(
                         return true
                     }
                     if (!editStarted) { onEditStarted(); editStarted = true }
-                    if (mode == 2 || mode == 3) trimAutoScroller.update(event.x)
+                    if (mode == 2 || mode == 3) trimAutoScroller.update(event.x, event.y, event.downTime)
                     val delta = ((event.x - downX + controller.offsetPx - trimOriginOffsetPx) / controller.pixelsPerMs).toLong()
                     when (mode) {
                         2 -> {
