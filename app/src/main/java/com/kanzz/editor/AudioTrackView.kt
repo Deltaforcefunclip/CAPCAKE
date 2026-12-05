@@ -64,7 +64,24 @@ class AudioTrackView(
     private var originSourceStartMs = 0L
     private var trimUndoStarted = false
     private var trimOriginOffsetPx = 0f
-    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { invalidate() }
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller, onScrolled = { _ -> invalidate() })
+    private val clipDragController = ClipDragController()
+    private val dragAutoScroller = TimelineEdgeAutoScroller(this, controller, replayTouchMoves = false, onScrolled = { fingerX ->
+        val clip = touchedClip
+        if (longPressTriggered && clip != null && controller.pixelsPerMs > 0f && !verticalFloatingActive) {
+            val rawStart = clipDragController.proposedStartMs(fingerX, controller.offsetPx, controller.pixelsPerMs)
+            val snap = snapTime(clip, rawStart)
+            val candidate = if (snap.snapped && !hasCollision(clip, snap.timeMs)) snap.timeMs else rawStart
+            if (!hasCollision(clip, candidate)) {
+                clip.startTimeMs = candidate
+                snapGuideTimeMs = if (snap.snapped && candidate == snap.timeMs) snap.targetTimeMs else null
+                lastAppliedStartMs = candidate
+                onClipMoved()
+            }
+        }
+        invalidate()
+    })
+    private var dragOriginOffsetPx = 0f
     private var lastTouchX = 0f
     private var downX = 0f
     private var downY = 0f
@@ -117,8 +134,11 @@ class AudioTrackView(
     private val longPressRunnable = Runnable {
         touchedClip?.let { clip ->
             longPressTriggered = true
+            controller.beginLayerClipDrag()
             dragOriginX = downX
             dragOriginTimeMs = clip.startTimeMs
+            dragOriginOffsetPx = controller.offsetPx
+            clipDragController.begin(clip.startTimeMs, downX, controller.offsetPx)
             lastAppliedStartMs = clip.startTimeMs
             parent?.requestDisallowInterceptTouchEvent(true)
             invalidate()
@@ -415,12 +435,19 @@ class AudioTrackView(
 
                 val clip = touchedClip ?: return true
                 if (controller.pixelsPerMs <= 0f) return true
+                dragAutoScroller.update(event.x, event.y, event.downTime)
 
                 // Posisi dihitung dari titik awal gesture, bukan akumulasi delta.
                 // Ini mencegah gerakan tersendat setelah jari tertahan collision.
+                val horizontalEdgeZone = event.x <= 44f * density || event.x >= width - 44f * density
+                if (horizontalEdgeZone && verticalFloatingActive) {
+                    floatingClip?.remove()
+                    floatingClip = null
+                    verticalFloatingActive = false
+                }
                 val verticalDelta = event.rawY - downY
                 val horizontalDelta = event.x - downX
-                if (!verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
+                if (!horizontalEdgeZone && !verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
                     abs(verticalDelta) > abs(horizontalDelta) * 0.65f
                 ) {
                     verticalFloatingActive = true
@@ -432,8 +459,7 @@ class AudioTrackView(
                         0xFF168B65.toInt(), clip.name
                     )
                 }
-                val deltaMs = ((event.x - dragOriginX) / controller.pixelsPerMs).toLong()
-                val rawProposed = (dragOriginTimeMs + deltaMs).coerceAtLeast(0L)
+                val rawProposed = clipDragController.proposedStartMs(event.x, controller.offsetPx, controller.pixelsPerMs)
                 val snapped = snapTime(clip, rawProposed)
                 val snappedStart = snapped.timeMs.coerceAtLeast(0L)
 
@@ -462,7 +488,9 @@ class AudioTrackView(
             }
 
             MotionEvent.ACTION_UP -> {
-                trimAutoScroller.stop()
+                val preserveDragViewport = longPressTriggered
+                trimAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
+                dragAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
                 panVelocityTracker?.addMovement(event)
                 handler.removeCallbacks(longPressRunnable)
                 if (isScrollingTimeline) {
@@ -475,9 +503,16 @@ class AudioTrackView(
                 if (longPressTriggered) {
                     floatingClip?.remove(); floatingClip = null
                     touchedClip?.let { onClipDropped(it, event.rawY) }
+                    controller.endLayerClipDrag()
                 }
                 if (trimUndoStarted) {
-                    touchedClip?.let { onClipTrimFinish(it) }
+                    touchedClip?.let { clip ->
+                        val target = if (gestureMode == 2) clip.startTimeMs else clip.endTimeMs
+                        controller.positionMs = target
+                        controller.centerPlayhead()
+                        onTimelineScrolled(target)
+                        onClipTrimFinish(clip)
+                    }
                 }
                 val tappedClip = touchedClip
                 val isCleanTap = tappedClip != null && !isScrollingTimeline &&
@@ -485,7 +520,9 @@ class AudioTrackView(
                     abs(event.x - downX) <= 8f * density
                 if (isCleanTap) tappedClip?.let { onClipTapped(it) }
                 isScrollingTimeline = false
+                if (longPressTriggered) controller.endLayerClipDrag()
                 longPressTriggered = false
+                clipDragController.reset()
                 verticalFloatingActive = false
                 floatingClip?.remove(); floatingClip = null
                 touchedClip = null
@@ -498,14 +535,18 @@ class AudioTrackView(
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                trimAutoScroller.stop()
+                val preserveDragViewport = longPressTriggered
+                trimAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
+                dragAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
                 panFlingAnimator?.cancel()
                 panFlingAnimator = null
                 panVelocityTracker?.recycle()
                 panVelocityTracker = null
                 handler.removeCallbacks(longPressRunnable)
                 isScrollingTimeline = false
+                if (longPressTriggered) controller.endLayerClipDrag()
                 longPressTriggered = false
+                clipDragController.reset()
                 verticalFloatingActive = false
                 floatingClip?.remove(); floatingClip = null
                 parent?.requestDisallowInterceptTouchEvent(false)

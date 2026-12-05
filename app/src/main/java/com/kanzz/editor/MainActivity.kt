@@ -658,6 +658,14 @@ class MainActivity : AppCompatActivity() {
     private var pendingScrubPositionMs = 0L
     private var isTimelineScrubbing = false
     private var scrubSeekScheduled = false
+
+    // Callback settle harus bisa dibatalkan. Callback anonim sebelumnya dapat
+    // berjalan setelah sesi scrub baru dimulai dan mematikan status sesi yang baru.
+    private val scrubSettleRunnable = Runnable {
+        isTimelineScrubbing = false
+        updateTime()
+    }
+
     private val scrubSeekRunnable = Runnable {
         scrubSeekScheduled = false
         if (isTimelineScrubbing) {
@@ -666,21 +674,21 @@ class MainActivity : AppCompatActivity() {
             )
         }
     }
+
     private val scrubFinishRunnable = Runnable {
         if (isTimelineScrubbing) {
             handler.removeCallbacks(scrubSeekRunnable)
             scrubSeekScheduled = false
-            // Akhiri mode scrubbing, lalu pastikan frame terakhir diposisikan secara presisi.
+
+            // Tutup sesi decoder sekali, lalu lakukan seek presisi ke target terbaru.
             player.setScrubbingModeEnabled(false)
             player.setSeekParameters(SeekParameters.EXACT)
             val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
             seekTimelinePosition(finalTarget)
 
-            // Tahan indikator waktu pada target jari sampai seek akhir diproses.
-            handler.postDelayed({
-                isTimelineScrubbing = false
-                updateTime()
-            }, 150L)
+            // Jangan biarkan callback settle sesi lama menimpa sesi scrub berikutnya.
+            handler.removeCallbacks(scrubSettleRunnable)
+            handler.postDelayed(scrubSettleRunnable, 150L)
         }
     }
 
@@ -852,7 +860,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.WHITE)
                 textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
+                this.gravity = Gravity.CENTER
                 setPadding(dp(18), dp(11), dp(18), dp(11))
                 elevation = dp(12).toFloat()
                 background = android.graphics.drawable.GradientDrawable().apply {
@@ -2669,6 +2677,7 @@ class MainActivity : AppCompatActivity() {
             pixelsPerMs = prefs.getFloat(
                 "timeline_zoom_$timelineProjectId", 0.0005f
             ).takeIf { it.isFinite() && it > 0f }?.coerceIn(0.00005f, 0.05f) ?: 0.0005f
+            onDiagnostic = { message -> recordPlaybackDiagnostic(message) }
             onZoomChanged = { zoom ->
                 currentProject?.let { project ->
                     prefs.edit()
@@ -2844,12 +2853,46 @@ class MainActivity : AppCompatActivity() {
                 if (videoClipManager.trimClipEdges(clipId, leftDeltaMs, rightDeltaMs)) {
                     selectedVideoClipId = clipId
                     timeline.selectClip(clipId)
-                    refreshEditedPreview(oldPosition.coerceAtMost(projectDurationMs()))
+                    val trimmedClip = videoClipManager.clips.firstOrNull { it.id == clipId }
+                    val targetPosition = when {
+                        leftDeltaMs != 0L -> trimmedClip?.timelineStartMs
+                        rightDeltaMs != 0L -> trimmedClip?.timelineEndMs
+                        else -> null
+                    } ?: oldPosition.coerceAtMost(projectDurationMs())
+                    timelineController.positionMs = targetPosition
+                    timelineController.centerPlayhead()
+                    refreshEditedPreview(targetPosition.coerceAtMost(projectDurationMs()))
                     saveCurrentProject()
                     updateToolMenu()
                 }
             }
         )
+
+        // Auto-scroll dari layer harus menggambar ulang timeline utama dan
+        // seluruh layer karena semuanya memakai offset controller yang sama.
+        timelineController.onViewportChanged = {
+            // Ketika auto-scroll layer menggeser timeline utama, waktu di bawah
+            // playhead tengah ikut berubah. Perbarui posisi dan preview pada frame
+            // tersebut; jangan biarkan controller/player memakai frame sebelum scroll.
+            if (timelineController.shouldHoldPlayheadForLayerDrag() && timeline.width > 0) {
+                val viewportPosition = timelineController.xToTime(timeline.width / 2f)
+                    .coerceIn(0L, projectDurationMs())
+                timelineController.positionMs = viewportPosition
+                pendingScrubPositionMs = viewportPosition
+                beginTimelineScrubbing()
+                requestScrubSeek(viewportPosition)
+                handler.removeCallbacks(scrubFinishRunnable)
+                handler.postDelayed(scrubFinishRunnable, 180L)
+                updateTime()
+            }
+
+            timeline.postInvalidateOnAnimation()
+            updateTimelineLayerLockPositions()
+            audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
+            invalidateTextTrackViews()
+            invalidateEffectTrackViews()
+            viewInvalidateOverlayTracks()
+        }
 
         timeline.updateSelection(videoSelected)
 
@@ -3127,6 +3170,7 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         audioTimelineFrame.addView(genericLayerPlaceholder, FrameLayout.LayoutParams(-1, dp(36)))
+
         val audioPlayheadLine = object : View(this) {
             private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
@@ -3957,6 +4001,7 @@ class MainActivity : AppCompatActivity() {
         // agar seek lama tidak datang setelah animasi navigasi selesai.
         handler.removeCallbacks(scrubFinishRunnable)
         handler.removeCallbacks(scrubSeekRunnable)
+        handler.removeCallbacks(scrubSettleRunnable)
         scrubSeekScheduled = false
         if (isTimelineScrubbing) {
             player.setScrubbingModeEnabled(false)
@@ -3969,7 +4014,13 @@ class MainActivity : AppCompatActivity() {
 
     /** Mulai scrubbing dengan preview langsung mengikuti gerakan jari. */
     private fun beginTimelineScrubbing() {
+        // Sesi baru mengambil alih seluruh callback penutup/settle sesi sebelumnya.
+        // Ini penting saat gesture baru dimulai tepat setelah seek presisi.
+        handler.removeCallbacks(scrubFinishRunnable)
+        handler.removeCallbacks(scrubSettleRunnable)
+
         if (isTimelineScrubbing) return
+
         // Hentikan jam virtual sebelum scrub; posisi tail tetap dipertahankan.
         if (isLayerTailPlaying) pauseLayerTailPlayback()
         isTimelineScrubbing = true
@@ -10648,7 +10699,9 @@ class MainActivity : AppCompatActivity() {
         // Layer dapat diperpanjang setelah durasi video utama ditetapkan.
         // Sinkronkan batas controller sebelum membaca/menampilkan posisi playhead.
         timelineController.setDuration(projectDurationMs())
-        val position = if (isRefreshingEditedPreview) {
+        val position = if (timelineController.shouldHoldPlayheadForLayerDrag()) {
+            timelineController.positionMs.coerceIn(0L, projectDurationMs())
+        } else if (isRefreshingEditedPreview) {
             // Pertahankan titik edit yang sudah dipasang di controller.
             timelineController.positionMs.coerceIn(0L, projectDurationMs())
         } else if (isTimelineScrubbing) {
@@ -12944,7 +12997,17 @@ class TimelineView(
     private var trimDeltaMs: Long = 0L
     private var trimDownX: Float = 0f
     private var trimOriginOffsetPx = 0f
-    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { onViewportChanged() }
+    private var lastTrimDrawDiagnosticMs = 0L
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller, onScrolled = { fingerX ->
+        trimDeltaMs = ((fingerX - trimDownX + controller.offsetPx - trimOriginOffsetPx) /
+            pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
+        controller.onDiagnostic?.invoke(
+            "TRIM_VIEWPORT_UPDATE fingerX=$fingerX offset=${controller.offsetPx} " +
+                "deltaMs=$trimDeltaMs width=$width shown=$isShown visibility=$visibility"
+        )
+        invalidate()
+        onViewportChanged()
+    })
     private val dragLongPress = Runnable {
         if (pointerDown && pressedClip != null) {
             isDraggingClip = true
@@ -13029,7 +13092,12 @@ class TimelineView(
         if (width > 0 && duration > 0) {
             // Jangan reset zoom ketika undo/redo atau durasi klip berubah.
             if (!initialized) initializeScale()
-            controller.centerPlayhead()
+            // Selama trim, perubahan durasi harus mempertahankan offset yang
+            // sedang digerakkan auto-scroll; centerPlayhead akan menariknya
+            // kembali ke posisi playhead dan membuat timeline tampak bergetar.
+            if (!controller.trimAutoScrollActive) {
+                controller.centerPlayhead()
+            }
         }
 
         invalidate()
@@ -13239,7 +13307,10 @@ class TimelineView(
         // jari (onChange). Callback player bisa datang terlambat dari seek
         // sebelumnya; jika diterapkan, controller.centerPlayhead() akan
         // mengembalikan offset ke waktu lama dan timeline tampak meloncat.
-        if (isDraggingClip || isScrubbingTimeline || isNavigatingToClip) return
+        if (isDraggingClip || isScrubbingTimeline || isNavigatingToClip ||
+            trimClipId != null || controller.trimAutoScrollActive ||
+            controller.shouldHoldPlayheadForLayerDrag()
+        ) return
 
         controller.setPosition(value)
 
@@ -13397,6 +13468,23 @@ class TimelineView(
     override fun onDraw(canvas: Canvas) {
 
         super.onDraw(canvas)
+
+        // Diagnosis: pastikan offset auto-scroll benar-benar sampai ke View
+        // timeline utama dan dipakai saat menggambar, bukan hanya berubah di controller.
+        val diagnosticNow = android.os.SystemClock.uptimeMillis()
+        if (controller.trimAutoScrollActive && diagnosticNow - lastTrimDrawDiagnosticMs >= 250L) {
+            lastTrimDrawDiagnosticMs = diagnosticNow
+            val activeTrimClip = videoClips.clips.firstOrNull { it.id == trimClipId }
+            val clipStart = activeTrimClip?.timelineStartMs ?: -1L
+            val clipEnd = if (activeTrimClip != null) activeTrimClip.timelineEndMs else -1L
+            controller.onDiagnostic?.invoke(
+                "TRIM_VIEWPORT_DRAW offset=${controller.offsetPx} pps=$pixelsPerMs " +
+                    "width=$width height=$height shown=$isShown visibility=$visibility " +
+                    "scrollX=$scrollX translationX=$translationX duration=$duration " +
+                    "clipStart=$clipStart clipEnd=$clipEnd clipLeft=${if (clipStart >= 0L) timeToX(clipStart) else -1f} " +
+                    "clipRight=${if (clipEnd >= 0L) timeToX(clipEnd) else -1f}"
+            )
+        }
 
         if (duration <= 0) {
 
