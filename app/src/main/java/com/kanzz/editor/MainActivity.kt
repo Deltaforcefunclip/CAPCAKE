@@ -2669,6 +2669,7 @@ class MainActivity : AppCompatActivity() {
             pixelsPerMs = prefs.getFloat(
                 "timeline_zoom_$timelineProjectId", 0.0005f
             ).takeIf { it.isFinite() && it > 0f }?.coerceIn(0.00005f, 0.05f) ?: 0.0005f
+            onDiagnostic = { message -> recordPlaybackDiagnostic(message) }
             onZoomChanged = { zoom ->
                 currentProject?.let { project ->
                     prefs.edit()
