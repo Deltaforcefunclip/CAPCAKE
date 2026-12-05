@@ -386,12 +386,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun setLayerTailPreview(active: Boolean) {
         if (::previewFrameContainer.isInitialized) {
+            // Background hitam menjadi dasar preview ketika playhead sudah melewati
+            // akhir video utama. Layer overlay tetap berada di atas background ini.
             previewFrameContainer.setBackgroundColor(Color.BLACK)
         }
         if (::playerView.isInitialized) {
-            // Sembunyikan frame terakhir video utama; layer tetap dirender di atas
-            // background hitam seperti area kosong pada editor CapCut.
-            playerView.alpha = if (active) 0f else 1f
+            // Gunakan visibility, bukan alpha: SurfaceView milik ExoPlayer dapat
+            // tetap menampilkan buffer frame terakhir meskipun alpha dibuat 0.
+            // INVISIBLE mempertahankan ukuran/layout PlayerView tanpa membiarkan
+            // frame terakhir muncul atau berkedip selama scrubbing di area tail.
+            playerView.visibility = if (active) View.INVISIBLE else View.VISIBLE
+            playerView.alpha = 1f
         }
     }
 
