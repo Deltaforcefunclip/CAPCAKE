@@ -2851,8 +2851,8 @@ class MainActivity : AppCompatActivity() {
                         rightDeltaMs != 0L -> trimmedClip?.timelineEndMs
                         else -> null
                     } ?: oldPosition.coerceAtMost(projectDurationMs())
-                    controller.positionMs = targetPosition
-                    controller.centerPlayhead()
+                    timelineController.positionMs = targetPosition
+                    timelineController.centerPlayhead()
                     refreshEditedPreview(targetPosition.coerceAtMost(projectDurationMs()))
                     saveCurrentProject()
                     updateToolMenu()
