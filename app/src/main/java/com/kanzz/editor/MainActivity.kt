@@ -669,7 +669,7 @@ class MainActivity : AppCompatActivity() {
         updateTime()
     }
 
-    private val scrubSeekRunnable = Runnable {
+    private val scrubSeekRunnable: Runnable = Runnable {
         scrubSeekScheduled = false
         if (isTimelineScrubbing && player.playbackState == Player.STATE_READY) {
             val now = SystemClock.elapsedRealtime()
@@ -688,7 +688,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val scrubFinishRunnable = Runnable {
+    private val scrubFinishRunnable: Runnable = Runnable {
         if (isTimelineScrubbing) {
             handler.removeCallbacks(scrubSeekRunnable)
             scrubSeekScheduled = false
