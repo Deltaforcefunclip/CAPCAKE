@@ -677,7 +677,7 @@ class MainActivity : AppCompatActivity() {
             // Jangan kirim seek baru sebelum decoder selesai memproses seek sebelumnya.
             if (elapsed < 180L) {
                 scrubSeekScheduled = true
-                handler.postDelayed(this, 180L - elapsed)
+                handler.postDelayed(scrubSeekRunnable, 180L - elapsed)
             } else {
                 val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
                 if (kotlin.math.abs(player.currentPosition - target) > 120L) {
