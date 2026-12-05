@@ -658,6 +658,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingScrubPositionMs = 0L
     private var isTimelineScrubbing = false
     private var scrubSeekScheduled = false
+    private var lastScrubSeekElapsedMs = 0L
     // Satu percobaan pemulihan untuk kegagalan AudioTrack per sesi editor.
     private var audioInitRecoveryAttempted = false
 
@@ -670,10 +671,20 @@ class MainActivity : AppCompatActivity() {
 
     private val scrubSeekRunnable = Runnable {
         scrubSeekScheduled = false
-        if (isTimelineScrubbing) {
-            seekTimelinePosition(
-                pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-            )
+        if (isTimelineScrubbing && player.playbackState == Player.STATE_READY) {
+            val now = SystemClock.elapsedRealtime()
+            val elapsed = now - lastScrubSeekElapsedMs
+            // Jangan kirim seek baru sebelum decoder selesai memproses seek sebelumnya.
+            if (elapsed < 180L) {
+                scrubSeekScheduled = true
+                handler.postDelayed(this, 180L - elapsed)
+            } else {
+                val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+                if (kotlin.math.abs(player.currentPosition - target) > 120L) {
+                    lastScrubSeekElapsedMs = now
+                    seekTimelinePosition(target)
+                }
+            }
         }
     }
 
@@ -682,14 +693,22 @@ class MainActivity : AppCompatActivity() {
             handler.removeCallbacks(scrubSeekRunnable)
             scrubSeekScheduled = false
 
-            // Akhiri scrub dengan seek presisi. Mode scrub eksperimental tidak
-            // digunakan karena dapat meninggalkan decoder dalam BUFFERING pada
-            // beberapa perangkat setelah rangkaian seek cepat.
-            player.setSeekParameters(SeekParameters.EXACT)
-            val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-            seekTimelinePosition(finalTarget)
+            // Bila seek antara masih BUFFERING, jangan menimpanya dengan seek lain.
+            // Tunggu decoder READY; pengiriman seek berulang justru membuatnya
+            // terus-menerus kembali BUFFERING (terlihat pada log perangkat).
+            if (player.playbackState == Player.STATE_BUFFERING) {
+                handler.postDelayed(this, 100L)
+                return@Runnable
+            }
 
-            // Jangan biarkan callback settle sesi lama menimpa sesi scrub berikutnya.
+            val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+            player.setSeekParameters(SeekParameters.EXACT)
+            if (player.playbackState == Player.STATE_READY &&
+                kotlin.math.abs(player.currentPosition - finalTarget) > 120L
+            ) {
+                seekTimelinePosition(finalTarget)
+            }
+
             handler.removeCallbacks(scrubSettleRunnable)
             handler.postDelayed(scrubSettleRunnable, 150L)
         }
@@ -4077,6 +4096,7 @@ class MainActivity : AppCompatActivity() {
         // Hentikan jam virtual sebelum scrub; posisi tail tetap dipertahankan.
         if (isLayerTailPlaying) pauseLayerTailPlayback()
         isTimelineScrubbing = true
+        lastScrubSeekElapsedMs = 0L
         if (player.isPlaying) player.pause()
         // Gunakan keyframe terdekat selama jari bergerak; seek presisi hanya
         // dilakukan sekali setelah jari dilepas.
