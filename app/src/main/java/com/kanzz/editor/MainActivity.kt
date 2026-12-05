@@ -4030,8 +4030,17 @@ class MainActivity : AppCompatActivity() {
         if (videoClipManager.clips.isEmpty()) {
             isRefreshingEditedPreview = false
             player.pause()
-            timelineController.setDuration(0L)
-            timeline.invalidate()
+            // Timeline tetap punya panjang kerja meskipun track video utama kosong.
+            // Batas scroll mengikuti klip paling kanan dari seluruh layer.
+            val layerEnd = projectDurationMs()
+            val safeLayerPosition = positionMs.coerceIn(0L, layerEnd)
+            timelineController.setDuration(layerEnd)
+            timelineController.setPosition(safeLayerPosition)
+            if (::timeline.isInitialized) {
+                timeline.setDuration(layerEnd, safeLayerPosition)
+            } else {
+                timeline.invalidate()
+            }
             updateTime()
             return
         }
@@ -4442,7 +4451,9 @@ class MainActivity : AppCompatActivity() {
             selectedOverlayVideoClipId = overlay.id
             activeLayerGroup = "OVERLAY"
 
-            val newDuration = videoClipManager.durationMs
+            // Memindahkan klip terakhir dari video utama ke layer tidak boleh
+            // memendekkan area kerja jika masih ada klip lain di layer.
+            val newDuration = projectDurationMs()
             val nextPosition = originalPosition.coerceAtMost(newDuration)
             timeline.setDuration(newDuration, nextPosition)
             refreshEditedPreview(nextPosition)
