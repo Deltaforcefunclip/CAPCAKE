@@ -391,7 +391,7 @@ class OverlayVideoTrackView(
                 if (trimMode != 0 && clip != null) {
                     val ppm = controller.pixelsPerMs
                     if (ppm <= 0f) return true
-                    trimAutoScroller.update(event.x)
+                    trimAutoScroller.update(event.x, event.y, event.downTime)
                     val deltaMs = ((event.x - trimDownX + controller.offsetPx - trimOriginOffsetPx) / ppm).toLong()
                     if (!trimUndoCaptured) {
                         onEditStart()
