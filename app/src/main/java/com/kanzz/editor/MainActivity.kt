@@ -852,7 +852,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.WHITE)
                 textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
+                this.gravity = Gravity.CENTER
                 setPadding(dp(18), dp(11), dp(18), dp(11))
                 elevation = dp(12).toFloat()
                 background = android.graphics.drawable.GradientDrawable().apply {
