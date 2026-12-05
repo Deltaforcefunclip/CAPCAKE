@@ -223,6 +223,7 @@ class OverlayVideoTrackView(
     private var trimUndoCaptured = false
     private val gestureHandler = Handler(Looper.getMainLooper())
     private var trimOriginOffsetPx = 0f
+    private var lastTrimNotifyAt = 0L
     private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { invalidate() }
     private var movedBeforeLongPress = false
     private var panningTimeline = false
@@ -455,7 +456,11 @@ class OverlayVideoTrackView(
                     }
                     trimChanged = true
                     invalidate()
-                    onChanged()
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (now - lastTrimNotifyAt >= 100L) {
+                        lastTrimNotifyAt = now
+                        onChanged()
+                    }
                     return true
                 }
                 if (dragging && clip != null) {
