@@ -21,6 +21,10 @@ class SharedTimelineController {
     // Lebar area timeline
     var viewportWidthPx = 0f
 
+    // Ruang scroll sementara khusus saat handle trim ditahan di tepi kanan.
+    // Tidak mengubah durasi proyek/clip yang sebenarnya.
+    var trimAutoScrollExtraPx = 0f
+
     // Callback ringan agar tingkat zoom tersimpan per project setiap kali berubah.
     var onZoomChanged: ((Float) -> Unit)? = null
 
@@ -144,7 +148,8 @@ class SharedTimelineController {
 
         val maximumOffset =
             durationMs * pixelsPerMs -
-            viewportWidthPx / 2f
+            viewportWidthPx / 2f +
+            trimAutoScrollExtraPx
 
         offsetPx = offsetPx.coerceIn(
             minimumOffset,
