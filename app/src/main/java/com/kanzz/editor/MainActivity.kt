@@ -5321,19 +5321,7 @@ class MainActivity : AppCompatActivity() {
                 position >= it.startTimeMs && position < it.endTimeMs
         }
         val activeIds = activeEffects.map { it.id }
-        val baseShaderActive = gradeActive || transitionActive || zoomActive
-        val signature = "base=" + baseShaderActive + ";effects=" + activeIds.joinToString(",")
-        if (signature == previewVisualPipelineSignature) return
-
-        val effects = ArrayList<androidx.media3.common.Effect>(activeEffects.size + 1)
-        if (baseShaderActive) {
-            effects.add(DreamyGlEffect(
-                intensity = 0f,
-                glowSpread = 0.35f,
-                warmth = 0.5f,
-                previewState = dreamyPreviewState
-            ))
-        }
+        // Parameter dan waktu setiap layer diperbarui pada setiap tick.
         activeEffects.forEach { clip ->
             val state = effectPreviewStates.getOrPut(clip.id) { DreamyPreviewState() }
             state.intensity = (clip.intensity * clip.opacity).coerceIn(0f, 1f)
@@ -5349,6 +5337,22 @@ class MainActivity : AppCompatActivity() {
                 "Jantung Bergetar" -> 5f
                 else -> 0f
             }
+        }
+        val baseShaderActive = gradeActive || transitionActive || zoomActive
+        val signature = "base=" + baseShaderActive + ";effects=" + activeIds.joinToString(",")
+        if (signature == previewVisualPipelineSignature) return
+
+        val effects = ArrayList<androidx.media3.common.Effect>(activeEffects.size + 1)
+        if (baseShaderActive) {
+            effects.add(DreamyGlEffect(
+                intensity = 0f,
+                glowSpread = 0.35f,
+                warmth = 0.5f,
+                previewState = dreamyPreviewState
+            ))
+        }
+        activeEffects.forEach { clip ->
+            val state = effectPreviewStates.getValue(clip.id)
             effects.add(DreamyGlEffect(
                 intensity = 1f,
                 glowSpread = 0.35f,
