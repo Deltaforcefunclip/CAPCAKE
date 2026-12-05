@@ -12943,6 +12943,9 @@ class TimelineView(
     private var trimEdge: Int = 0 // -1 = kiri, +1 = kanan
     private var trimDeltaMs: Long = 0L
     private var trimDownX: Float = 0f
+    private var trimOriginOffsetPx = 0f
+    private var trimOriginBoundaryMs = 0L
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { onViewportChanged() }
     private val dragLongPress = Runnable {
         if (pointerDown && pressedClip != null) {
             isDraggingClip = true
@@ -13680,6 +13683,8 @@ class TimelineView(
                 trimEdge = 0
                 trimDeltaMs = 0L
                 trimDownX = event.x
+                trimOriginOffsetPx = controller.offsetPx
+                trimOriginBoundaryMs = 0L
 
                 val trackTop = 27f * density
                 val trackBottom = 92f * density
@@ -13700,9 +13705,11 @@ class TimelineView(
                     if (abs(event.x - leftX) <= handleHit) {
                         trimClipId = hitClip.id
                         trimEdge = -1
+                        trimOriginBoundaryMs = hitClip.timelineStartMs
                     } else if (abs(event.x - rightX) <= handleHit) {
                         trimClipId = hitClip.id
                         trimEdge = 1
+                        trimOriginBoundaryMs = hitClip.timelineEndMs
                     }
                 }
 
@@ -13724,6 +13731,7 @@ class TimelineView(
             MotionEvent.ACTION_POINTER_DOWN -> {
                 // Kunci gesture sebagai pinch sampai SEMUA jari terangkat.
                 isPinchGesture = true
+                trimAutoScroller.stop()
                 removeCallbacks(dragLongPress)
                 pressedClip = null
                 trimClipId = null
@@ -13745,7 +13753,8 @@ class TimelineView(
                 if (event.pointerCount == 1 && !scaleDetector.isInProgress) {
                     if (trimClipId != null) {
                         moved = true
-                        val delta = ((event.x - trimDownX) / pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
+                        trimAutoScroller.update(event.x)
+                        val delta = ((event.x - trimDownX + controller.offsetPx - trimOriginOffsetPx) / pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
                         // Trim kiri signed: geser handle ke kiri untuk memulihkan
                         // bagian awal sumber, ke kanan untuk memangkasnya.
                         trimDeltaMs = delta
@@ -13848,6 +13857,7 @@ class TimelineView(
                     return true
                 }
 
+                trimAutoScroller.stop()
                 if (trimClipId != null) {
                     val id = trimClipId!!
                     val leftDelta = if (trimEdge < 0) trimDeltaMs else 0L
@@ -13898,6 +13908,7 @@ class TimelineView(
                 removeCallbacks(dragLongPress)
                 isDraggingClip = false
                 pressedClip = null
+                trimAutoScroller.stop()
                 trimClipId = null
                 trimEdge = 0
                 trimDeltaMs = 0L
