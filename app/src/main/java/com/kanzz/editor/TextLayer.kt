@@ -199,6 +199,7 @@ class TextTrackView(
     private val longPressRunnable = Runnable {
         touched?.let { clip ->
             longPressTriggered = true
+            controller.beginLayerClipDrag()
             dragOriginX = downX
             dragOriginTimeMs = clip.startTimeMs
             dragOriginOffsetPx = controller.offsetPx
@@ -428,6 +429,7 @@ class TextTrackView(
                 if (longPressTriggered) {
                     floatingClip?.remove(); floatingClip = null
                     touched?.let { onClipDropped(it, event.rawY) }
+                    controller.endLayerClipDrag()
                 } else if (!isScrollingTimeline && touched != null) {
                     // Setelah trim, playhead mengikuti tepi clip yang baru diubah.
                     if (mode == 2 || mode == 3) {
@@ -443,6 +445,7 @@ class TextTrackView(
                     !longPressTriggered && abs(event.x - downX) <= 8f * density
                 if (isCleanTap) tappedClip?.let { onClipTapped(it) }
                 isScrollingTimeline = false
+                if (longPressTriggered) controller.endLayerClipDrag()
                 longPressTriggered = false
                 clipDragController.reset()
                 verticalFloatingActive = false
@@ -463,6 +466,7 @@ class TextTrackView(
                 panVelocityTracker = null
                 handler.removeCallbacks(longPressRunnable)
                 isScrollingTimeline = false
+                if (longPressTriggered) controller.endLayerClipDrag()
                 longPressTriggered = false
                 clipDragController.reset()
                 verticalFloatingActive = false

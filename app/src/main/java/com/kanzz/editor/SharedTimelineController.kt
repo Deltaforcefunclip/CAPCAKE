@@ -28,6 +28,24 @@ class SharedTimelineController {
     // Mencegah setDuration() memusatkan playhead dan menimpa offset saat trim.
     var trimAutoScrollActive = false
 
+    // Selama drag klip layer dan masa settling, abaikan posisi player lama.
+    // Auto-scroll mengubah viewport, bukan posisi waktu playhead.
+    private var layerClipDragActive = false
+    private var layerClipDragHoldUntilMs = 0L
+
+    fun beginLayerClipDrag() {
+        layerClipDragActive = true
+        layerClipDragHoldUntilMs = Long.MAX_VALUE
+    }
+
+    fun endLayerClipDrag() {
+        layerClipDragActive = false
+        layerClipDragHoldUntilMs = android.os.SystemClock.uptimeMillis() + 700L
+    }
+
+    fun shouldHoldPlayheadForLayerDrag(): Boolean =
+        layerClipDragActive || android.os.SystemClock.uptimeMillis() < layerClipDragHoldUntilMs
+
     // Callback ringan agar tingkat zoom tersimpan per project setiap kali berubah.
     var onZoomChanged: ((Float) -> Unit)? = null
 

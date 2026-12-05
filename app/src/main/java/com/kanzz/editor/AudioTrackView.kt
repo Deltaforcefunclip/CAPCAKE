@@ -134,6 +134,7 @@ class AudioTrackView(
     private val longPressRunnable = Runnable {
         touchedClip?.let { clip ->
             longPressTriggered = true
+            controller.beginLayerClipDrag()
             dragOriginX = downX
             dragOriginTimeMs = clip.startTimeMs
             dragOriginOffsetPx = controller.offsetPx
@@ -501,6 +502,7 @@ class AudioTrackView(
                 if (longPressTriggered) {
                     floatingClip?.remove(); floatingClip = null
                     touchedClip?.let { onClipDropped(it, event.rawY) }
+                    controller.endLayerClipDrag()
                 }
                 if (trimUndoStarted) {
                     touchedClip?.let { clip ->
@@ -517,6 +519,7 @@ class AudioTrackView(
                     abs(event.x - downX) <= 8f * density
                 if (isCleanTap) tappedClip?.let { onClipTapped(it) }
                 isScrollingTimeline = false
+                if (longPressTriggered) controller.endLayerClipDrag()
                 longPressTriggered = false
                 clipDragController.reset()
                 verticalFloatingActive = false
@@ -539,6 +542,7 @@ class AudioTrackView(
                 panVelocityTracker = null
                 handler.removeCallbacks(longPressRunnable)
                 isScrollingTimeline = false
+                if (longPressTriggered) controller.endLayerClipDrag()
                 longPressTriggered = false
                 clipDragController.reset()
                 verticalFloatingActive = false

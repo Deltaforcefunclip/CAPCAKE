@@ -10669,7 +10669,9 @@ class MainActivity : AppCompatActivity() {
         // Layer dapat diperpanjang setelah durasi video utama ditetapkan.
         // Sinkronkan batas controller sebelum membaca/menampilkan posisi playhead.
         timelineController.setDuration(projectDurationMs())
-        val position = if (isRefreshingEditedPreview) {
+        val position = if (timelineController.shouldHoldPlayheadForLayerDrag()) {
+            timelineController.positionMs.coerceIn(0L, projectDurationMs())
+        } else if (isRefreshingEditedPreview) {
             // Pertahankan titik edit yang sudah dipasang di controller.
             timelineController.positionMs.coerceIn(0L, projectDurationMs())
         } else if (isTimelineScrubbing) {
@@ -13276,7 +13278,8 @@ class TimelineView(
         // sebelumnya; jika diterapkan, controller.centerPlayhead() akan
         // mengembalikan offset ke waktu lama dan timeline tampak meloncat.
         if (isDraggingClip || isScrubbingTimeline || isNavigatingToClip ||
-            trimClipId != null || controller.trimAutoScrollActive
+            trimClipId != null || controller.trimAutoScrollActive ||
+            controller.shouldHoldPlayheadForLayerDrag()
         ) return
 
         controller.setPosition(value)

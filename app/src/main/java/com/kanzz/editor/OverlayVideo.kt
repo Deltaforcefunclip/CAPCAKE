@@ -272,6 +272,7 @@ class OverlayVideoTrackView(
     private val longPressDrag = Runnable {
         if (touched != null && !movedBeforeLongPress) {
             dragging = true
+            controller.beginLayerClipDrag()
             touched?.let { clip ->
                 clipDragController.begin(clip.startTimeMs, downX, controller.offsetPx)
             }
@@ -539,6 +540,9 @@ class OverlayVideoTrackView(
                 trimAutoScroller.stop()
                 dragAutoScroller.stop()
                 gestureHandler.removeCallbacks(longPressDrag)
+                if (event.actionMasked == MotionEvent.ACTION_CANCEL && dragging) {
+                    controller.endLayerClipDrag()
+                }
                 if (event.actionMasked == MotionEvent.ACTION_CANCEL && trimChanged) {
                     touched?.let { clip ->
                         clip.startTimeMs = trimOriginStart
@@ -555,6 +559,7 @@ class OverlayVideoTrackView(
                     }
                     runCatching { onChanged() }
                 }
+                if (dragging) controller.endLayerClipDrag()
                 snapGuideTimeMs = null
                 val tappedClip = touched
                 val isCleanTap = event.actionMasked == MotionEvent.ACTION_UP &&

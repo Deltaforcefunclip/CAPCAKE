@@ -145,6 +145,7 @@ class EffectTrackView(
     private val longPressRunnable = Runnable {
         if (touched != null && mode == 1) {
             longPressTriggered = true
+            controller.beginLayerClipDrag()
             dragOriginX = downX
             dragOriginTimeMs = touched!!.startTimeMs
             dragOriginOffsetPx = controller.offsetPx
@@ -349,6 +350,7 @@ class EffectTrackView(
                 if (longPressTriggered) {
                     floatingClip?.remove(); floatingClip = null
                     touched?.let { onClipDropped(it, event.rawY) }
+                    controller.endLayerClipDrag()
                 }
                 if (moved && editStarted) {
                     if (mode == 2 || mode == 3) {
@@ -366,6 +368,7 @@ class EffectTrackView(
                     !editStarted && abs(event.x - downX) <= 8f * density
                 if (isCleanTap) tappedClip?.let { onClipTapped(it) }
                 parent?.requestDisallowInterceptTouchEvent(false)
+                if (longPressTriggered) controller.endLayerClipDrag()
                 touched = null
                 clipDragController.reset()
                 verticalFloatingActive = false
@@ -381,6 +384,7 @@ class EffectTrackView(
                 dragAutoScroller.stop()
                 handler.removeCallbacks(longPressRunnable)
                 parent?.requestDisallowInterceptTouchEvent(false)
+                if (longPressTriggered) controller.endLayerClipDrag()
                 touched = null
                 clipDragController.reset()
                 verticalFloatingActive = false
