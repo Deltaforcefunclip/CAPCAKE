@@ -107,7 +107,8 @@ class TextTrackView(
     private val onTimelineScrolled: (Long) -> Unit,
     private val onClipDropped: (TextClip, Float) -> Unit,
     private val onClipDrag: (TextClip, Float) -> Unit,
-    private val onClipTapped: (TextClip) -> Unit = {}
+    private val onClipTapped: (TextClip) -> Unit = {},
+    private val mainVideoSnapTargets: () -> List<Long> = { emptyList() }
 ) : View(context) {
     private val clips: List<TextClip> get() = allClips().filter { it.trackIndex == laneIndex }
     private val density = resources.displayMetrics.density
@@ -134,7 +135,12 @@ class TextTrackView(
     private var dragOriginTimeMs = 0L
     private var originStart = 0L
     private var originDuration = 0L
+    private var trimOriginOffsetPx = 0f
+    private var lastTrimNotifyAt = 0L
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { invalidate() }
     private var longPressTriggered = false
+    private var verticalFloatingActive = false
+    private var floatingClip: TimelineFloatingClip? = null
     private var isScrollingTimeline = false
     private var snapGuideTimeMs: Long? = null
     private var panVelocityTracker: VelocityTracker? = null
@@ -213,7 +219,8 @@ class TextTrackView(
             movingClipId = clip.id,
             state = state,
             pixelsPerMs = controller.pixelsPerMs,
-            tolerancePx = 10f * density
+            tolerancePx = 10f * density,
+            extraMarkers = mainVideoSnapTargets().map { TimelineMarker(it, "MAIN_VIDEO") }
         )
     }
 
@@ -225,6 +232,7 @@ class TextTrackView(
             val right = controller.timeToX(clip.endTimeMs)
             if (right < 0f || left > width) return@forEach
             val rect = RectF(left, 3f * density, right.coerceAtLeast(left + 8f), height - 3f * density)
+            if (verticalFloatingActive && touched?.id == clip.id) return@forEach
             canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
             if (clip.id == selectedId) {
                 canvas.drawRoundRect(rect, 4f * density, 4f * density, outlinePaint)
@@ -239,7 +247,7 @@ class TextTrackView(
             canvas.drawText(clip.text.replace('\n', ' '), rect.left + 8f * density, rect.centerY() + 3.5f * density, textPaint)
             canvas.restore()
         }
-        snapGuideTimeMs?.let { time ->
+        if (!verticalFloatingActive) snapGuideTimeMs?.let { time ->
             val x = controller.timeToX(time)
             if (x in 0f..width.toFloat()) canvas.drawLine(x, 0f, x, height.toFloat(), snapGuidePaint)
         }
@@ -263,6 +271,7 @@ class TextTrackView(
                     selectedId = clip.id
                     originStart = clip.startTimeMs
                     originDuration = clip.durationMs
+                    trimOriginOffsetPx = controller.offsetPx
                     val left = controller.timeToX(clip.startTimeMs)
                     val right = controller.timeToX(clip.endTimeMs)
                     val edge = 26f * density
@@ -301,52 +310,87 @@ class TextTrackView(
                 val clip = touched ?: return true
                 if (controller.pixelsPerMs <= 0f) return true
                 if (mode == 2 || mode == 3) {
-                    val deltaMs = ((event.x - downX) / controller.pixelsPerMs).toLong()
+                    trimAutoScroller.update(event.x, event.y, event.downTime)
+                    val deltaMs = ((event.x - downX + controller.offsetPx - trimOriginOffsetPx) / controller.pixelsPerMs).toLong()
                     if (mode == 2) {
                         val fixedEnd = originStart + originDuration
-                        val proposedStart = (originStart + deltaMs).coerceAtLeast(0L)
-                            .coerceAtMost(fixedEnd - 250L)
-                        val proposedDuration = fixedEnd - proposedStart
-                        val overlaps = clips.any { other ->
-                            other.id != clip.id && proposedStart < other.endTimeMs &&
-                                fixedEnd > other.startTimeMs
-                        }
-                        if (!overlaps) {
-                            clip.startTimeMs = proposedStart
-                            clip.durationMs = proposedDuration
-                        }
+                        // Batasi trim kiri pada clip sebelumnya di lane yang sama.
+                        // Batas dihitung dari posisi awal gesture, bukan dari frame
+                        // sebelumnya, sehingga animasi In/Out tidak memutus gerakan.
+                        val previousBoundary = clips.asSequence()
+                            .filter { other -> other.id != clip.id && other.endTimeMs <= originStart }
+                            .maxOfOrNull { it.endTimeMs } ?: 0L
+                        val rawStart = (originStart + deltaMs)
+                            .coerceIn(previousBoundary, (fixedEnd - 250L).coerceAtLeast(previousBoundary))
+                        val snap = TrimSnapEngine.snap(rawStart, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
+                        val proposedStart = snap.timeMs.coerceIn(previousBoundary, (fixedEnd - 250L).coerceAtLeast(previousBoundary))
+                        snapGuideTimeMs = snap.targetTimeMs
+                        clip.startTimeMs = proposedStart
+                        clip.durationMs = (fixedEnd - proposedStart).coerceAtLeast(250L)
                     } else {
-                        val proposedDuration = (originDuration + deltaMs).coerceAtLeast(250L)
-                        val proposedEnd = originStart + proposedDuration
-                        val overlaps = clips.any { other ->
-                            other.id != clip.id && originStart < other.endTimeMs &&
-                                proposedEnd > other.startTimeMs
-                        }
-                        if (!overlaps) clip.durationMs = proposedDuration
+                        val originalEnd = originStart + originDuration
+                        // Trim kanan berhenti tepat pada awal clip berikutnya,
+                        // bukan menolak seluruh update saat batas disentuh.
+                        val nextBoundary = clips.asSequence()
+                            .filter { other -> other.id != clip.id && other.startTimeMs >= originalEnd }
+                            .minOfOrNull { it.startTimeMs } ?: Long.MAX_VALUE
+                        val rawEnd = (originStart + originDuration + deltaMs)
+                            .coerceAtLeast(originStart + 250L)
+                            .coerceAtMost(nextBoundary)
+                        val snap = TrimSnapEngine.snap(rawEnd, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
+                        val proposedEnd = snap.timeMs.coerceIn(originStart + 250L, nextBoundary)
+                        snapGuideTimeMs = snap.targetTimeMs
+                        clip.durationMs = (proposedEnd - originStart).coerceAtLeast(250L)
                     }
-                    onChanged()
+                    // Durasi animasi tidak boleh melampaui durasi clip setelah trim.
+                    // Nilai animasi tetap dipertahankan selama masih muat.
+                    clip.zoomInDurationMs = clip.zoomInDurationMs.coerceAtMost(clip.durationMs)
+                    clip.zoomOutDurationMs = clip.zoomOutDurationMs.coerceAtMost(clip.durationMs)
+                    val now = android.os.SystemClock.uptimeMillis()
+                    if (now - lastTrimNotifyAt >= 100L) {
+                        lastTrimNotifyAt = now
+                        onChanged()
+                    }
                     invalidate()
                     return true
+                }
+                val location = IntArray(2)
+                getLocationOnScreen(location)
+                val verticalDelta = event.rawY - (downY + location[1])
+                val horizontalDelta = event.x - downX
+                if (!verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
+                    abs(verticalDelta) > abs(horizontalDelta) * 0.65f
+                ) {
+                    verticalFloatingActive = true
+                    floatingClip = TimelineFloatingClip(
+                        this,
+                        (clip.durationMs * controller.pixelsPerMs).coerceAtLeast(24f * density),
+                        (height - 6f * density).coerceAtLeast(18f * density),
+                        (downX - controller.timeToX(clip.startTimeMs)).coerceAtLeast(0f),
+                        0xFFE5674E.toInt(), clip.text
+                    )
                 }
                 val deltaMs = ((event.x - dragOriginX) / controller.pixelsPerMs).toLong()
                 val rawStart = (dragOriginTimeMs + deltaMs).coerceAtLeast(0L)
                 val snap = snapTime(clip, rawStart)
                 val snappedStart = snap.timeMs.coerceAtLeast(0L)
-                val useSnap = snap.snapped && !hasCollision(clip, snappedStart)
+                val useSnap = snap.snapped && (verticalFloatingActive || !hasCollision(clip, snappedStart))
                 val proposed = if (useSnap) snappedStart else rawStart
-                if (!hasCollision(clip, proposed)) {
+                if (verticalFloatingActive || !hasCollision(clip, proposed)) {
                     clip.startTimeMs = proposed
                     snapGuideTimeMs = if (useSnap) snap.targetTimeMs else null
                     onChanged()
-                    onClipDrag(clip, event.rawY)
+                    if (verticalFloatingActive) onClipDrag(clip, event.rawY)
                 } else {
                     snapGuideTimeMs = null
                 }
+                if (verticalFloatingActive) floatingClip?.updateAtTimelineX(this, controller.timeToX(clip.startTimeMs), event.rawY)
                 invalidate()
                 return true
             }
 
             MotionEvent.ACTION_UP -> {
+                trimAutoScroller.stop()
                 panVelocityTracker?.addMovement(event)
                 handler.removeCallbacks(longPressRunnable)
                 if (isScrollingTimeline) {
@@ -357,6 +401,7 @@ class TextTrackView(
                 panVelocityTracker = null
                 parent?.requestDisallowInterceptTouchEvent(false)
                 if (longPressTriggered) {
+                    floatingClip?.remove(); floatingClip = null
                     touched?.let { onClipDropped(it, event.rawY) }
                 } else if (!isScrollingTimeline && touched != null) {
                     // Perubahan trim sudah diterapkan langsung selama jari bergerak.
@@ -368,6 +413,8 @@ class TextTrackView(
                 if (isCleanTap) tappedClip?.let { onClipTapped(it) }
                 isScrollingTimeline = false
                 longPressTriggered = false
+                verticalFloatingActive = false
+                floatingClip?.remove(); floatingClip = null
                 touched = null
                 snapGuideTimeMs = null
                 invalidate()
@@ -376,6 +423,7 @@ class TextTrackView(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                trimAutoScroller.stop()
                 panFlingAnimator?.cancel()
                 panFlingAnimator = null
                 panVelocityTracker?.recycle()
@@ -383,6 +431,8 @@ class TextTrackView(
                 handler.removeCallbacks(longPressRunnable)
                 isScrollingTimeline = false
                 longPressTriggered = false
+                verticalFloatingActive = false
+                floatingClip?.remove(); floatingClip = null
                 parent?.requestDisallowInterceptTouchEvent(false)
                 touched = null
                 snapGuideTimeMs = null

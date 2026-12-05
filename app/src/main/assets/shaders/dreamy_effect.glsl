@@ -7,6 +7,7 @@ uniform float uHasColorGrade;
 uniform float uBlurRadius;
 uniform float uWarmth;
 uniform float uEffectMode;
+uniform float uEffectTime;
 uniform float uSoftFocus;
 uniform float uPullInZoom;
 uniform float uAnimationZoom;
@@ -125,6 +126,12 @@ vec3 applyColorGrading(vec3 color) {
 void main() {
     float combinedZoom = max(uPullInZoom * uAnimationZoom, 0.01);
     vec2 rawSampleCoord = (vTextureCoord - vec2(0.5)) / combinedZoom + vec2(0.5);
+    if (uEffectMode > 2.5 && uEffectMode < 3.5 && uIntensity > 0.001) {
+        float t = uEffectTime;
+        float amount = clamp(uIntensity, 0.0, 1.0);
+        rawSampleCoord += vec2(sin(t * 37.0) * 0.010 + sin(t * 61.0) * 0.004,
+            cos(t * 43.0) * 0.009 + sin(t * 71.0) * 0.003) * amount;
+    }
     float zoomInside = step(0.0, rawSampleCoord.x) * step(rawSampleCoord.x, 1.0) *
         step(0.0, rawSampleCoord.y) * step(rawSampleCoord.y, 1.0);
     vec2 sampleCoord = clamp(rawSampleCoord, 0.0, 1.0);
@@ -184,6 +191,12 @@ void main() {
         return;
     }
 
+    // Shake hanya menggeser frame; jangan jatuh ke jalur Dreamy/blur.
+    if (uEffectMode > 2.5 && uEffectMode < 3.5) {
+        gl_FragColor = original;
+        return;
+    }
+
     vec2 r = vec2(max(uBlurRadius, 0.0005));
     vec3 blurred = original.rgb * 0.25;
     blurred += texture2D(sTexture, clamp(sampleCoord + vec2( r.x, 0.0), 0.0, 1.0)).rgb * 0.125;
@@ -198,9 +211,89 @@ void main() {
     float strength = clamp(uIntensity, 0.0, 1.0);
     float focus = clamp(uSoftFocus, 0.0, 1.0);
 
+    if (uEffectMode > 3.5 && uEffectMode < 4.5) {
+        // Chromatic Radial Zoom Blur:
+        // pusat tetap relatif tajam, sedangkan blur dan pecahan RGB
+        // memanjang mengikuti arah radial menuju/menjauhi tepi frame.
+        vec2 radial = vTextureCoord - vec2(0.5);
+        float radius = length(radial);
+        vec2 direction = radius > 0.0001 ? radial / radius : vec2(0.0, 0.0);
+        float edgeMask = smoothstep(0.04, 0.72, radius);
+        // Skala diperbesar agar efek tetap terbaca pada layar ponsel.
+        float zoomAmount = strength * (0.018 + focus * 0.065) * edgeMask;
+
+        // Tarikan radial ringan membuat tepi terasa seperti zoom cepat.
+        vec2 radialCoord = clamp(sampleCoord - direction * zoomAmount, 0.0, 1.0);
+        float blurAmount = clamp(focus, 0.0, 1.0) * strength * edgeMask;
+        vec2 blurStep = direction * (0.008 + focus * 0.075) * strength;
+
+        vec3 radialBlur = texture2D(sTexture, radialCoord).rgb * 0.24;
+        radialBlur += texture2D(sTexture, clamp(radialCoord - blurStep * 0.35, 0.0, 1.0)).rgb * 0.18;
+        radialBlur += texture2D(sTexture, clamp(radialCoord - blurStep * 0.70, 0.0, 1.0)).rgb * 0.16;
+        radialBlur += texture2D(sTexture, clamp(radialCoord - blurStep, 0.0, 1.0)).rgb * 0.14;
+        radialBlur += texture2D(sTexture, clamp(radialCoord - blurStep * 1.35, 0.0, 1.0)).rgb * 0.12;
+        radialBlur += texture2D(sTexture, clamp(radialCoord + blurStep * 0.45, 0.0, 1.0)).rgb * 0.10;
+        radialBlur += texture2D(sTexture, clamp(radialCoord + blurStep * 0.90, 0.0, 1.0)).rgb * 0.06;
+
+        // RGB split mengikuti arah radial; makin kuat di pinggir frame.
+        float chromaAmount = (0.004 + uBlurRadius * 2.4) * edgeMask;
+        vec2 chromaOffset = direction * chromaAmount;
+        float red = texture2D(sTexture, clamp(radialCoord + chromaOffset, 0.0, 1.0)).r;
+        float green = texture2D(sTexture, radialCoord).g;
+        float blue = texture2D(sTexture, clamp(radialCoord - chromaOffset, 0.0, 1.0)).b;
+        vec3 chromatic = vec3(red, green, blue);
+
+        vec3 result = mix(original.rgb, radialBlur, blurAmount * 0.82);
+        result = mix(result, chromatic, strength * (0.35 + edgeMask * 0.55));
+        gl_FragColor = vec4(clamp(result, 0.0, 1.0), original.a);
+        return;
+    }
+
+    // Mode 5: Jantung Bergetar — sapuan radial yang kuat dan kontinu.
+    // Semua sampel membaca frame yang sama (spatial blur), bukan frame waktu berbeda.
+    if (uEffectMode > 4.5 && uEffectMode < 5.5) {
+        vec2 radial = vTextureCoord - vec2(0.5);
+        float radius = length(radial);
+        vec2 inward = radius > 0.0001 ? -radial / radius : vec2(0.0);
+        float power = clamp(uIntensity, 0.0, 1.0);
+        float lengthControl = clamp(uSoftFocus, 0.0, 1.0);
+        float speedControl = clamp(uWarmth, 0.0, 1.0);
+        float focusControl = clamp((uBlurRadius - 0.001) / 0.014, 0.0, 1.0);
+
+        // Slider Area Fokus: nilai tinggi menjaga area tengah lebih luas dan tegas.
+        float focusRadius = mix(0.30, 0.68, focusControl);
+        float edge = smoothstep(0.025, focusRadius, radius);
+
+        // Denyut mengatur panjang sapuan dengan gerakan halus, tanpa menggeser frame.
+        float beatRate = mix(1.2, 5.8, speedControl);
+        float beat = 0.5 + 0.5 * sin(uEffectTime * beatRate * 6.2831853);
+        float pulse = 0.72 + 0.28 * beat;
+
+        // Panjang sapuan lebih besar dan tetap responsif pada intensitas.
+        float streakLength = (0.035 + lengthControl * 0.235) * (0.22 + power * 0.78) * pulse * edge;
+
+        // 24 tap rapat dari titik tepi menuju pusat; akumulasi rata-rata menghindari siluet ganda.
+        vec3 streak = vec3(0.0);
+        float totalWeight = 0.0;
+        for (int i = 0; i < 24; i++) {
+            float t = (float(i) + 0.5) / 24.0;
+            float weight = 0.72 + 0.28 * (1.0 - t);
+            vec2 tapCoord = clamp(sampleCoord + inward * streakLength * t, 0.0, 1.0);
+            streak += texture2D(sTexture, tapCoord).rgb * weight;
+            totalWeight += weight;
+        }
+        streak /= max(totalWeight, 0.0001);
+
+        // Slider Kekuatan mengendalikan intensitas sapuan secara langsung.
+        float streakMix = edge * power * (0.72 + lengthControl * 0.25);
+        vec3 result = mix(original.rgb, streak, clamp(streakMix, 0.0, 0.98));
+        gl_FragColor = vec4(clamp(result, 0.0, 1.0), original.a);
+        return;
+    }
+
     // Mode 2: Cahaya Lembut. Diffusion veil yang menyatukan cahaya
     // dengan detail asli, bukan sekadar memberi tint warna.
-    if (uEffectMode > 1.5) {
+    if (uEffectMode > 1.5 && uEffectMode < 2.5) {
         vec3 softBase = mix(original.rgb, blurred, focus * 0.72);
         vec3 brightSource = max(blurred - vec3(0.28), vec3(0.0));
         brightSource = brightSource * brightSource * 2.0;

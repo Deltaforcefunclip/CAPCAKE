@@ -48,6 +48,13 @@ class OverlayVideoSelectionView(
     private var startCropRight = 0f
     private var startCropBottom = 0f
 
+    init {
+        // Memastikan Android mengirimkan ACTION_DOWN ke view ini walau
+        // permukaan TextureView overlay berada tepat di bawah bingkai seleksi.
+        isClickable = true
+        isFocusable = true
+    }
+
     fun setCropMode(enabled: Boolean) {
         cropMode = enabled
         mode = 0
@@ -62,12 +69,21 @@ class OverlayVideoSelectionView(
         // identik dengan bingkai overlay sebelum maupun sesudah crop.
         val preview = previewViewProvider(c)
         if (preview != null && preview.width > 0 && preview.height > 0) {
+            val useCrop = !cropMode
+            val visibleWidth = if (useCrop) (1f - c.cropLeft - c.cropRight).coerceIn(0.03f, 1f) else 1f
+            val visibleHeight = if (useCrop) (1f - c.cropTop - c.cropBottom).coerceIn(0.03f, 1f) else 1f
+            val localOffsetX = if (useCrop) (c.cropLeft - c.cropRight) * preview.width / 2f else 0f
+            val localOffsetY = if (useCrop) (c.cropTop - c.cropBottom) * preview.height / 2f else 0f
+            val scale = preview.scaleX.coerceIn(0.2f, 5f)
+            val radians = Math.toRadians(preview.rotation.toDouble())
+            val rotatedOffsetX = scale * (localOffsetX * kotlin.math.cos(radians) - localOffsetY * kotlin.math.sin(radians)).toFloat()
+            val rotatedOffsetY = scale * (localOffsetX * kotlin.math.sin(radians) + localOffsetY * kotlin.math.cos(radians)).toFloat()
             return G(
-                preview.left + preview.pivotX + preview.translationX,
-                preview.top + preview.pivotY + preview.translationY,
-                preview.width / 2f,
-                preview.height / 2f,
-                preview.scaleX.coerceIn(0.2f, 5f),
+                preview.left + preview.pivotX + preview.translationX + rotatedOffsetX,
+                preview.top + preview.pivotY + preview.translationY + rotatedOffsetY,
+                preview.width * visibleWidth / 2f,
+                preview.height * visibleHeight / 2f,
+                scale,
                 preview.rotation
             )
         }
@@ -80,9 +96,18 @@ class OverlayVideoSelectionView(
         val maxH = height.toFloat().coerceAtLeast(1f)
         val w: Float; val h: Float
         if (aspect >= maxW / maxH) { w = maxW; h = w / aspect } else { h = maxH; w = h * aspect }
+        val useCrop = !cropMode
+        val visibleWidth = if (useCrop) (1f - c.cropLeft - c.cropRight).coerceIn(0.03f, 1f) else 1f
+        val visibleHeight = if (useCrop) (1f - c.cropTop - c.cropBottom).coerceIn(0.03f, 1f) else 1f
+        val offsetX = if (useCrop) (c.cropLeft - c.cropRight) * w / 2f else 0f
+        val offsetY = if (useCrop) (c.cropTop - c.cropBottom) * h / 2f else 0f
+        val scale = c.transformScale.coerceIn(0.2f, 5f)
+        val radians = Math.toRadians(c.rotationDegrees.toDouble())
+        val rotatedX = scale * (offsetX * kotlin.math.cos(radians) - offsetY * kotlin.math.sin(radians)).toFloat()
+        val rotatedY = scale * (offsetX * kotlin.math.sin(radians) + offsetY * kotlin.math.cos(radians)).toFloat()
         return G(
-            width / 2f + c.transformX, height / 2f + c.transformY,
-            w / 2f, h / 2f, c.transformScale.coerceIn(0.2f, 5f), c.rotationDegrees
+            width / 2f + c.transformX + rotatedX, height / 2f + c.transformY + rotatedY,
+            w * visibleWidth / 2f, h * visibleHeight / 2f, scale, c.rotationDegrees
         )
     }
     private fun point(g: G, x: Float, y: Float): Pair<Float, Float> {

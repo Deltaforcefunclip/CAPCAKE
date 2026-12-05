@@ -25,6 +25,7 @@ import android.view.VelocityTracker
 import android.animation.ValueAnimator
 import android.view.animation.DecelerateInterpolator
 import android.view.View
+import android.view.ViewGroup
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -131,6 +132,16 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var player: ExoPlayer
     private lateinit var playerView: PlayerView
+    // Preview gambar timeline memakai ImageView mandiri, bukan ImageRenderer Media3.
+    private var mainStillImageView: ImageView? = null
+    private val mainStillImageExecutor = Executors.newSingleThreadExecutor()
+    private val mainStillImageCache = object : android.util.LruCache<String, Bitmap>(
+        (Runtime.getRuntime().maxMemory() / 8L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    ) {
+        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
+    }
+    private var requestedMainStillImageUri: String? = null
+    private var mainStillImageRequestId = 0
     // GL preview is isolated; the main player remains master clock/audio.
     private var glTransitionPreviewView: GlTransitionPreviewView? = null
     private var glTransitionPreviewSession: GlTransitionPreviewPlaybackSession? = null
@@ -144,11 +155,68 @@ class MainActivity : AppCompatActivity() {
         var lastMasterSpeed: Float = 1f,
         var effectSignature: String? = null,
         var chromaKeyEffect: ChromaKeyGlEffect? = null,
+        val dreamyPreviewState: DreamyPreviewState = DreamyPreviewState(),
         var lastChromaRefreshAtMs: Long = 0L,
+        var previewCropSignature: String? = null,
         var failed: Boolean = false
     )
     private val overlayPreviewSessions = linkedMapOf<String, OverlayPreviewSession>()
     private var overlayPreviewSuspendedForExport = false
+    private var mainPreviewSuspendedForExport = false
+    private var mainPreviewExportPositionMs = 0L
+
+    private fun suspendMainPreviewForExport() {
+        overlayPreviewSuspendedForExport = true
+        if (mainPreviewSuspendedForExport) {
+            clearOverlayPreviewSessions()
+            return
+        }
+        mainPreviewExportPositionMs = runCatching {
+            if (::timelineController.isInitialized) timelineController.positionMs
+            else currentTimelinePosition()
+        }.getOrDefault(0L).coerceAtLeast(0L)
+        if (::player.isInitialized) player.pause()
+        clearOverlayPreviewSessions()
+        if (::playerView.isInitialized) playerView.player = null
+        mainStillImageRequestId++
+        requestedMainStillImageUri = null
+        mainStillImageView?.apply {
+            setImageDrawable(null)
+            tag = null
+            visibility = View.GONE
+        }
+        mainStillImageCache.evictAll()
+        mainPreviewSuspendedForExport = true
+        recordPlaybackDiagnostic(
+            "EXPORT_PREVIEW_SUSPENDED position=${mainPreviewExportPositionMs}ms " +
+                "playerState=${if (::player.isInitialized) player.playbackState else -1} " +
+                "bitmapCacheBytes=${mainStillImageCache.size()}"
+        )
+    }
+
+    private fun restoreMainPreviewAfterExport() {
+        overlayPreviewSuspendedForExport = false
+        if (!mainPreviewSuspendedForExport) {
+            handler.post { syncOverlayVideoPreview() }
+            return
+        }
+        mainPreviewSuspendedForExport = false
+        if (::playerView.isInitialized && ::player.isInitialized) {
+            playerView.setKeepContentOnPlayerReset(true)
+            playerView.player = player
+        }
+        val restorePosition = mainPreviewExportPositionMs
+        recordPlaybackDiagnostic(
+            "EXPORT_PREVIEW_RESTORED position=${restorePosition}ms " +
+                "playerState=${if (::player.isInitialized) player.playbackState else -1}"
+        )
+        handler.post {
+            if (isFinishing || isDestroyed) return@post
+            if (::timelineController.isInitialized) syncMainTimelineImagePreview(restorePosition)
+            syncOverlayVideoPreview()
+        }
+    }
+
 
     // Urutan kelompok visual disimpan terpisah dari data clip/timeline.
     // Nilai awal: Effect di bawah Overlay, Text paling depan.
@@ -188,6 +256,65 @@ class MainActivity : AppCompatActivity() {
     private var textDragUndoSaved = false
     private var activeLayerGroup = "AUDIO"
     private val audioTrackViews = mutableMapOf<String, AudioTrackView>()
+    private val lockedTimelineLayers = linkedSetOf<String>()
+    private val timelineLayerLockButtons = mutableMapOf<String, View>()
+
+    private fun updateTimelineLayerLockPositions() {
+        if (!::timelineController.isInitialized) return
+        // Ikon mengikuti koordinat waktu nol pada seluruh track, sama seperti isi klip.
+        val x = -timelineController.offsetPx -
+            timelineController.viewportWidthPx / 2f - dp(38)
+        timelineLayerLockButtons.values.forEach { button ->
+            button.translationX = x
+        }
+    }
+    private fun layerLockKey(type: String, lane: String) = "$type#$lane"
+    private fun isTimelineLayerLocked(type: String, lane: String) = layerLockKey(type, lane) in lockedTimelineLayers
+
+    private fun createLayerLockRow(content: View, lockKey: String, heightPx: Int = -1): FrameLayout {
+        val row = FrameLayout(this)
+        row.addView(content, FrameLayout.LayoutParams(-1, heightPx))
+        val button = object : View(this) {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                val locked = lockKey in lockedTimelineLayers
+                paint.color = if (locked) Color.rgb(255, 65, 75) else Color.WHITE
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = dp(2).toFloat()
+                paint.strokeCap = Paint.Cap.ROUND
+                val cx = width / 2f
+                val cy = height / 2f
+                canvas.drawRoundRect(RectF(cx-dp(7), cy-dp(1), cx+dp(7), cy+dp(10)), dp(2).toFloat(), dp(2).toFloat(), paint)
+                val shackle = Path().apply {
+                    moveTo(cx-dp(5), cy-dp(1))
+                    lineTo(cx-dp(5), cy-dp(5))
+                    quadTo(cx-dp(5), cy-dp(11), cx, cy-dp(11))
+                    if (locked) {
+                        quadTo(cx+dp(5), cy-dp(11), cx+dp(5), cy-dp(5))
+                        lineTo(cx+dp(5), cy-dp(1))
+                    } else {
+                        quadTo(cx+dp(5), cy-dp(11), cx+dp(5), cy-dp(6))
+                    }
+                }
+                canvas.drawPath(shackle, paint)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(cx, cy+dp(4), dp(2).toFloat(), paint)
+            }
+        }.apply {
+            isClickable = true; isFocusable = true
+            contentDescription = if (lockKey in lockedTimelineLayers) "Buka kunci layer" else "Kunci layer"
+            setOnClickListener {
+                if (!lockedTimelineLayers.add(lockKey)) lockedTimelineLayers.remove(lockKey)
+                contentDescription = if (lockKey in lockedTimelineLayers) "Buka kunci layer" else "Kunci layer"
+                invalidate(); saveCurrentProject()
+            }
+        }
+        row.addView(button, FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER))
+        timelineLayerLockButtons[lockKey] = button
+        updateTimelineLayerLockPositions()
+        return row
+    }
     private val audioPlayers = mutableMapOf<String, ExoPlayer>()
     private val audioGainProcessors = mutableMapOf<String, GainAudioProcessor>()
     private var volumePreviewPlayer: ExoPlayer? = null
@@ -251,18 +378,39 @@ class MainActivity : AppCompatActivity() {
     )
     private var playbackGroups: List<PlaybackGroup> = emptyList()
 
-    // Jam playback virtual untuk bagian timeline setelah video utama berakhir.
+    // Posisi tail tetap aktif saat dijeda agar scrub manual tidak kembali ke posisi ExoPlayer.
+    private var isLayerTailPositionActive = false
     private var isLayerTailPlaying = false
     private var layerTailPositionMs = 0L
     private var layerTailStartedAtElapsedMs = 0L
+
+    private fun setLayerTailPreview(active: Boolean) {
+        if (::previewFrameContainer.isInitialized) {
+            // Background hitam menjadi dasar preview ketika playhead sudah melewati
+            // akhir video utama. Layer overlay tetap berada di atas background ini.
+            previewFrameContainer.setBackgroundColor(Color.BLACK)
+        }
+        if (::playerView.isInitialized) {
+            // Gunakan visibility, bukan alpha: SurfaceView milik ExoPlayer dapat
+            // tetap menampilkan buffer frame terakhir meskipun alpha dibuat 0.
+            // INVISIBLE mempertahankan ukuran/layout PlayerView tanpa membiarkan
+            // frame terakhir muncul atau berkedip selama scrubbing di area tail.
+            playerView.visibility = if (active) View.INVISIBLE else View.VISIBLE
+            playerView.alpha = 1f
+        }
+    }
 
     private fun startLayerTailPlayback() {
         val mainEnd = videoClipManager.durationMs
         val projectEnd = projectDurationMs()
         if (projectEnd <= mainEnd) return
+        player.pause()
+        player.playWhenReady = false
+        isLayerTailPositionActive = true
         isLayerTailPlaying = true
         layerTailPositionMs = layerTailPositionMs.coerceIn(mainEnd, projectEnd)
         layerTailStartedAtElapsedMs = SystemClock.elapsedRealtime()
+        setLayerTailPreview(true)
         handler.removeCallbacks(layerTailPlaybackRunnable)
         handler.post(layerTailPlaybackRunnable)
         updatePlayButton()
@@ -292,6 +440,9 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             if (!isLayerTailPlaying) return
             updateLayerTailPosition()
+            // Durasi controller harus selalu mengikuti ujung layer terjauh.
+            // Tanpa sinkronisasi ini setPosition/xToTime terjepit di akhir video utama.
+            timelineController.setDuration(projectDurationMs())
             timelineController.setPosition(layerTailPositionMs)
             updateTime()
             syncAudioPlayback()
@@ -347,9 +498,16 @@ class MainActivity : AppCompatActivity() {
             initializedTimestampMs: Long,
             initializationDurationMs: Long
         ) {
+            val eventIndex = eventTime.windowIndex
+            val activeIndex = if (::player.isInitialized) player.currentMediaItemIndex else eventIndex
             recordPlaybackDiagnostic(
-                "DECODER_INIT item=${eventTime.windowIndex} name=$decoderName duration=${initializationDurationMs}ms"
+                "DECODER_INIT item=$eventIndex active=$activeIndex " +
+                    "name=$decoderName duration=${initializationDurationMs}ms " +
+                    "eventGroup={${diagnosticClipLabel(eventIndex)}} activeGroup={${diagnosticClipLabel(activeIndex)}}"
             )
+            // Jangan sembunyikan exo_image saat decoder baru diinisialisasi.
+            // ImageRenderer masih dapat menjadi satu-satunya output visual sampai
+            // frame video benar-benar diterima oleh PlayerView.
         }
 
         override fun onVideoDecoderReleased(
@@ -383,6 +541,13 @@ class MainActivity : AppCompatActivity() {
                 (SystemClock.elapsedRealtime() - lastTransitionElapsedMs).toString() + "ms after transition"
             } else {
                 "no matching transition timestamp"
+            }
+            if (groupIsVideo(index) && ::playerView.isInitialized) {
+                // Media3 PlayerView menampilkan still image pada exo_image di atas TextureView.
+                // Pada sebagian transisi ImageRenderer -> video, ImageView itu tidak tersembunyi
+                // otomatis sehingga frame video berjalan di belakang gambar yang lama.
+                hidePreviewStillImage("first-video-frame", index)
+                playerView.setKeepContentOnPlayerReset(true)
             }
             recordPlaybackDiagnostic(
                 "FIRST_FRAME item=$index (${diagnosticClipLabel(index)}) $transitionDelay"
@@ -545,12 +710,18 @@ class MainActivity : AppCompatActivity() {
             if (::timeLabel.isInitialized) {
                 // Fallback polling: beberapa jalur playlist/decoder dapat mencapai ENDED
                 // tanpa callback state yang tertangkap oleh listener utama.
-                if (player.playbackState == Player.STATE_ENDED &&
-                    projectDurationMs() > videoClipManager.durationMs && !isLayerTailPlaying) {
-                    layerTailPositionMs = videoClipManager.durationMs
+                val mainEnd = videoClipManager.durationMs
+                val projectEnd = projectDurationMs()
+                val reachedMainEnd =
+                    (player.playbackState == Player.STATE_ENDED && player.playWhenReady) ||
+                    (player.isPlaying && mainEnd > 0L &&
+                        currentTimelinePosition() >= mainEnd)
+                if (reachedMainEnd && projectEnd > mainEnd && !isLayerTailPlaying &&
+                    (!isLayerTailPositionActive || layerTailPositionMs < projectEnd)) {
+                    layerTailPositionMs = mainEnd
                     recordPlaybackDiagnostic(
-                        "LAYER_TAIL_START source=playbackUpdater mainEnd=${videoClipManager.durationMs}ms " +
-                            "projectEnd=${projectDurationMs()}ms"
+                        "LAYER_TAIL_START source=playbackUpdater mainEnd=${mainEnd}ms " +
+                            "projectEnd=${projectEnd}ms state=${player.playbackState}"
                     )
                     startLayerTailPlayback()
                 }
@@ -643,14 +814,130 @@ class MainActivity : AppCompatActivity() {
 
                 saveProjects()
                 openEditor()
-                loadVideo(uri)
+                if (isOverlayImageUri(uri)) addVideoClip(uri) else loadVideo(uri)
             }
         }
 
-    // Picker khusus untuk menambahkan klip video baru ke main timeline.
+    // Picker khusus untuk menambahkan klip video atau gambar baru ke main timeline.
     // Log dan notifikasi sementara memastikan callback hasil picker benar-benar terpanggil.
     private val pickOverlayVideo = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) addOverlayVideoClip(uri)
+    }
+
+    // Hasil unduhan Picsart kembali sebagai klip overlay melalui Activity Result.
+    private val picsartBackgroundResult =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val uri = result.data?.data
+            if (result.resultCode == RESULT_OK && uri != null) {
+                // Impor hasil Picsart sebagai overlay biasa. Chroma Key tetap
+                // sepenuhnya manual melalui menu Chroma Key, sesuai pilihan pengguna.
+                addOverlayVideoClip(uri)
+                saveCurrentProject()
+                syncOverlayVideoPreview()
+                showPreviewNotice("sukses di terapkan")
+            }
+        }
+
+    private var previewNoticeView: TextView? = null
+    private var previewNoticeRunnable: Runnable? = null
+
+    private fun showPreviewNotice(message: String, durationMs: Long = 2200L) {
+        if (!::previewFrameContainer.isInitialized) {
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+            return
+        }
+        runOnUiThread {
+            previewNoticeRunnable?.let { handler.removeCallbacks(it) }
+            val notice = previewNoticeView ?: TextView(this).apply {
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setPadding(dp(18), dp(11), dp(18), dp(11))
+                elevation = dp(12).toFloat()
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.rgb(28, 31, 32))
+                    setStroke(dp(1), Color.rgb(24, 213, 138))
+                    cornerRadius = dp(22).toFloat()
+                }
+                alpha = 0f
+                translationY = -dp(8).toFloat()
+                previewFrameContainer.addView(
+                    this,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                    ).apply {
+                        topMargin = dp(22)
+                        marginStart = dp(16)
+                        marginEnd = dp(16)
+                    }
+                )
+                previewNoticeView = this
+            }
+            notice.text = message
+            notice.animate().cancel()
+            notice.visibility = View.VISIBLE
+            notice.animate().alpha(1f).translationY(0f).setDuration(180L).start()
+            if (durationMs > 0L) {
+                val dismiss = Runnable { hidePreviewNotice() }
+                previewNoticeRunnable = dismiss
+                handler.postDelayed(dismiss, durationMs)
+            }
+        }
+    }
+
+    private fun hidePreviewNotice() {
+        if (!::previewFrameContainer.isInitialized) return
+        runOnUiThread {
+            previewNoticeRunnable?.let { handler.removeCallbacks(it) }
+            previewNoticeRunnable = null
+            previewNoticeView?.animate()?.alpha(0f)?.translationY(-dp(8).toFloat())
+                ?.setDuration(150L)?.withEndAction {
+                    previewNoticeView?.visibility = View.GONE
+                }?.start()
+        }
+    }
+
+    private fun openPicsartBackgroundRemover() {
+        val selectedId = selectedOverlayVideoClipId
+        if (selectedId == null) {
+            showMessage("Pilih klip overlay terlebih dahulu.")
+            return
+        }
+        val selectedClip = overlayVideoClips.firstOrNull { it.id == selectedId }
+        if (selectedClip == null) {
+            showMessage("Klip overlay yang dipilih tidak ditemukan.")
+            return
+        }
+        if (selectedClip.isImage) {
+            showMessage("GS hanya mendukung klip video, bukan gambar.")
+            return
+        }
+
+        // Render dari snapshot agar perubahan timeline saat proses berjalan tidak
+        // mengubah sumber/durasi yang sedang disiapkan untuk Picsart.
+        val clipSnapshot = selectedClip.copy()
+        showPreviewNotice("Merender klip overlay…", durationMs = 0L)
+        PicsartOverlayClipRenderer.render(
+            context = this,
+            clip = clipSnapshot,
+            onCompleted = { renderedUri ->
+                if (isFinishing || isDestroyed) return@render
+                hidePreviewNotice()
+                val intent = android.content.Intent(this, PicsartBackgroundActivity::class.java).apply {
+                    putExtra(PicsartBackgroundActivity.EXTRA_PRESELECTED_VIDEO_URI, renderedUri.toString())
+                    addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                picsartBackgroundResult.launch(intent)
+            },
+            onError = { message ->
+                if (isFinishing || isDestroyed) return@render
+                hidePreviewNotice()
+                showPreviewNotice("Gagal merender klip: $message")
+            }
+        )
     }
 
     private val pickAdditionalVideo =
@@ -659,7 +946,6 @@ class MainActivity : AppCompatActivity() {
             if (uri == null) {
                 Toast.makeText(this, "Pemilih video ditutup tanpa mengirim file.", Toast.LENGTH_LONG).show()
             } else {
-                Toast.makeText(this, "File diterima, sedang memasukkan ke timeline…", Toast.LENGTH_SHORT).show()
                 try {
                     addVideoClip(uri)
                 } catch (error: Exception) {
@@ -683,13 +969,13 @@ class MainActivity : AppCompatActivity() {
 
     private val pickAudio =
         registerForActivityResult(
-            ActivityResultContracts.OpenDocument()
-        ) { uri ->
+            ActivityResultContracts.OpenMultipleDocuments()
+        ) { uris ->
             val category = pendingLibraryCategory
             pendingLibraryCategory = null
-            if (uri != null && category != null) {
-                // Penyalinan file dilakukan di background; dialog baru dibuka setelah selesai.
-                saveAudioToLibrary(uri, category)
+            if (uris.isNotEmpty() && category != null) {
+                // Semua file disalin berurutan di background; tidak ada yang masuk ke timeline.
+                saveAudioFilesToLibrary(uris, category)
             }
         }
 
@@ -722,7 +1008,9 @@ class MainActivity : AppCompatActivity() {
                         "PLAYER_STATE state=$state playWhenReady=$playWhenReady isPlaying=$isPlaying " +
                             "item=$currentMediaItemIndex position=${currentPosition}ms"
                     )
-                    if (state == Player.STATE_ENDED && projectDurationMs() > videoClipManager.durationMs && !isLayerTailPlaying) {
+                    if (state == Player.STATE_ENDED && playWhenReady &&
+                        projectDurationMs() > videoClipManager.durationMs && !isLayerTailPlaying &&
+                        (!isLayerTailPositionActive || layerTailPositionMs < projectDurationMs())) {
                         layerTailPositionMs = videoClipManager.durationMs
                         recordPlaybackDiagnostic(
                             "LAYER_TAIL_START source=stateCallback mainEnd=${videoClipManager.durationMs}ms " +
@@ -924,7 +1212,8 @@ class MainActivity : AppCompatActivity() {
 
         newButton.setOnClickListener {
             isCreatingProject = true
-            pickVideo.launch(arrayOf("video/*"))
+            // Project baru boleh dimulai dari video maupun gambar diam.
+            pickVideo.launch(arrayOf("video/*", "image/*"))
         }
 
         root.addView(newButton, LinearLayout.LayoutParams(-1, dp(52)))
@@ -1010,6 +1299,7 @@ class MainActivity : AppCompatActivity() {
                     .remove("text_timeline_${project.id}")
                     .remove("effect_timeline_${project.id}")
                     .remove("overlay_video_timeline_${project.id}")
+                    .remove("timeline_layer_locks_${project.id}")
                     .apply()
 
                 saveProjects()
@@ -1079,6 +1369,9 @@ class MainActivity : AppCompatActivity() {
     private fun openProject(project: VideoProject) {
 
         currentProject = project
+        lockedTimelineLayers.clear()
+        prefs.getString("timeline_layer_locks_${project.id}", null)?.split(",")
+            ?.filter { it.isNotBlank() }?.let { lockedTimelineLayers.addAll(it) }
 
         // Audio clip belum disimpan ke data project.
         audioClipManager.clear()
@@ -1127,7 +1420,22 @@ class MainActivity : AppCompatActivity() {
             videoSelected = false
 
             openEditor()
-            loadVideo(uri)
+            if (isOverlayImageUri(uri)) {
+                // Project gambar tidak memiliki metadata durasi video.
+                if (videoClipManager.clips.isEmpty()) {
+                    addVideoClip(uri)
+                } else {
+                    timeline.setDuration(projectDurationMs(), project.position.coerceIn(0L, projectDurationMs()))
+                    videoClipManager.clips.asSequence().filter { it.isImage }
+                        .map { it.sourceUri }.distinct()
+                        .forEach { imageUri -> timeline.loadImageThumbnail(Uri.parse(imageUri)) }
+                    player.setMediaItems(buildEditedVideoItems())
+                    player.prepare()
+                    player.seekTo(0, project.position.coerceIn(0L, projectDurationMs()))
+                }
+            } else {
+                loadVideo(uri)
+            }
 
         } catch (_: Exception) {
 
@@ -1210,39 +1518,59 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
     }
 
-    private fun saveAudioToLibrary(uri: Uri, category: String) {
+    private fun saveAudioFilesToLibrary(uris: List<Uri>, category: String) {
         audioLibraryExecutor.execute {
-            var errorMessage: String? = null
-            try {
-                val displayName = contentResolver.query(
-                    uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
-                } ?: "Audio_${System.currentTimeMillis()}"
-                val safeName = displayName.filterNot { ch ->
-                    ch == 92.toChar() || ch == '/' || ch == ':' || ch == '*' ||
-                        ch == '?' || ch == 34.toChar() || ch == '<' || ch == '>' || ch == '|'
-                }.ifBlank { "Audio_${System.currentTimeMillis()}" }
-                val dot = safeName.lastIndexOf('.')
-                val base = if (dot > 0) safeName.substring(0, dot) else safeName
-                val ext = if (dot > 0) safeName.substring(dot) else ""
-                var destination = File(audioLibraryDirectory(category), safeName)
-                var index = 1
-                while (destination.exists()) {
-                    destination = File(audioLibraryDirectory(category), "${base}_${index++}${ext}")
+            var savedCount = 0
+            val failures = mutableListOf<String>()
+            val directory = audioLibraryDirectory(category)
+            if (!directory.exists() && !directory.mkdirs()) {
+                failures.add("Folder koleksi tidak dapat dibuat.")
+            } else {
+                uris.forEachIndexed { index, uri ->
+                    try {
+                        val displayName = contentResolver.query(
+                            uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null
+                        )?.use { cursor ->
+                            if (cursor.moveToFirst()) cursor.getString(0) else null
+                        } ?: "Audio_${System.currentTimeMillis()}_${index + 1}"
+
+                        val safeName = displayName.filterNot { ch ->
+                            ch == 92.toChar() || ch == '/' || ch == ':' || ch == '*' ||
+                                ch == '?' || ch == 34.toChar() || ch == '<' || ch == '>' || ch == '|'
+                        }.ifBlank { "Audio_${System.currentTimeMillis()}_${index + 1}" }
+                        val dot = safeName.lastIndexOf('.')
+                        val base = if (dot > 0) safeName.substring(0, dot) else safeName
+                        val ext = if (dot > 0) safeName.substring(dot) else ""
+                        var destination = File(directory, safeName)
+                        var suffix = 1
+                        while (destination.exists()) {
+                            destination = File(directory, "${base}_${suffix++}${ext}")
+                        }
+
+                        contentResolver.openInputStream(uri)?.use { input ->
+                            destination.outputStream().use { output -> input.copyTo(output) }
+                        } ?: throw IllegalStateException("File tidak dapat dibaca.")
+                        savedCount++
+                    } catch (e: Exception) {
+                        failures.add(e.message ?: "file ke-${index + 1} gagal disalin")
+                    }
                 }
-                contentResolver.openInputStream(uri)?.use { input ->
-                    destination.outputStream().use { output -> input.copyTo(output) }
-                } ?: throw IllegalStateException("Tidak dapat membaca file.")
-            } catch (e: Exception) {
-                errorMessage = e.message ?: "file tidak terbaca"
             }
 
             runOnUiThread {
-                if (errorMessage == null) {
+                if (savedCount > 0) {
                     showAudioLibrary(category)
+                    val categoryName = if (category == "sound_effect") "Sound Effect" else "Music"
+                    val message = if (failures.isEmpty()) {
+                        "$savedCount file berhasil ditambahkan ke $categoryName."
+                    } else {
+                        "$savedCount file berhasil ditambahkan, ${failures.size} gagal."
+                    }
+                    showMessage(message)
                 } else {
-                    showMessage("Gagal menyimpan audio: $errorMessage")
+                    showMessage("Tidak ada file yang berhasil ditambahkan" +
+                        (failures.firstOrNull()?.let { ": $it" } ?: "."))
+                    showAudioLibrary(category)
                 }
             }
         }
@@ -1256,7 +1584,7 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.BLACK)
         }
         val addButton = TextView(this).apply {
-            text = "＋  Tambah"
+            text = "＋  Tambah Audio"
             textSize = 16f
             setTextColor(green)
             gravity = Gravity.CENTER
@@ -1321,7 +1649,7 @@ class MainActivity : AppCompatActivity() {
                 ?: emptyList()
             if (files.isEmpty()) {
                 list.addView(TextView(this).apply {
-                    text = "Belum ada audio. Tekan + Tambah untuk memasukkan file."
+                    text = "Belum ada audio. Tekan + Tambah Audio untuk memilih satu atau banyak file."
                     textSize = 13f
                     setTextColor(Color.LTGRAY)
                     gravity = Gravity.CENTER
@@ -1584,7 +1912,8 @@ class MainActivity : AppCompatActivity() {
             )
         } catch (_: Exception) {}
 
-        val durationMs = try {
+        val isImage = isOverlayImageUri(uri)
+        val durationMs = if (isImage) 5_000L else try {
             readVideoDurationMs(uri)
         } catch (error: Exception) {
             android.util.Log.e("CAPCAKE_IMPORT", "Gagal membaca durasi video", error)
@@ -1604,7 +1933,9 @@ class MainActivity : AppCompatActivity() {
         val clip = VideoClip(
             sourceUri = uri.toString(),
             sourceStartMs = 0L,
-            durationMs = durationMs
+            durationMs = durationMs,
+            sourceDurationMs = durationMs,
+            isImage = isImage
         )
 
         try {
@@ -1636,13 +1967,14 @@ class MainActivity : AppCompatActivity() {
             }
 
             try {
-                timeline.loadThumbnails(uri, durationMs)
+                if (isImage) timeline.loadImageThumbnail(uri)
+                else timeline.loadThumbnails(uri, durationMs)
             } catch (error: Exception) {
-                android.util.Log.e("CAPCAKE_IMPORT", "Gagal memuat thumbnail video", error)
+                android.util.Log.e("CAPCAKE_IMPORT", "Gagal memuat thumbnail media", error)
             }
 
             updateToolMenu()
-            Toast.makeText(this, "Video berhasil ditambahkan ke timeline.", Toast.LENGTH_SHORT).show()
+            showMessage(if (isImage) "Gambar ditambahkan ke timeline utama (5 detik)." else "Video ditambahkan ke timeline utama.")
         } catch (error: Exception) {
             android.util.Log.e("CAPCAKE_IMPORT", "Impor video gagal", error)
             showMessage("Impor gagal: ${error.localizedMessage ?: error.javaClass.simpleName}")
@@ -1730,6 +2062,15 @@ class MainActivity : AppCompatActivity() {
             playerView,
             FrameLayout.LayoutParams(-1, -1)
         )
+        // Layer gambar mandiri: di atas PlayerView, di bawah GL dan overlay editor.
+        mainStillImageView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        previewFrame.addView(mainStillImageView, FrameLayout.LayoutParams(-1, -1))
         // Dedicated GL surface above the main video; editor overlays are added later.
         glTransitionPreviewView = GlTransitionPreviewView(this).apply {
             setZOrderMediaOverlay(true)
@@ -2105,7 +2446,11 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onGestureEnd = { saveCurrentProject() }
-        ).apply { elevation = dp(18).toFloat() }
+        ).apply {
+            elevation = dp(24).toFloat()
+            isClickable = true
+            isFocusable = true
+        }
         previewFrame.addView(overlaySelectionOverlay, FrameLayout.LayoutParams(-1, -1))
         setupPreviewTransformGesture(ratioOverlay)
         applyPreviewTransform()
@@ -2121,12 +2466,31 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(-1, previewSize)
         )
 
+        // Floating timeline panel: controls + time + all layer tracks move as one unit.
+        val floatingTimelinePanel = FrameLayout(this).apply {
+            setBackgroundColor(bg)
+            elevation = dp(28).toFloat()
+        }
+        val floatingTimelineContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(bg)
+        }
+        floatingTimelinePanel.addView(
+            floatingTimelineContent,
+            FrameLayout.LayoutParams(-1, -1)
+        )
+
         // PLAYBACK CONTROLS
 
-        val controls = LinearLayout(this).apply {
+        val controls = FrameLayout(this)
+        val centeredControlsRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER
             orientation = LinearLayout.HORIZONTAL
         }
+        controls.addView(
+            centeredControlsRow,
+            FrameLayout.LayoutParams(-1, -1)
+        )
 
         val undoButton = button("↶").apply {
             textSize = 27f
@@ -2134,6 +2498,55 @@ class MainActivity : AppCompatActivity() {
         }
 
         undoButton.setOnClickListener { undoTimelineEdit() }
+
+        val moveTimelineButton = button("↕").apply {
+            textSize = 20f
+            setPadding(dp(4), dp(5), dp(4), dp(5))
+            contentDescription = "Geser panel timeline ke atas"
+        }
+
+        var panelDragStartY = 0f
+        var panelStartTranslationY = 0f
+        var panelDragMoved = false
+        moveTimelineButton.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    panelDragStartY = event.rawY
+                    panelStartTranslationY = floatingTimelinePanel.translationY
+                    panelDragMoved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val deltaY = event.rawY - panelDragStartY
+                    if (kotlin.math.abs(deltaY) > dp(3)) panelDragMoved = true
+                    if (panelDragMoved) {
+                        // Panel berhenti tepat di bawah top bar; area preview tetap menjadi batas atas.
+                        val previewTop = dp(27 + 48)
+                        val topLimit = (floatingTimelinePanel.top - previewTop).coerceAtLeast(0)
+                        floatingTimelinePanel.translationY =
+                            (panelStartTranslationY + deltaY).coerceIn(-topLimit.toFloat(), 0f)
+
+                        // Pertahankan sisi bawah panel pada batas menu utama.
+                        // Ruang hitam yang terbuka menjadi area kosong timeline:
+                        // playhead memanjang dan gesture tap/pan tetap ditangani audioTimelineFrame.
+                        val expandedBy = (-floatingTimelinePanel.translationY).toInt().coerceAtLeast(0)
+                        floatingTimelinePanel.layoutParams = floatingTimelinePanel.layoutParams.apply {
+                            height = dp(321) + expandedBy
+                        }
+                        audioTimelineFrame.layoutParams = audioTimelineFrame.layoutParams.apply {
+                            height = dp(136) + expandedBy
+                        }
+                        floatingTimelinePanel.requestLayout()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!panelDragMoved) moveTimelineButton.performClick()
+                    true
+                }
+                else -> true
+            }
+        }
 
         val backButton = button("−1m").apply {
             textSize = 17f
@@ -2164,7 +2577,7 @@ class MainActivity : AppCompatActivity() {
             clearAudioTrackSelection()
             if (::thisTextTracksContainer.isInitialized) {
                 for (i in 0 until thisTextTracksContainer.childCount) {
-                    (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(null)
+                    ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(null)
                 }
             }
             playerView.foreground = null
@@ -2207,7 +2620,7 @@ class MainActivity : AppCompatActivity() {
         // Lebar setiap tombol dibuat tetap. Simbol Play/Pause memiliki lebar glyph
         // berbeda, tetapi tidak boleh menggeser tombol lain saat status berubah.
         fun addFixedControl(view: View, widthDp: Int) {
-            controls.addView(
+            centeredControlsRow.addView(
                 view,
                 LinearLayout.LayoutParams(dp(widthDp), dp(52)).apply {
                     marginStart = dp(2)
@@ -2220,10 +2633,11 @@ class MainActivity : AppCompatActivity() {
         addFixedControl(playButton, 64)
         addFixedControl(forwardButton, 58)
         addFixedControl(redoButton, 48)
-
-        root.addView(
-            controls,
-            LinearLayout.LayoutParams(-1, dp(58))
+        controls.addView(
+            moveTimelineButton,
+            FrameLayout.LayoutParams(dp(40), dp(52), Gravity.CENTER_VERTICAL or Gravity.END).apply {
+                marginEnd = dp(8)
+            }
         )
 
         // TIME
@@ -2235,16 +2649,34 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
         }
 
-        root.addView(
+        floatingTimelineContent.addView(
             timeLabel,
             LinearLayout.LayoutParams(-1, dp(27))
+        )
+
+        floatingTimelineContent.addView(
+            controls,
+            LinearLayout.LayoutParams(-1, dp(58))
         )
 
         // =====================================
         // SHARED TIMELINE
         // =====================================
 
-        timelineController = SharedTimelineController()
+        val timelineProjectId = currentProject?.id ?: "default"
+        timelineController = SharedTimelineController().apply {
+            // Simpan tingkat renggang/rapat timeline per project.
+            pixelsPerMs = prefs.getFloat(
+                "timeline_zoom_$timelineProjectId", 0.0005f
+            ).takeIf { it.isFinite() && it > 0f }?.coerceIn(0.00005f, 0.05f) ?: 0.0005f
+            onZoomChanged = { zoom ->
+                currentProject?.let { project ->
+                    prefs.edit()
+                        .putFloat("timeline_zoom_" + project.id, zoom)
+                        .apply()
+                }
+            }
+        }
 
         // DYNAMIC AUDIO TRACKS CONTAINER
         audioTracksContainer = LinearLayout(this).apply {
@@ -2314,12 +2746,12 @@ class MainActivity : AppCompatActivity() {
                 selectedEffectClipId = null
                 if (::thisEffectTracksContainer.isInitialized) {
                     for (i in 0 until thisEffectTracksContainer.childCount) {
-                        (thisEffectTracksContainer.getChildAt(i) as? EffectTrackView)?.select(null)
+                        ((thisEffectTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? EffectTrackView)?.select(null)
                     }
                 }
                 if (::thisTextTracksContainer.isInitialized) {
                     for (i in 0 until thisTextTracksContainer.childCount) {
-                        (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(null)
+                        ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(null)
                     }
                 }
                 selectedVideoClipId = tappedClip?.id
@@ -2351,6 +2783,7 @@ class MainActivity : AppCompatActivity() {
                 updateToolMenu()
             },
             onViewportChanged = {
+                updateTimelineLayerLockPositions()
                 audioTrackViews.values.forEach { it.invalidate() }
                 invalidateTextTrackViews()
                 invalidateEffectTrackViews()
@@ -2371,12 +2804,12 @@ class MainActivity : AppCompatActivity() {
                     selectedEffectClipId = null
                     if (::thisTextTracksContainer.isInitialized) {
                         for (i in 0 until thisTextTracksContainer.childCount) {
-                            (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(null)
+                            ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(null)
                         }
                     }
                     if (::thisEffectTracksContainer.isInitialized) {
                         for (i in 0 until thisEffectTracksContainer.childCount) {
-                            (thisEffectTracksContainer.getChildAt(i) as? EffectTrackView)?.select(null)
+                            ((thisEffectTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? EffectTrackView)?.select(null)
                         }
                     }
                     videoSelected = true
@@ -2451,13 +2884,15 @@ class MainActivity : AppCompatActivity() {
         }
         timelineFrame.addView(importVideoButton, importButtonParams)
         importVideoButton.setOnClickListener {
-            pickAdditionalVideo.launch(arrayOf("video/*"))
+            pickAdditionalVideo.launch(arrayOf("video/*", "image/*"))
         }
 
-        root.addView(
+        // Main video timeline follows playback controls and time display.
+        floatingTimelineContent.addView(
             timelineFrame,
             LinearLayout.LayoutParams(-1, dp(100))
         )
+
 
         // Area kosong di bawah layer mendukung drag langsung dan momentum seperti galeri.
         audioTimelineFrame = object : FrameLayout(this) {
@@ -2502,6 +2937,9 @@ class MainActivity : AppCompatActivity() {
 
             private fun applyPanDelta(deltaX: Float) {
                 if (deltaX == 0f) return
+                // Perbarui batas scroll sebelum xToTime; durasi bisa lebih panjang
+                // karena klip layer, bukan hanya karena video utama.
+                timelineController.setDuration(projectDurationMs())
                 timelineController.offsetPx -= deltaX
                 timelineController.clampOffset()
                 viewInvalidateOverlayTracks()
@@ -2632,12 +3070,12 @@ class MainActivity : AppCompatActivity() {
                                 clearAudioTrackSelection()
                                 if (::thisTextTracksContainer.isInitialized) {
                                     for (i in 0 until thisTextTracksContainer.childCount) {
-                                        (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(null)
+                                        ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(null)
                                     }
                                 }
                                 if (::thisEffectTracksContainer.isInitialized) {
                                     for (i in 0 until thisEffectTracksContainer.childCount) {
-                                        (thisEffectTracksContainer.getChildAt(i) as? EffectTrackView)?.select(null)
+                                        ((thisEffectTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? EffectTrackView)?.select(null)
                                     }
                                 }
                                 playerView.foreground = null
@@ -2707,9 +3145,15 @@ class MainActivity : AppCompatActivity() {
             audioPlayheadLine,
             FrameLayout.LayoutParams(dp(3), -1, Gravity.TOP or Gravity.CENTER_HORIZONTAL)
         )
-        root.addView(
+        floatingTimelineContent.addView(
             audioTimelineFrame,
             LinearLayout.LayoutParams(-1, dp(136))
+        )
+        // Spacer mempertahankan posisi menu utama; panel timeline ditampilkan
+        // sebagai overlay terpisah agar perubahan tinggi tidak mendorong menu.
+        root.addView(
+            View(this),
+            LinearLayout.LayoutParams(-1, dp(321))
         )
 
         refreshAudioTracks()
@@ -2723,7 +3167,9 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(10), dp(6), dp(10), dp(6))
             setBackgroundColor(Color.rgb(15, 15, 15))
             visibility = View.GONE
-            elevation = dp(12).toFloat()
+            // Harus berada di atas floatingTimelinePanel (elevation 28dp),
+            // agar panel font tetap terlihat dan menerima sentuhan.
+            elevation = dp(36).toFloat()
         }
 
         // BOTTOM TOOLS / MENU UTAMA
@@ -2744,6 +3190,14 @@ class MainActivity : AppCompatActivity() {
         editorOverlayRoot = FrameLayout(this)
         editorOverlayRoot.addView(root, FrameLayout.LayoutParams(-1, -1))
         editorOverlayRoot.addView(
+            floatingTimelinePanel,
+            FrameLayout.LayoutParams(-1, dp(321), Gravity.TOP).apply {
+                // Preview dimulai setelah header atas (27dp + 48dp).
+                // Panel harus dimulai tepat di bawah preview, bukan menumpanginya.
+                topMargin = previewSize + dp(27 + 48)
+            }
+        )
+        editorOverlayRoot.addView(
             fontPickerPanel,
             FrameLayout.LayoutParams(-1, dp(420), Gravity.TOP)
         )
@@ -2752,7 +3206,8 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(8), dp(6), dp(8), dp(6))
             setBackgroundColor(Color.rgb(15, 15, 15))
             visibility = View.GONE
-            elevation = dp(14).toFloat()
+            // Preset teks juga harus berada di atas floatingTimelinePanel.
+            elevation = dp(38).toFloat()
         }
         editorOverlayRoot.addView(
             presetTextPanel,
@@ -2828,6 +3283,10 @@ class MainActivity : AppCompatActivity() {
                 savedPosition.coerceIn(0L, projectDurationMs())
             )
             timeline.loadThumbnails(uri, sourceDuration)
+            // Still-image thumbnails must be rebuilt after reopening a saved project.
+            videoClipManager.clips.asSequence().filter { it.isImage }
+                .map { it.sourceUri }.distinct()
+                .forEach { imageUri -> timeline.loadImageThumbnail(Uri.parse(imageUri)) }
 
             recordPlaybackDiagnostic(
                 "PLAYLIST_REPLACE source=loadVideo:initial-edited-list isPlaying=${player.isPlaying} " +
@@ -2885,12 +3344,56 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                // Simpan item sebelumnya sebelum indeks transisi diperbarui.
+                // Perpindahan ImageRenderer -> video memerlukan re-attach output
+                // TextureView agar decoder berikutnya mendapat surface aktif.
+                val previousItemIndex = lastTransitionItemIndex
+                val activeItemIndex = player.currentMediaItemIndex
+                val previousWasImage = playbackGroups.getOrNull(previousItemIndex)
+                    ?.clips?.firstOrNull()?.isImage == true
+                val enteringVideoAfterImage = previousWasImage && groupIsVideo(activeItemIndex)
+
                 lastTransitionElapsedMs = SystemClock.elapsedRealtime()
-                lastTransitionItemIndex = player.currentMediaItemIndex
+                lastTransitionItemIndex = activeItemIndex
                 recordPlaybackDiagnostic(
                     "TRANSITION item=$lastTransitionItemIndex reason=$reason " +
-                        diagnosticClipLabel(lastTransitionItemIndex)
+                        diagnosticClipLabel(lastTransitionItemIndex) +
+                        " previous=$previousItemIndex previousImage=$previousWasImage"
                 )
+                if (::playerView.isInitialized && groupIsVideo(lastTransitionItemIndex)) {
+                    // Item video sudah menjadi item aktif. Tutup layer gambar mandiri
+                    // secara langsung; jangan bergantung pada posisi controller timeline
+                    // yang mungkin masih tertinggal di batas akhir klip gambar.
+                    hideMainTimelineImagePreview("media-item-transition-video")
+                    playerView.setKeepContentOnPlayerReset(true)
+
+                    if (enteringVideoAfterImage) {
+                        val expectedItem = activeItemIndex
+                        playerView.post {
+                            if (isFinishing || isDestroyed ||
+                                player.currentMediaItemIndex != expectedItem ||
+                                !groupIsVideo(expectedItem)
+                            ) return@post
+
+                            // Lepas lalu pasang kembali PlayerView ke player yang sama.
+                            // Ini memaksa Media3 mengirim ulang TextureView sebagai output
+                            // video setelah ImageRenderer mengambil alih preview gambar.
+                            playerView.player = null
+                            playerView.player = player
+                            playerView.setKeepContentOnPlayerReset(true)
+                            val surface = playerView.videoSurfaceView
+                            recordPlaybackDiagnostic(
+                                "VIDEO_SURFACE_REATTACH item=$expectedItem " +
+                                    "surface=${surface?.javaClass?.simpleName ?: "missing"} " +
+                                    "visibility=${surface?.visibility ?: -1} " +
+                                    "alpha=${surface?.alpha ?: -1f} " +
+                                    "state=${player.playbackState} position=${player.currentPosition}ms"
+                            )
+                        }
+                    }
+                } else if (::timelineController.isInitialized) {
+                    syncMainTimelineImagePreview(currentTimelinePosition())
+                }
                 syncVideoClipProperties()
             }
 
@@ -3066,7 +3569,8 @@ class MainActivity : AppCompatActivity() {
                 .setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
                         .setStartPositionMs(clip.sourceStartMs.coerceAtLeast(0L))
-                        .setEndPositionMs((clip.sourceStartMs + clip.durationMs).coerceAtLeast(clip.sourceStartMs + 1L))
+                        .setEndPositionMs((clip.sourceStartMs + clip.durationMs)
+                                            .coerceAtLeast(clip.sourceStartMs + 1L))
                         .build()
                 )
                 .build()
@@ -3159,7 +3663,7 @@ class MainActivity : AppCompatActivity() {
         val groups = mutableListOf<PlaybackGroup>()
 
         for (clip in videoClipManager.clips) {
-            val cachedProxy = if (previewQualityShortSide > 0) {
+            val cachedProxy = if (!clip.isImage && previewQualityShortSide > 0) {
                 previewProxyFile(clip, previewQualityShortSide, previewProxyFps)
                     .takeIf { it.exists() && it.length() >= 1024L }
             } else null
@@ -3171,7 +3675,8 @@ class MainActivity : AppCompatActivity() {
             val previous = groups.lastOrNull()
             val previousClip = previous?.clips?.lastOrNull()
 
-            val canMerge = previous != null && previousClip != null &&
+            val canMerge = !clip.isImage && previousClip?.isImage != true &&
+                previous != null && previousClip != null &&
                 !usesProxy && !previous.usesProxy &&
                 previous.mediaUri == mediaUri &&
                 previousClip.sourceEndMs == clip.sourceStartMs &&
@@ -3199,15 +3704,186 @@ class MainActivity : AppCompatActivity() {
 
         playbackGroups = groups
         return groups.map { group ->
-            MediaItem.Builder()
-                .setUri(Uri.parse(group.mediaUri))
-                .setClippingConfiguration(
+            val itemBuilder = MediaItem.Builder().setUri(Uri.parse(group.mediaUri))
+            if (group.clips.firstOrNull()?.isImage == true) {
+                // Still image: duration comes from the clip, not from source seek positions.
+                itemBuilder.setImageDurationMs(
+                    (group.sourceEndMs - group.sourceStartMs).coerceAtLeast(1L)
+                )
+            } else {
+                itemBuilder.setClippingConfiguration(
                     MediaItem.ClippingConfiguration.Builder()
                         .setStartPositionMs(group.sourceStartMs.coerceAtLeast(0L))
                         .setEndPositionMs(group.sourceEndMs.coerceAtLeast(group.sourceStartMs + 1L))
                         .build()
                 )
-                .build()
+            }
+            itemBuilder.build()
+        }
+    }
+
+    private fun groupIsVideo(index: Int): Boolean =
+        playbackGroups.getOrNull(index)?.clips?.firstOrNull()?.isImage != true
+
+    private fun showPreviewStillImage(reason: String, mediaItemIndex: Int) {
+        if (!::playerView.isInitialized) return
+        val imageLayer = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_image)
+        if (imageLayer != null) {
+            imageLayer.visibility = View.VISIBLE
+            imageLayer.alpha = 1f
+            imageLayer.invalidate()
+            recordPlaybackDiagnostic(
+                "IMAGE_LAYER_SHOW reason=$reason item=$mediaItemIndex visibility=VISIBLE"
+            )
+        } else {
+            recordPlaybackDiagnostic(
+                "IMAGE_LAYER_MISSING reason=$reason item=$mediaItemIndex"
+            )
+        }
+    }
+
+    /**
+     * Menampilkan gambar klip utama berdasarkan waktu timeline absolut.
+     * Decode berjalan di worker thread dan di-downsample ke ukuran preview.
+     */
+    private fun hideMainTimelineImagePreview(reason: String) {
+        val imageView = mainStillImageView ?: return
+        // Batalkan hasil decode tertunda agar tidak dapat menampilkan gambar lama
+        // setelah player sudah berpindah ke klip video.
+        mainStillImageRequestId++
+        requestedMainStillImageUri = null
+        imageView.visibility = View.GONE
+        recordPlaybackDiagnostic(
+            "MAIN_IMAGE_PREVIEW_HIDE reason=$reason item=${player.currentMediaItemIndex} " +
+                "position=${runCatching { currentTimelinePosition() }.getOrDefault(-1L)}ms"
+        )
+    }
+
+    private fun syncMainTimelineImagePreview(positionMs: Long) {
+        val imageView = mainStillImageView ?: return
+        if (!::previewFrameContainer.isInitialized) return
+        // Saat playback aktif, indeks item Media3 menjadi penentu yang tegas.
+        // Ini mencegah controller yang tertinggal membuat gambar menutupi video.
+        val activeGroup = playbackGroups.getOrNull(player.currentMediaItemIndex)
+        if (player.isPlaying && activeGroup?.clips?.firstOrNull()?.isImage == false) {
+            if (imageView.visibility != View.GONE) {
+                hideMainTimelineImagePreview("active-player-item-is-video")
+            }
+            return
+        }
+        val imageClip = videoClipManager.clips.firstOrNull { clip ->
+            clip.isImage && positionMs >= clip.timelineStartMs && positionMs < clip.timelineEndMs
+        }
+        if (imageClip == null) {
+            imageView.visibility = View.GONE
+            return
+        }
+
+        val uriString = imageClip.sourceUri
+        imageView.visibility = View.VISIBLE
+        val cached = mainStillImageCache.get(uriString)
+        if (cached != null) {
+            if (imageView.tag != uriString || imageView.drawable == null) {
+                imageView.setImageBitmap(cached)
+                imageView.tag = uriString
+            }
+            return
+        }
+        if (requestedMainStillImageUri == uriString) return
+
+        requestedMainStillImageUri = uriString
+        val requestId = ++mainStillImageRequestId
+        val targetWidth = previewFrameContainer.width.takeIf { it > 0 }
+            ?: resources.displayMetrics.widthPixels
+        val targetHeight = previewFrameContainer.height.takeIf { it > 0 }
+            ?: resources.displayMetrics.heightPixels
+
+        mainStillImageExecutor.execute {
+            var decoded: Bitmap? = null
+            try {
+                val uri = Uri.parse(uriString)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, bounds)
+                }
+                if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                    var sample = 1
+                    val safeWidth = (targetWidth * 1.5f).toInt().coerceAtLeast(1)
+                    val safeHeight = (targetHeight * 1.5f).toInt().coerceAtLeast(1)
+                    while (bounds.outWidth / (sample * 2) >= safeWidth &&
+                        bounds.outHeight / (sample * 2) >= safeHeight
+                    ) sample *= 2
+                    val options = BitmapFactory.Options().apply {
+                        inSampleSize = sample
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                    }
+                    contentResolver.openInputStream(uri)?.use {
+                        decoded = BitmapFactory.decodeStream(it, null, options)
+                    }
+                }
+            } catch (decodeError: Exception) {
+                recordPlaybackDiagnostic(
+                    "MAIN_IMAGE_PREVIEW_DECODE_ERROR uri=$uriString ${decodeError.javaClass.simpleName}: ${decodeError.message}"
+                )
+            }
+
+            val bitmap = decoded
+            handler.post {
+                if (requestId != mainStillImageRequestId ||
+                    requestedMainStillImageUri != uriString ||
+                    isFinishing || isDestroyed
+                ) {
+                    if (bitmap != null && !bitmap.isRecycled) bitmap.recycle()
+                    return@post
+                }
+                if (bitmap == null) {
+                    imageView.visibility = View.GONE
+                    recordPlaybackDiagnostic("MAIN_IMAGE_PREVIEW_EMPTY uri=$uriString")
+                    return@post
+                }
+                mainStillImageCache.put(uriString, bitmap)
+                val currentPosition = if (::player.isInitialized && player.isPlaying) {
+                    currentTimelinePosition()
+                } else if (::timelineController.isInitialized) {
+                    timelineController.positionMs
+                } else positionMs
+                val activePlaybackIsVideo = player.isPlaying &&
+                    playbackGroups.getOrNull(player.currentMediaItemIndex)
+                        ?.clips?.firstOrNull()?.isImage == false
+                val stillActive = !activePlaybackIsVideo && videoClipManager.clips.any { clip ->
+                    clip.isImage && clip.sourceUri == uriString &&
+                        currentPosition >= clip.timelineStartMs && currentPosition < clip.timelineEndMs
+                }
+                if (stillActive) {
+                    imageView.setImageBitmap(bitmap)
+                    imageView.tag = uriString
+                    imageView.visibility = View.VISIBLE
+                    recordPlaybackDiagnostic("MAIN_IMAGE_PREVIEW_READY uri=$uriString size=${bitmap.width}x${bitmap.height}")
+                } else {
+                    imageView.visibility = View.GONE
+                    recordPlaybackDiagnostic(
+                        "MAIN_IMAGE_PREVIEW_SKIP_STALE uri=$uriString current=${currentPosition}ms " +
+                            "item=${player.currentMediaItemIndex} video=$activePlaybackIsVideo"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun hidePreviewStillImage(reason: String, mediaItemIndex: Int) {
+        if (!::playerView.isInitialized) return
+        val imageLayer = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_image)
+        if (imageLayer != null) {
+            imageLayer.visibility = View.GONE
+            imageLayer.alpha = 0f
+            imageLayer.invalidate()
+            recordPlaybackDiagnostic(
+                "IMAGE_LAYER_HIDE reason=$reason item=$mediaItemIndex visibility=GONE"
+            )
+        } else {
+            recordPlaybackDiagnostic(
+                "IMAGE_LAYER_MISSING reason=$reason item=$mediaItemIndex"
+            )
         }
     }
 
@@ -3231,9 +3907,9 @@ class MainActivity : AppCompatActivity() {
 
     /** Posisi player dalam timeline hasil edit, bukan posisi file sumber. */
     private fun currentTimelinePosition(): Long {
-        if (isLayerTailPlaying) {
-            updateLayerTailPosition()
-            return layerTailPositionMs.coerceIn(0L, projectDurationMs())
+        if (isLayerTailPositionActive) {
+            if (isLayerTailPlaying) updateLayerTailPosition()
+            return layerTailPositionMs.coerceIn(videoClipManager.durationMs, projectDurationMs())
         }
         if (videoClipManager.clips.isEmpty()) return player.currentPosition.coerceAtLeast(0L)
         val group = playbackGroups.getOrNull(player.currentMediaItemIndex)
@@ -3294,6 +3970,8 @@ class MainActivity : AppCompatActivity() {
     /** Mulai scrubbing dengan preview langsung mengikuti gerakan jari. */
     private fun beginTimelineScrubbing() {
         if (isTimelineScrubbing) return
+        // Hentikan jam virtual sebelum scrub; posisi tail tetap dipertahankan.
+        if (isLayerTailPlaying) pauseLayerTailPlayback()
         isTimelineScrubbing = true
         if (player.isPlaying) player.pause()
         player.setScrubbingModeEnabled(true)
@@ -3335,18 +4013,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         val target = positionMs.coerceIn(0L, projectDurationMs())
-        if (target >= videoClipManager.durationMs && target < projectDurationMs()) {
+        if (target >= videoClipManager.durationMs && target <= projectDurationMs()) {
             player.pause()
+            player.playWhenReady = false
             isLayerTailPlaying = false
+            isLayerTailPositionActive = true
             handler.removeCallbacks(layerTailPlaybackRunnable)
             layerTailPositionMs = target
+            setLayerTailPreview(true)
             timelineController.setPosition(target)
             updateTime()
             updatePlayButton()
             return
         }
         isLayerTailPlaying = false
+        isLayerTailPositionActive = false
         handler.removeCallbacks(layerTailPlaybackRunnable)
+        setLayerTailPreview(false)
         val clip = videoClipManager.clips.firstOrNull { target < it.timelineEndMs }
             ?: videoClipManager.clips.last()
         val localTimelineMs = (target - clip.timelineStartMs).coerceIn(0L, clip.timelineDurationMs)
@@ -3389,8 +4072,17 @@ class MainActivity : AppCompatActivity() {
         if (videoClipManager.clips.isEmpty()) {
             isRefreshingEditedPreview = false
             player.pause()
-            timelineController.setDuration(0L)
-            timeline.invalidate()
+            // Timeline tetap punya panjang kerja meskipun track video utama kosong.
+            // Batas scroll mengikuti klip paling kanan dari seluruh layer.
+            val layerEnd = projectDurationMs()
+            val safeLayerPosition = positionMs.coerceIn(0L, layerEnd)
+            timelineController.setDuration(layerEnd)
+            timelineController.setPosition(safeLayerPosition)
+            if (::timeline.isInitialized) {
+                timeline.setDuration(layerEnd, safeLayerPosition)
+            } else {
+                timeline.invalidate()
+            }
             updateTime()
             return
         }
@@ -3801,7 +4493,9 @@ class MainActivity : AppCompatActivity() {
             selectedOverlayVideoClipId = overlay.id
             activeLayerGroup = "OVERLAY"
 
-            val newDuration = videoClipManager.durationMs
+            // Memindahkan klip terakhir dari video utama ke layer tidak boleh
+            // memendekkan area kerja jika masih ada klip lain di layer.
+            val newDuration = projectDurationMs()
             val nextPosition = originalPosition.coerceAtMost(newDuration)
             timeline.setDuration(newDuration, nextPosition)
             refreshEditedPreview(nextPosition)
@@ -3831,6 +4525,16 @@ class MainActivity : AppCompatActivity() {
 
         toolsContainer.removeAllViews()
 
+        // Garis pemisah tipis yang menandai batas tetap antara area layer dan menu utama.
+        toolsContainer.addView(
+            View(this).apply {
+                setBackgroundColor(Color.rgb(92, 92, 92))
+                alpha = 0.85f
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            },
+            LinearLayout.LayoutParams(-1, dp(1))
+        )
+
         val names = if (selectedEffectClipId != null) {
             listOf("⚙" to "Atur", "◐" to "Opasitas", "✂" to "Potong", "▣" to "Duplikat", "⌫" to "Hapus")
         } else if (selectedTextClipId != null) {
@@ -3847,6 +4551,7 @@ class MainActivity : AppCompatActivity() {
             listOf(
                 "♫" to "Volume",
                 "◷" to "Kecepatan",
+                "◒" to "PUDAR",
                 "▤" to "Duplikat",
                 "✂" to "Pisah",
                 "⌫" to "Hapus"
@@ -3988,7 +4693,7 @@ class MainActivity : AppCompatActivity() {
 
                     "Atur" -> {
                         effectClipManager.find(selectedEffectClipId)?.let { clip ->
-                            if (clip.effectName == "Cahaya Lembut") showEffectPanel()
+                            if (clip.effectName in setOf("Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar")) showEffectPanel()
                             else showMessage("Pengaturan ${clip.effectName} belum tersedia.")
                         }
                     }
@@ -4003,7 +4708,7 @@ class MainActivity : AppCompatActivity() {
                         if (selectedOverlayVideoClipId != null) showOverlayVideoModifyDialog()
                         else if (selectedTextClipId != null) showTextColorPicker()
                     }
-                    "GS" -> showOverlayGsPopup()
+                    "GS" -> openPicsartBackgroundRemover()
                     "Chroma Key" -> showOverlayChromaKeyDialog()
                     "Crop", "Selesai Crop" -> toggleOverlayCropMode()
                     "Edit Text" -> editSelectedText()
@@ -4077,40 +4782,42 @@ class MainActivity : AppCompatActivity() {
                                     // Clip yang menyentuh rentang waktu terhapus dibuang utuh,
                                     // sedangkan clip setelahnya bergeser ke kiri sebesar durasi
                                     // clip video utama yang dihapus.
-                                    val removedOverlayIds = overlayVideoClips.filter { clip ->
-                                        clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
-                                    }.map { it.id }.toSet()
-                                    overlayVideoClips.removeAll { it.id in removedOverlayIds }
-                                    overlayVideoClips.forEach { clip ->
-                                        if (clip.startTimeMs >= removedEndMs) {
-                                            clip.startTimeMs = (clip.startTimeMs - removedDurationMs).coerceAtLeast(0L)
+                                    if (!isTimelineLayerLocked("OVERLAY", "0")) {
+                                        val removedOverlayIds = overlayVideoClips.filter { clip ->
+                                            clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
+                                        }.map { it.id }.toSet()
+                                        overlayVideoClips.removeAll { it.id in removedOverlayIds }
+                                        overlayVideoClips.forEach { clip ->
+                                            if (clip.startTimeMs >= removedEndMs) clip.startTimeMs = (clip.startTimeMs - removedDurationMs).coerceAtLeast(0L)
                                         }
                                     }
 
                                     val removedTextIds = textClipManager.clips.filter { clip ->
-                                        clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
+                                        !isTimelineLayerLocked("TEXT", clip.trackIndex.toString()) &&
+                                            clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
                                     }.map { it.id }.toSet()
                                     textClipManager.clips.removeAll { it.id in removedTextIds }
                                     textClipManager.clips.forEach { clip ->
-                                        if (clip.startTimeMs >= removedEndMs) {
+                                        if (!isTimelineLayerLocked("TEXT", clip.trackIndex.toString()) && clip.startTimeMs >= removedEndMs)
                                             clip.startTimeMs = (clip.startTimeMs - removedDurationMs).coerceAtLeast(0L)
-                                        }
                                     }
-                                    textClipManager.compactLanes()
+                                    if (textClipManager.clips.none { isTimelineLayerLocked("TEXT", it.trackIndex.toString()) }) textClipManager.compactLanes()
 
                                     val removedEffectIds = effectClipManager.clips.filter { clip ->
-                                        clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
+                                        !isTimelineLayerLocked("EFFECT", clip.trackIndex.toString()) &&
+                                            clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
                                     }.map { it.id }.toSet()
                                     effectClipManager.clips.removeAll { it.id in removedEffectIds }
                                     effectClipManager.clips.forEach { clip ->
-                                        if (clip.startTimeMs >= removedEndMs) {
+                                        if (!isTimelineLayerLocked("EFFECT", clip.trackIndex.toString()) && clip.startTimeMs >= removedEndMs)
                                             clip.startTimeMs = (clip.startTimeMs - removedDurationMs).coerceAtLeast(0L)
-                                        }
                                     }
-                                    effectClipManager.compactLanes()
+                                    if (effectClipManager.clips.none { isTimelineLayerLocked("EFFECT", it.trackIndex.toString()) }) effectClipManager.compactLanes()
 
                                     val removedAudioIds = audioClipManager.clips.filter { clip ->
-                                        clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
+                                        val laneId = audioClipManager.lanes.firstOrNull { lane -> lane.clips.any { it.id == clip.id } }?.id
+                                        laneId != null && !isTimelineLayerLocked("AUDIO", laneId) &&
+                                            clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
                                     }.map { it.id }.toSet()
                                     removedAudioIds.forEach { id ->
                                         audioClipManager.removeClip(id)
@@ -4118,9 +4825,9 @@ class MainActivity : AppCompatActivity() {
                                         audioGainProcessors.remove(id)
                                     }
                                     audioClipManager.clips.forEach { clip ->
-                                        if (clip.startTimeMs >= removedEndMs) {
+                                        val laneId = audioClipManager.lanes.firstOrNull { lane -> lane.clips.any { it.id == clip.id } }?.id
+                                        if (laneId != null && !isTimelineLayerLocked("AUDIO", laneId) && clip.startTimeMs >= removedEndMs)
                                             clip.startTimeMs = (clip.startTimeMs - removedDurationMs).coerceAtLeast(0L)
-                                        }
                                     }
 
                                     selectedOverlayVideoClipId = null
@@ -4307,6 +5014,12 @@ class MainActivity : AppCompatActivity() {
                             selectAudioClip(selectedAudioClipId)
                         } else {
                             showMessage("Geser playhead ke dalam klip audio terpilih untuk memisahkannya.")
+                        }
+                    }
+
+                    "PUDAR" -> {
+                        selectedAudioClipId?.let { id ->
+                            audioClipManager.clips.firstOrNull { it.id == id }?.let { showAudioFadeDialog(it) }
                         }
                     }
 
@@ -4531,7 +5244,7 @@ class MainActivity : AppCompatActivity() {
     ): List<androidx.media3.common.Effect> {
         if (!isVisualGroupAbove("EFFECT", "OVERLAY")) return emptyList()
         return effectClipManager.clips.mapNotNull { effectClip ->
-            if (effectClip.effectName != "Black & White" && effectClip.effectName != "Cahaya Lembut") return@mapNotNull null
+            if (effectClip.effectName !in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar")) return@mapNotNull null
             if (effectClip.intensity * effectClip.opacity <= 0.001f) return@mapNotNull null
             val overlapStart = maxOf(effectClip.startTimeMs, clip.startTimeMs)
             val overlapEnd = minOf(effectClip.endTimeMs, clip.endTimeMs)
@@ -4545,7 +5258,14 @@ class MainActivity : AppCompatActivity() {
                 warmth = effectClip.warmth,
                 startTimeUs = startUs,
                 endTimeUs = endUs,
-                effectMode = if (effectClip.effectName == "Black & White") 1f else 2f,
+                effectMode = when (effectClip.effectName) {
+                    "Black & White" -> 1f
+                    "Cahaya Lembut" -> 2f
+                    "Guncang" -> 3f
+                    "Chrome Blur" -> 4f
+                    "Jantung Bergetar" -> 5f
+                    else -> 0f
+                },
                 softFocus = effectClip.softFocus
             )
         }
@@ -4558,23 +5278,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateDreamyPreviewOverlay() {
         val position = if (::timelineController.isInitialized) currentTimelinePosition() else 0L
-        val activeEffect = effectClipManager.clips.firstOrNull {
-            (it.effectName == "Black & White" || it.effectName == "Cahaya Lembut") &&
-                position >= it.startTimeMs && position < it.endTimeMs
-        }
-        val strength = ((activeEffect?.intensity ?: 0f) *
-            (activeEffect?.opacity ?: 0f)).coerceIn(0f, 1f)
-
-        // Mode 1 = Black & White, mode 2 = Cahaya Lembut.
-        dreamyPreviewState.intensity = strength
-        dreamyPreviewState.glowSpread = activeEffect?.glowSpread?.coerceIn(0f, 1f) ?: 0.35f
-        dreamyPreviewState.warmth = activeEffect?.warmth?.coerceIn(0f, 1f) ?: 0.5f
-        dreamyPreviewState.softFocus = activeEffect?.softFocus?.coerceIn(0f, 1f) ?: 0.35f
-        dreamyPreviewState.effectMode = when (activeEffect?.effectName) {
-            "Black & White" -> 1f
-            "Cahaya Lembut" -> 2f
-            else -> 0f
-        }
+        // Effect Layer diproses sebagai beberapa pass shader berurutan.
+        // State utama hanya menangani color grading dan transisi/zoom.
+        dreamyPreviewState.intensity = 0f
+        dreamyPreviewState.effectMode = 0f
+        dreamyPreviewState.effectTimeSeconds = 0f
+        dreamyPreviewState.glowSpread = 0.35f
+        dreamyPreviewState.warmth = 0.5f
+        dreamyPreviewState.softFocus = 0.35f
         // Ambil clip langsung dari PlaybackGroup/clock sumber aktif.
         // currentTimelinePosition() dapat tertahan pada batas clip saat playlist
         // memakai proxy atau beberapa clip digabung; itu membuat zoom clip pertama
@@ -4642,13 +5353,29 @@ class MainActivity : AppCompatActivity() {
      * melalui PreviewState; perubahan intensitas tidak membangun ulang pipeline.
      */
     private var previewVisualPipelineSignature: String = "OFF"
+    private val effectPreviewStates = linkedMapOf<String, DreamyPreviewState>()
+
+    /**
+     * Satu sumber waktu untuk semua efek visual preview.
+     * Saat scrub, playhead UI mendahului posisi decoder karena seek di-debounce.
+     * Saat pause, posisi timeline adalah acuan; saat playback, gunakan clock player
+     * yang sudah dipetakan ke timeline (termasuk speed dan PlaybackGroup).
+     */
+    private fun visualPreviewTimelinePosition(): Long {
+        if (!::timelineController.isInitialized) {
+            return if (::player.isInitialized) player.currentPosition.coerceAtLeast(0L) else 0L
+        }
+        return when {
+            isTimelineScrubbing -> pendingScrubPositionMs
+            ::player.isInitialized && player.isPlaying -> currentTimelinePosition()
+            else -> timelineController.positionMs
+        }.coerceAtLeast(0L)
+    }
 
     private fun updatePreviewVisualPipeline() {
         if (!::player.isInitialized) return
 
         val gradeActive = !dreamyPreviewState.colorGrading.isDefault
-        val effectActive = dreamyPreviewState.intensity > 0.001f &&
-            dreamyPreviewState.effectMode > 0.5f
         val transitionActive = dreamyPreviewState.pullInFade > 0.001f ||
             dreamyPreviewState.pullInBlur > 0.001f ||
             dreamyPreviewState.pullInZoom > 1.001f
@@ -4656,15 +5383,60 @@ class MainActivity : AppCompatActivity() {
         val zoomActive = previewClip?.let {
             it.zoomInDurationMs > 0L || it.zoomOutDurationMs > 0L
         } == true
-        val visualShaderActive = gradeActive || effectActive || transitionActive || zoomActive
-        val signature = "visual=" + visualShaderActive + ";zoom=" + zoomActive
+
+        val position = visualPreviewTimelinePosition()
+        val activeEffects = effectClipManager.clips.filter {
+            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") &&
+                it.intensity * it.opacity > 0.001f &&
+                position >= it.startTimeMs && position < it.endTimeMs
+        }
+        val activeIds = activeEffects.map { it.id }
+        // Parameter dan waktu setiap layer diperbarui pada setiap tick.
+        activeEffects.forEach { clip ->
+            val state = effectPreviewStates.getOrPut(clip.id) { DreamyPreviewState() }
+            state.intensity = (clip.intensity * clip.opacity).coerceIn(0f, 1f)
+            state.glowSpread = clip.glowSpread.coerceIn(0f, 1f)
+            state.warmth = clip.warmth.coerceIn(0f, 1f)
+            state.softFocus = clip.softFocus.coerceIn(0f, 1f)
+            state.effectTimeSeconds = ((position - clip.startTimeMs).coerceAtLeast(0L) / 1000f)
+            state.effectMode = when (clip.effectName) {
+                "Black & White" -> 1f
+                "Cahaya Lembut" -> 2f
+                "Guncang" -> 3f
+                "Chrome Blur" -> 4f
+                "Jantung Bergetar" -> 5f
+                else -> 0f
+            }
+        }
+        val baseShaderActive = gradeActive || transitionActive || zoomActive
+        val signature = "base=" + baseShaderActive + ";effects=" + activeIds.joinToString(",")
         if (signature == previewVisualPipelineSignature) return
-        val effects = ArrayList<androidx.media3.common.Effect>(1)
-        if (visualShaderActive) effects.add(DreamyGlEffect(intensity = 0f, glowSpread = 0.35f, warmth = 0.5f, previewState = dreamyPreviewState))
+
+        val effects = ArrayList<androidx.media3.common.Effect>(activeEffects.size + 1)
+        if (baseShaderActive) {
+            effects.add(DreamyGlEffect(
+                intensity = 0f,
+                glowSpread = 0.35f,
+                warmth = 0.5f,
+                previewState = dreamyPreviewState
+            ))
+        }
+        activeEffects.forEach { clip ->
+            val state = effectPreviewStates.getValue(clip.id)
+            effects.add(DreamyGlEffect(
+                intensity = 1f,
+                glowSpread = 0.35f,
+                warmth = 0.5f,
+                previewState = state
+            ))
+        }
         player.setVideoEffects(effects)
         previewVisualPipelineSignature = signature
-        recordPlaybackDiagnostic("VISUAL_PIPELINE signature=" + signature + " effects=" + effects.size +
-            " grade=" + gradeActive + " effect=" + effectActive + " transition=" + transitionActive)
+        recordPlaybackDiagnostic(
+            "VISUAL_PIPELINE signature=" + signature + " effects=" + effects.size +
+                " grade=" + gradeActive + " effectLayers=" + activeEffects.size +
+                " transition=" + transitionActive
+        )
     }
     private fun buildDreamyColorMatrix(amount: Float): RgbMatrix {
         val strength = amount.coerceIn(0f, 1f)
@@ -4683,7 +5455,7 @@ class MainActivity : AppCompatActivity() {
         if (amount > 0.001f) listOf(buildDreamyColorMatrix(amount)) else emptyList()
 
     private fun showEffectPicker() {
-        val options = listOf("Cahaya Lembut", "Vintage", "Black & White", "Warm", "Cool")
+        val options = listOf("Guncang", "Chrome Blur", "Jantung Bergetar", "Cahaya Lembut", "Black & White")
         var chosen = options.first()
         val dialog = android.app.Dialog(this)
         val root = LinearLayout(this).apply {
@@ -4712,7 +5484,10 @@ class MainActivity : AppCompatActivity() {
                 effectName = chosen,
                 startTimeMs = currentTimelinePosition(),
                 durationMs = 2000L,
-                intensity = if (chosen == "Black & White") 1f else 0.45f
+                intensity = if (chosen == "Black & White") 1f else if (chosen == "Jantung Bergetar") 0.95f else 0.65f,
+                glowSpread = if (chosen == "Jantung Bergetar") 0.35f else 0.35f,
+                warmth = if (chosen == "Jantung Bergetar") 0.45f else 0.5f,
+                softFocus = if (chosen == "Jantung Bergetar") 0.90f else 0.35f
             )
             effectClipManager.add(clip)
             selectedEffectClipId = clip.id
@@ -5186,8 +5961,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showEffectPanel() {
         val clip = effectClipManager.find(selectedEffectClipId)
-        if (clip == null || clip.effectName != "Cahaya Lembut") {
-            showMessage("Pilih klip Cahaya Lembut terlebih dahulu.")
+        if (clip == null || clip.effectName !in setOf("Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar")) {
+            showMessage("Pilih klip Guncang, Chrome Blur, Jantung Bergetar, atau Cahaya Lembut terlebih dahulu.")
             return
         }
         val panel = LinearLayout(this).apply {
@@ -5196,10 +5971,15 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.rgb(19, 19, 19))
         }
         panel.addView(TextView(this).apply {
-            text = if (clip.effectName == "Cahaya Lembut") "CAHAYA LEMBUT" else "DREAMY"; textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+            text = clip.effectName.uppercase(); textSize = 17f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
         })
         panel.addView(TextView(this).apply {
-            text = if (clip.effectName == "Cahaya Lembut") "Atur sebaran cahaya, kelembutan, dan warna." else "Atur kekuatan glow dan karakter warna klip ini."
+            text = when (clip.effectName) {
+                "Guncang" -> "Atur kekuatan guncangan kamera."
+                "Chrome Blur" -> "Atur kekuatan pemisahan warna dan blur."
+                "Jantung Bergetar" -> "Sapuan radial halus tanpa bayangan frame ganda."
+                else -> "Atur sebaran cahaya, kelembutan, dan warna."
+            }
             textSize = 11f; setTextColor(Color.LTGRAY); setPadding(0, dp(5), 0, dp(12))
         })
         fun addSlider(title: String, initial: Float, onValue: (Float) -> Unit) {
@@ -5230,10 +6010,24 @@ class MainActivity : AppCompatActivity() {
         val oldSpread = clip.glowSpread
         val oldWarmth = clip.warmth
         val oldSoftFocus = clip.softFocus
-        addSlider("Intensity", clip.intensity) { clip.intensity = it }
-        addSlider(if (clip.effectName == "Cahaya Lembut") "Light Spread" else "Glow Spread", clip.glowSpread) { clip.glowSpread = it }
-        addSlider("Tone / Warmth", clip.warmth) { clip.warmth = it }
-        addSlider("Soft Focus / Blur", clip.softFocus) { clip.softFocus = it }
+        if (clip.effectName == "Cahaya Lembut") {
+            addSlider("Intensity", clip.intensity) { clip.intensity = it }
+            addSlider("Light Spread", clip.glowSpread) { clip.glowSpread = it }
+            addSlider("Tone / Warmth", clip.warmth) { clip.warmth = it }
+            addSlider("Soft Focus / Blur", clip.softFocus) { clip.softFocus = it }
+        } else if (clip.effectName == "Chrome Blur") {
+            addSlider("Kekuatan Zoom Radial", clip.intensity) { clip.intensity = it }
+            addSlider("Pemisahan RGB", clip.glowSpread) { clip.glowSpread = it }
+            addSlider("Radial Blur", clip.softFocus) { clip.softFocus = it }
+        } else if (clip.effectName == "Jantung Bergetar") {
+            addSlider("Kekuatan Sapuan", clip.intensity) { clip.intensity = it }
+            addSlider("Panjang Garis Sapuan", clip.softFocus) { clip.softFocus = it }
+            addSlider("Area Fokus Tengah", clip.glowSpread) { clip.glowSpread = it }
+            addSlider("Kecepatan Denyut", clip.warmth) { clip.warmth = it }
+        } else {
+            addSlider("Intensity", clip.intensity) { clip.intensity = it }
+            addSlider("Kekuatan Guncangan", clip.intensity) { clip.intensity = it }
+        }
         val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
             .setView(panel).setNegativeButton("BATAL", null)
             .setPositiveButton("SELESAI", null).create()
@@ -5607,78 +6401,74 @@ class MainActivity : AppCompatActivity() {
         content.rotation = (if (transformEnabled) previewRotation else 0f) + clipRotation
         content.translationX = if (transformEnabled) previewTranslateX + clipX else 0f
         content.translationY = if (transformEnabled) previewTranslateY + clipY else 0f
+        mainStillImageView?.apply {
+            scaleX = content.scaleX
+            scaleY = content.scaleY
+            rotation = content.rotation
+            translationX = content.translationX
+            translationY = content.translationY
+        }
         previewRatioOverlay?.invalidate()
         if (::videoSelectionOverlay.isInitialized) videoSelectionOverlay.invalidate()
     }
 
     private fun showTransitionPicker(transition: VideoTransition) {
-        val types = arrayOf(
-            VideoTransition.Type.NONE,
-            VideoTransition.Type.FADE,
-            VideoTransition.Type.DISSOLVE,
-            VideoTransition.Type.WIPE_LEFT,
-            VideoTransition.Type.WIPE_RIGHT,
-            VideoTransition.Type.PULL_IN
-        )
-        val labels = arrayOf(
-            "Tanpa transisi", "Fade", "Dissolve",
-            "Wipe ke kiri", "Wipe ke kanan", "Zoom In + Fade"
-        )
-        // Hanya mode GL yang sudah memiliki renderer preview native yang ditampilkan.
-        val glTransitions = linkedMapOf(
-            "Fade" to "Fade (GL)",
-            "DirectionalWipe" to "Directional Wipe (GL)",
-            "Pixelize" to "Pixelize (GL)",
-            "CrossZoom" to "Cross Zoom (GL)"
-        )
-        var selectedGlTransition = transition.glTransitionName
-            .takeIf { it in glTransitions.keys } ?: ""
-        var selectedType = if (selectedGlTransition.isNotBlank()) {
-            VideoTransition.Type.NONE
-        } else {
-            transition.type.takeIf { it in types } ?: VideoTransition.Type.NONE
+        // Semua pilihan berasal dari satu katalog. Renderer preview dan ekspor
+        // tetap menjadi adapter backend, bukan daftar pilihan yang berdiri sendiri.
+        val presets = TransitionEngineCatalog.presets
+        val selectedPresetId = when {
+            transition.glTransitionName.isNotBlank() ->
+                "gl.${transition.glTransitionName}"
+            transition.type == VideoTransition.Type.PULL_IN ->
+                TransitionEngineCatalog.BUILT_IN_ZOOM_IN_FADE
+            else -> "none"
         }
+        var selectedPreset = presets.firstOrNull { it.id == selectedPresetId }
+            ?: presets.first()
         var durationMs = transition.durationMs.coerceIn(100L, 3000L)
+
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(4))
+            setPadding(dp(14), dp(6), dp(14), dp(4))
+            setBackgroundColor(Color.BLACK)
         }
         val choices = RadioGroup(this).apply { orientation = RadioGroup.VERTICAL }
-        types.forEachIndexed { index, type ->
+        presets.forEach { preset ->
             val radio = RadioButton(this).apply {
                 id = View.generateViewId()
-                text = labels[index]
+                text = when (preset.id) {
+                    "none" -> "Tanpa transisi"
+                    TransitionEngineCatalog.BUILT_IN_ZOOM_IN_FADE -> "Zoom In + Fade"
+                    else -> when (preset.glTransitionName) {
+                        "DirectionalWipe" -> "Directional Wipe"
+                        "CrossZoom" -> "Cross Zoom"
+                        "OutlineTear" -> "Outline Tear"
+                        "PaperLayers" -> "Paper Layers"
+                        "WhipPan" -> "Whip Pan"
+                        "ColorDistance" -> "Color Distance"
+                        "ZoomInOut" -> "Zoom In Out"
+                        "SimpleZoom" -> "Simple Zoom"
+                        else -> preset.glTransitionName ?: preset.title
+                    }
+                }
                 textSize = 14f
                 setTextColor(Color.WHITE)
                 buttonTintList = android.content.res.ColorStateList.valueOf(green)
-                isChecked = selectedGlTransition.isBlank() && type == selectedType
-                setPadding(dp(4), dp(5), dp(4), dp(5))
+                isChecked = preset.id == selectedPreset.id
+                setPadding(dp(8), dp(2), dp(8), dp(2))
             }
-            choices.addView(radio)
-            if (selectedGlTransition.isBlank() && type == selectedType) choices.check(radio.id)
-            radio.setOnClickListener {
-                selectedType = type
-                selectedGlTransition = ""
-            }
+            choices.addView(radio, RadioGroup.LayoutParams(-1, dp(40)))
+            if (preset.id == selectedPreset.id) choices.check(radio.id)
+            radio.setOnClickListener { selectedPreset = preset }
         }
-        glTransitions.forEach { (name, label) ->
-            val radio = RadioButton(this).apply {
-                id = View.generateViewId()
-                text = label
-                textSize = 14f
-                setTextColor(Color.WHITE)
-                buttonTintList = android.content.res.ColorStateList.valueOf(green)
-                isChecked = name == selectedGlTransition
-                setPadding(dp(4), dp(5), dp(4), dp(5))
-            }
-            choices.addView(radio)
-            if (name == selectedGlTransition) choices.check(radio.id)
-            radio.setOnClickListener {
-                selectedGlTransition = name
-                selectedType = VideoTransition.Type.NONE
-            }
+
+        val choiceScroll = ScrollView(this).apply {
+            isFillViewport = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(choices, android.view.ViewGroup.LayoutParams(-1, -2))
         }
-        content.addView(choices)
+        content.addView(choiceScroll, LinearLayout.LayoutParams(-1, dp(400)))
+
         val durationTitle = TextView(this).apply {
             textSize = 13f
             setTextColor(Color.WHITE)
@@ -5704,13 +6494,33 @@ class MainActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
         })
         content.addView(durationSeek)
+
+        val titleView = TextView(this).apply {
+            text = "DAFTAR TRANSISI"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(dp(20), dp(16), dp(20), dp(8))
+        }
         val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Transisi")
+            .setCustomTitle(titleView)
             .setView(content)
-            .setPositiveButton("Terapkan", null)
-            .setNegativeButton("Batal", null)
+            .setPositiveButton("TERAPKAN", null)
+            .setNegativeButton("BATAL", null)
             .create()
+        dialog.setCanceledOnTouchOutside(true)
         dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(
+                android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.rgb(15, 15, 15))
+                    setStroke(dp(1), Color.rgb(55, 55, 55))
+                    cornerRadius = dp(12).toFloat()
+                }
+            )
+            dialog.window?.setLayout(
+                (resources.displayMetrics.widthPixels * 0.94f).toInt(),
+                android.view.WindowManager.LayoutParams.WRAP_CONTENT
+            )
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)
                 .setTextColor(green)
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)
@@ -5718,10 +6528,21 @@ class MainActivity : AppCompatActivity() {
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val leftId = transition.leftClipId
                 val rightId = transition.rightClipId
-                val applied = if (selectedGlTransition.isNotBlank()) {
-                    videoClipManager.setGlTransition(leftId, rightId, selectedGlTransition, durationMs)
-                } else {
-                    videoClipManager.setTransition(leftId, rightId, selectedType, durationMs)
+                val applied = when (selectedPreset.backend) {
+                    TransitionBackend.NONE ->
+                        videoClipManager.setTransition(leftId, rightId, VideoTransition.Type.NONE, durationMs)
+                    TransitionBackend.BUILT_IN_CLIP_EFFECT ->
+                        videoClipManager.setTransition(
+                            leftId, rightId,
+                            selectedPreset.builtInType ?: VideoTransition.Type.PULL_IN,
+                            durationMs
+                        )
+                    TransitionBackend.GL_TWO_SOURCE ->
+                        videoClipManager.setGlTransition(
+                            leftId, rightId,
+                            selectedPreset.glTransitionName.orEmpty(),
+                            durationMs
+                        )
                 }
                 if (applied) {
                     timeline.invalidate()
@@ -5824,11 +6645,39 @@ class MainActivity : AppCompatActivity() {
         val exportW = canvasWidth.coerceAtLeast(2).toFloat()
         val exportH = canvasHeight.coerceAtLeast(2).toFloat()
 
-        // Overlay preview dan export sama-sama menggunakan FIT. Pertahankan
-        // skala pengguna apa adanya; hanya normalisasi posisi ke anchor kanvas.
+        // Overlay memakai bidang referensi dengan rasio yang sama seperti Preview.
+        // Ukurannya mengikuti kepadatan piksel sisi terpanjang kanvas ekspor,
+        // bukan dipaksa FIT ke rasio ekspor (yang membuat skala berubah pada 4:3/3:4).
+        val referenceSize = OverlayExportCoordinateSpace.referenceFrameSize(
+            canvasWidth, canvasHeight
+        )
+        val referenceW = referenceSize.width.toFloat()
+        val referenceH = referenceSize.height.toFloat()
+        val sourceAspect = if (clip.videoWidth > 0 && clip.videoHeight > 0) {
+            clip.videoWidth.toFloat() / clip.videoHeight.toFloat()
+        } else previewW / previewH
+        val referenceAspect = referenceW / referenceH
+        val fittedW: Float
+        val fittedH: Float
+        if (sourceAspect >= referenceAspect) {
+            fittedW = referenceW
+            fittedH = referenceW / sourceAspect
+        } else {
+            fittedH = referenceH
+            fittedW = referenceH * sourceAspect
+        }
+        val cropOffsetX = (clip.cropLeft - clip.cropRight).coerceIn(-0.97f, 0.97f) * fittedW / 2f
+        val cropOffsetY = (clip.cropTop - clip.cropBottom).coerceIn(-0.97f, 0.97f) * fittedH / 2f
+        val radians = Math.toRadians(clip.rotationDegrees.toDouble())
         val scale = clip.transformScale.coerceIn(0.2f, 4f)
-        val anchorX = (2f * clip.transformX / previewW).coerceIn(-4f, 4f)
-        val anchorY = (-2f * clip.transformY / previewH).coerceIn(-4f, 4f)
+        val rotatedOffsetX = scale * (cropOffsetX * kotlin.math.cos(radians) - cropOffsetY * kotlin.math.sin(radians)).toFloat()
+        val rotatedOffsetY = scale * (cropOffsetX * kotlin.math.sin(radians) + cropOffsetY * kotlin.math.cos(radians)).toFloat()
+        // Preview transform dipetakan ke kepadatan piksel referensi yang sama
+        // pada kedua sumbu. Anchor kemudian dinormalisasi terhadap kanvas output.
+        val exportTranslateX = clip.transformX * referenceW / previewW
+        val exportTranslateY = clip.transformY * referenceH / previewH
+        val anchorX = (2f * (exportTranslateX + rotatedOffsetX) / exportW).coerceIn(-4f, 4f)
+        val anchorY = (-2f * (exportTranslateY + rotatedOffsetY) / exportH).coerceIn(-4f, 4f)
 
         recordPlaybackDiagnostic(
             "OVERLAY_CANONICAL id=${clip.id.take(8)} " +
@@ -5872,9 +6721,34 @@ class MainActivity : AppCompatActivity() {
         view.rotation = clip.rotationDegrees
         view.translationX = clip.transformX
         view.translationY = clip.transformY
-        // Jangan terapkan crop di sini. Transformasi crop hanya dijalankan
-        // sekali saat pengguna menekan konfirmasi Selesai Crop.
+        applyOverlayPreviewCropClip(clip, view)
         overlaySelectionOverlay?.invalidate()
+    }
+
+    /**
+     * Crop preview memakai clipBounds pada PlayerView, bukan Media3 Crop effect.
+     * Decoder dan GL effect pipeline tetap hidup saat handle crop digeser/dikonfirmasi.
+     */
+    private fun applyOverlayPreviewCropClip(clip: OverlayVideoClip, view: PlayerView) {
+        val session = overlayPreviewSessions[clip.id] ?: return
+        val useCrop = !overlayCropModeEnabled
+        val signature = if (useCrop) {
+            "${clip.cropLeft}:${clip.cropTop}:${clip.cropRight}:${clip.cropBottom}"
+        } else "uncropped"
+        if (session.previewCropSignature == signature && view.width > 0 && view.height > 0) return
+        session.previewCropSignature = signature
+        view.post {
+            if (session.view !== view || view.width <= 0 || view.height <= 0) return@post
+            val nextBounds = if (useCrop) {
+                val left = (view.width * clip.cropLeft.coerceIn(0f, 0.97f)).toInt()
+                val top = (view.height * clip.cropTop.coerceIn(0f, 0.97f)).toInt()
+                val right = (view.width * (1f - clip.cropRight.coerceIn(0f, 0.97f))).toInt()
+                val bottom = (view.height * (1f - clip.cropBottom.coerceIn(0f, 0.97f))).toInt()
+                if (right > left && bottom > top) Rect(left, top, right, bottom) else null
+            } else null
+            if (view.clipBounds != nextBounds) view.clipBounds = nextBounds
+            overlaySelectionOverlay?.postInvalidateOnAnimation()
+        }
     }
 
     private fun createOverlayPreviewSession(clip: OverlayVideoClip): OverlayPreviewSession {
@@ -5936,6 +6810,42 @@ class MainActivity : AppCompatActivity() {
     // Preview crop dilakukan pada TextureView, bukan lewat Media3 Effect.
     // Dengan begitu perubahan koordinat crop tidak membangun ulang GL pipeline/decoder.
     // Efek Crop Media3 tetap digunakan pada jalur export.
+    /**
+     * ExoPlayer menampilkan still image melalui ImageView milik PlayerView,
+     * bukan jalur video-effect GL. Karena itu efek Black & White perlu
+     * diterapkan langsung ke ImageView agar gambar overlay mengikuti efek
+     * timeline seperti video overlay.
+     */
+    private fun applyOverlayImagePreviewEffect(
+        clip: OverlayVideoClip,
+        view: PlayerView,
+        timelinePositionMs: Long
+    ) {
+        if (!clip.isImage) return
+        val imageView = view.findViewById<android.widget.ImageView>(
+            androidx.media3.ui.R.id.exo_image
+        ) ?: return
+        val activeEffect = if (isVisualGroupAbove("EFFECT", "OVERLAY")) {
+            effectClipManager.clips.firstOrNull {
+                it.effectName == "Black & White" &&
+                    timelinePositionMs >= it.startTimeMs &&
+                    timelinePositionMs < it.endTimeMs &&
+                    timelinePositionMs >= clip.startTimeMs &&
+                    timelinePositionMs < clip.endTimeMs
+            }
+        } else null
+        val intensity = ((activeEffect?.intensity ?: 0f) *
+            (activeEffect?.opacity ?: 0f)).coerceIn(0f, 1f)
+        imageView.colorFilter = if (intensity > 0.001f) {
+            val matrix = android.graphics.ColorMatrix().apply {
+                setSaturation(1f - intensity)
+            }
+            android.graphics.ColorMatrixColorFilter(matrix)
+        } else {
+            null
+        }
+    }
+
     private fun buildOverlayColorMatrix(clip: OverlayVideoClip): RgbMatrix {
         val saturation = clip.saturation.coerceIn(0f, 2f)
         val contrast = clip.contrast.coerceIn(0f, 2f)
@@ -5957,8 +6867,8 @@ class MainActivity : AppCompatActivity() {
         val relevantEffects = if (isVisualGroupAbove("EFFECT", "OVERLAY")) {
             effectClipManager.clips
                 .filter {
-                    (it.effectName == "Black & White" || it.effectName == "Cahaya Lembut") &&
-                        it.intensity * it.opacity > 0.001f &&
+                    it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") &&
+                        it.intensity * it.opacity > 0.001f
                         it.startTimeMs < clip.endTimeMs && it.endTimeMs > clip.startTimeMs
                 }
                 .sortedWith(compareBy<EffectClip> { it.trackIndex }.thenBy { it.startTimeMs })
@@ -5972,10 +6882,46 @@ class MainActivity : AppCompatActivity() {
         return "${visualLayerOrder.joinToString(",")}#${relevantEffects}"
     }
 
+    private fun updateOverlayPreviewEffectState(
+        clip: OverlayVideoClip,
+        state: DreamyPreviewState,
+        timelinePositionMs: Long
+    ) {
+        val activeEffect = if (isVisualGroupAbove("EFFECT", "OVERLAY")) {
+            effectClipManager.clips
+                .filter {
+                    it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") &&
+                        timelinePositionMs >= it.startTimeMs &&
+                        timelinePositionMs < it.endTimeMs &&
+                        timelinePositionMs >= clip.startTimeMs &&
+                        timelinePositionMs < clip.endTimeMs &&
+                        it.intensity * it.opacity > 0.001f
+                }
+                .maxByOrNull { it.trackIndex }
+        } else null
+
+        // Overlay preview mengikuti jam timeline utama, bukan PTS sumber video.
+        // Ini tetap akurat untuk klip yang dipotong dari sourceStartMs tertentu.
+        state.intensity = ((activeEffect?.intensity ?: 0f) *
+            (activeEffect?.opacity ?: 0f)).coerceIn(0f, 1f)
+        state.effectTimeSeconds = activeEffect?.let { ((timelinePositionMs - it.startTimeMs).coerceAtLeast(0L) / 1000f) } ?: 0f
+        state.glowSpread = activeEffect?.glowSpread?.coerceIn(0f, 1f) ?: 0.35f
+        state.warmth = activeEffect?.warmth?.coerceIn(0f, 1f) ?: 0.5f
+        state.softFocus = activeEffect?.softFocus?.coerceIn(0f, 1f) ?: 0.35f
+        state.effectMode = when (activeEffect?.effectName) {
+            "Black & White" -> 1f
+            "Cahaya Lembut" -> 2f
+            "Guncang" -> 3f
+            "Chrome Blur" -> 4f
+                    "Jantung Bergetar" -> 5f
+            else -> 0f
+        }
+    }
+
     private fun buildOverlayPreviewEffects(
         clip: OverlayVideoClip,
         chromaEffect: ChromaKeyGlEffect? = null,
-        includeCrop: Boolean = true
+        previewState: DreamyPreviewState? = null
     ): List<androidx.media3.common.Effect> {
         val effects = mutableListOf<androidx.media3.common.Effect>()
         // Chroma key harus membaca warna sumber asli sebelum penyesuaian warna.
@@ -5987,48 +6933,25 @@ class MainActivity : AppCompatActivity() {
             clip.chromaKeyColor, clip.chromaKeyThreshold, clip.chromaKeySoftness,
             clip.chromaKeyEnabled, clip.brightness, clip.contrast, clip.saturation
         ))
-        // Apply EFFECT above OVERLAY using the overlay player's local clock.
-        effects.addAll(buildEffectsForOverlayLayer(clip, clip.startTimeMs))
-        if (includeCrop && (
-                clip.cropLeft > 0f || clip.cropTop > 0f ||
-                clip.cropRight > 0f || clip.cropBottom > 0f
+        // Preview memakai state live dari timeline utama. Jangan bergantung pada
+        // presentationTimeUs video sumber karena klip overlay dapat memiliki
+        // sourceStartMs/cut yang berbeda dari waktu timeline.
+        if (previewState != null) {
+            effects.add(
+                DreamyGlEffect(
+                    intensity = 1f,
+                    glowSpread = 0.35f,
+                    warmth = 0.5f,
+                    startTimeUs = 0L,
+                    endTimeUs = Long.MAX_VALUE,
+                    previewState = previewState
+                )
             )
-        ) {
-            val cropLeft = -1f + 2f * clip.cropLeft.coerceIn(0f, 0.97f)
-            val cropRight = 1f - 2f * clip.cropRight.coerceIn(0f, 0.97f)
-            val cropBottom = -1f + 2f * clip.cropBottom.coerceIn(0f, 0.97f)
-            val cropTop = 1f - 2f * clip.cropTop.coerceIn(0f, 0.97f)
-            if (cropLeft < cropRight && cropBottom < cropTop) {
-                effects.add(Crop(cropLeft, cropRight, cropBottom, cropTop))
-            }
+        } else {
+            effects.addAll(buildEffectsForOverlayLayer(clip, clip.startTimeMs))
         }
+        // Crop is rendered by PlayerView.clipBounds, avoiding a GL graph rebuild.
         return effects
-    }
-
-    private fun applyOverlayPreviewCropTransform(clip: OverlayVideoClip, view: PlayerView) {
-        val texture = view.videoSurfaceView as? android.view.TextureView ?: return
-        val w = texture.width.toFloat()
-        val h = texture.height.toFloat()
-        if (w <= 0f || h <= 0f) return
-
-        val visibleWidth = (1f - clip.cropLeft - clip.cropRight).coerceIn(0.03f, 1f)
-        val visibleHeight = (1f - clip.cropTop - clip.cropBottom).coerceIn(0.03f, 1f)
-        val sx = 1f / visibleWidth
-        val sy = 1f / visibleHeight
-        val cx = w / 2f
-        val cy = h / 2f
-        val cropCenterOffsetX = (clip.cropLeft - clip.cropRight) * w / 2f
-        val cropCenterOffsetY = (clip.cropTop - clip.cropBottom) * h / 2f
-        val tx = cx - sx * (cx + cropCenterOffsetX)
-        val ty = cy - sy * (cy + cropCenterOffsetY)
-
-        val matrix = Matrix()
-        matrix.setValues(floatArrayOf(
-            sx, 0f, tx,
-            0f, sy, ty,
-            0f, 0f, 1f
-        ))
-        texture.setTransform(matrix)
     }
 
     private fun syncOverlayVideoPreview() {
@@ -6045,11 +6968,16 @@ class MainActivity : AppCompatActivity() {
         val activeClips = overlayVideoClips
             .filter { position >= it.startTimeMs && position < it.endTimeMs }
             .sortedBy { it.trackIndex }
-        // Preview diam saat playhead berada SEBELUM overlay terpilih, agar pengguna
-        // tetap dapat mengatur overlay yang belum mulai. Setelah melewati endTimeMs,
-        // jangan hidupkan kembali PlayerView dari frame awal: itu meninggalkan
-        // tekstur/frame kecil di tengah kanvas setelah overlay selesai.
-        val desiredClips = activeClips
+        // Overlay terpilih tetap ditampilkan dalam keadaan pause ketika playhead
+        // masih sebelum waktu mulai. Ini memungkinkan pengguna menggeser/rotasi
+        // overlay langsung dari preview tanpa harus memindahkan playhead dahulu.
+        // Setelah melewati akhir klip, preview tetap dilepas agar frame lama tidak tertinggal.
+        val selectedBeforeStart = overlayVideoClips.firstOrNull {
+            it.id == selectedOverlayVideoClipId && position < it.startTimeMs
+        }
+        val desiredClips = (activeClips + listOfNotNull(selectedBeforeStart))
+            .distinctBy { it.id }
+            .sortedBy { it.trackIndex }
         val desiredIds = desiredClips.map { it.id }.toSet()
 
         // Batasi decoder/tekstur hanya untuk clip yang sedang tampil.
@@ -6070,13 +6998,18 @@ class MainActivity : AppCompatActivity() {
             overlayView.visibility = View.VISIBLE
             overlayView.elevation = visualGroupElevation("OVERLAY") + clip.trackIndex * 0.01f
             applyOverlayPreviewTransform(clip)
+            // Bingkai seleksi harus selalu berada di atas PlayerView overlay
+            // agar event sentuh drag/rotate tidak tertangkap permukaan video.
+            overlaySelectionOverlay?.bringToFront()
+            applyOverlayImagePreviewEffect(clip, overlayView, position)
+            updateOverlayPreviewEffectState(clip, session.dreamyPreviewState, position)
 
             // Crop tidak lagi menjadi bagian signature efek preview.
             // Perubahan crop cukup memperbarui Matrix TextureView, bukan memasang ulang efek.
             // Shader color values remain live uniforms. Track only timeline effects/order
             // so edits refresh the overlay effect pipeline without rebuilding on every frame.
             val effectSignature = overlayEffectPipelineSignature(clip)
-            val localPosition = (position - clip.startTimeMs).coerceAtLeast(0L)
+            val localPosition = (position - clip.startTimeMs).coerceIn(0L, clip.durationMs.coerceAtLeast(0L))
             if (session.preparedClipId != clip.id) {
                 val itemBuilder = MediaItem.Builder().setUri(Uri.parse(clip.sourceUri))
                 if (clip.isImage) {
@@ -6085,7 +7018,8 @@ class MainActivity : AppCompatActivity() {
                     itemBuilder.setClippingConfiguration(
                         MediaItem.ClippingConfiguration.Builder()
                             .setStartPositionMs(clip.sourceStartMs.coerceAtLeast(0L))
-                            .setEndPositionMs((clip.sourceStartMs + clip.durationMs).coerceAtLeast(clip.sourceStartMs + 1L))
+                            .setEndPositionMs((clip.sourceStartMs + clip.durationMs)
+                                            .coerceAtLeast(clip.sourceStartMs + 1L))
                             .build()
                     )
                 }
@@ -6096,7 +7030,12 @@ class MainActivity : AppCompatActivity() {
                         clip.chromaKeyColor, clip.chromaKeyThreshold, clip.chromaKeySoftness,
                         clip.chromaKeyEnabled, clip.brightness, clip.contrast, clip.saturation
                     )
-                    overlayPlayer.setVideoEffects(buildOverlayPreviewEffects(clip, session.chromaKeyEffect))
+                    overlayPlayer.setVideoEffects(
+                        buildOverlayPreviewEffects(
+                            clip, session.chromaKeyEffect,
+                            previewState = session.dreamyPreviewState
+                        )
+                    )
                     session.effectSignature = effectSignature
                     overlayPlayer.volume = clip.volume.coerceIn(0f, 2f)
                     overlayPlayer.prepare()
@@ -6121,7 +7060,10 @@ class MainActivity : AppCompatActivity() {
                 // list only when effect clips or visual group ordering actually change.
                 if (session.effectSignature != effectSignature) {
                     overlayPlayer.setVideoEffects(
-                        buildOverlayPreviewEffects(clip, session.chromaKeyEffect)
+                        buildOverlayPreviewEffects(
+                            clip, session.chromaKeyEffect,
+                            previewState = session.dreamyPreviewState
+                        )
                     )
                     session.effectSignature = effectSignature
                     recordPlaybackDiagnostic(
@@ -6167,7 +7109,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             if (!session.failed) {
-                val shouldPlay = player.isPlaying && !isTimelineScrubbing
+                val isInsideClip = position >= clip.startTimeMs && position < clip.endTimeMs
+                val shouldPlay = player.isPlaying && !isTimelineScrubbing && isInsideClip
                 overlayPlayer.playWhenReady = shouldPlay
                 if (!shouldPlay) overlayPlayer.pause()
             }
@@ -6179,36 +7122,21 @@ class MainActivity : AppCompatActivity() {
         val clip = overlayVideoClips.firstOrNull { it.id == selectedOverlayVideoClipId } ?: return
         overlayCropModeEnabled = !overlayCropModeEnabled
         overlaySelectionOverlay?.setCropMode(overlayCropModeEnabled)
-        val previewView = overlayPreviewSessions[clip.id]?.view
-        val session = overlayPreviewSessions[clip.id]
+
+        // Masuk mode crop: tampilkan sumber utuh. Konfirmasi: aktifkan clipBounds.
+        // Tidak ada setVideoEffects(), prepare(), atau seek ulang untuk crop.
+        overlayPreviewSessions[clip.id]?.view?.let { view ->
+            applyOverlayPreviewCropClip(clip, view)
+        }
+        overlaySelectionOverlay?.postInvalidateOnAnimation()
         if (overlayCropModeEnabled) {
-            // Lepas crop lama agar pengguna mengatur batas dari gambar sumber utuh.
-            // Hanya dijalankan saat masuk mode crop, bukan ketika handle digeser.
-            session?.let {
-                runCatching {
-                    it.player.setVideoEffects(buildOverlayPreviewEffects(
-                        clip, it.chromaKeyEffect, includeCrop = false
-                    ))
-                }
-            }
             Toast.makeText(this, "Geser kotak merah, lalu tekan Selesai Crop untuk menerapkan.", Toast.LENGTH_SHORT).show()
         } else {
-            // Terapkan Crop melalui pipeline Media3 satu kali saat konfirmasi.
-            // Posisi dan ukuran PlayerView tetap; tidak ada pemrosesan selama handle digeser.
-            session?.let {
-                runCatching {
-                    it.player.setVideoEffects(buildOverlayPreviewEffects(
-                        clip, it.chromaKeyEffect, includeCrop = true
-                    ))
-                }.onFailure { error ->
-                    recordPlaybackDiagnostic("OVERLAY_CROP_PREVIEW_ERROR clip=${clip.id.take(8)} ${error.message}")
-                }
-            }
             saveCurrentProject()
             Toast.makeText(this, "Crop overlay diterapkan.", Toast.LENGTH_SHORT).show()
         }
         updateToolMenu()
-        overlaySelectionOverlay?.postInvalidateOnAnimation()
+        syncOverlayVideoPreview()
     }
 
     private fun updateOverlayChromaKeyShader(clip: OverlayVideoClip) {
@@ -6566,21 +7494,32 @@ class MainActivity : AppCompatActivity() {
             attributes = attributes.apply { y = dp(10); dimAmount = 0f }
         }
 
-        // Sampling langsung aktif begitu popup muncul. Tidak perlu menekan tombol.
-        sampleButton.text = "PILIH WARNA DI PREVIEW"
-        startOverlayChromaColorSampling(clip) { sampled ->
-            selectedColor = sampled
-            clip.chromaKeyColor = sampled
-            enabled.isChecked = true
-            clip.chromaKeyEnabled = true
-            sampleSwatch.background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(sampled)
-                cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), Color.WHITE)
+        // Jangan aktifkan sampling otomatis saat dialog dibuka.
+        // Sampling membuat lapisan sentuh transparan di atas preview; jika langsung
+        // aktif, lapisan itu menangkap gesture drag/rotate overlay dan memunculkan
+        // instruksi pemilihan warna setiap kali pengguna hanya membuka pengaturan.
+        sampleButton.text = "AMBIL WARNA DARI PREVIEW"
+        sampleButton.isClickable = true
+        sampleButton.isFocusable = true
+        sampleButton.setOnClickListener {
+            sampleButton.isClickable = false
+            sampleButton.text = "KETUK WARNA DI PREVIEW…"
+            sampleHint.text = "Mode sampling aktif. Ketuk warna latar pada overlay; tekan lama untuk batal."
+            startOverlayChromaColorSampling(clip) { sampled ->
+                selectedColor = sampled
+                clip.chromaKeyColor = sampled
+                enabled.isChecked = true
+                clip.chromaKeyEnabled = true
+                sampleSwatch.background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(sampled)
+                    cornerRadius = dp(8).toFloat()
+                    setStroke(dp(1), Color.WHITE)
+                }
+                sampleButton.text = "AMBIL ULANG SAMPLE"
+                sampleButton.isClickable = true
+                sampleHint.text = "Warna berhasil dipilih. Tekan TERAPKAN untuk mengaktifkan Chroma Key."
+                updateOverlayChromaKeyShader(clip)
             }
-            sampleButton.text = "WARNA SUDAH TERPILIH"
-            sampleHint.text = "Warna berhasil dipilih. Tekan TERAPKAN untuk mengaktifkan Chroma Key."
-            updateOverlayChromaKeyShader(clip)
         }
     }
 
@@ -6812,7 +7751,12 @@ class MainActivity : AppCompatActivity() {
     private fun updateOverlayColorPreview(clip: OverlayVideoClip) {
         val session = overlayPreviewSessions[clip.id] ?: return
         runCatching {
-            session.player.setVideoEffects(buildOverlayPreviewEffects(clip, session.chromaKeyEffect))
+            session.player.setVideoEffects(
+                buildOverlayPreviewEffects(
+                    clip, session.chromaKeyEffect,
+                    previewState = session.dreamyPreviewState
+                )
+            )
             session.effectSignature = "persistent-gl"
             if (!player.isPlaying && session.player.playbackState == Player.STATE_READY) {
                 session.player.seekTo(session.player.currentPosition)
@@ -6841,11 +7785,32 @@ class MainActivity : AppCompatActivity() {
         } catch (_: Exception) { 0 to 0 } finally { runCatching { retriever.release() } }
     }
 
+    /**
+     * Deteksi gambar untuk jalur ekspor Media3. Beberapa document provider
+     * mengembalikan MIME kosong dan nama URI tanpa ekstensi; jangan sampai
+     * gambar tersebut masuk ke Transformer sebagai video tanpa imageDurationUs.
+     */
+    private fun isOverlayImageUri(uri: Uri): Boolean {
+        val mime = contentResolver.getType(uri).orEmpty().substringBefore(';').lowercase(Locale.US)
+        if (mime.startsWith("image/")) return true
+        val path = uri.lastPathSegment.orEmpty().lowercase(Locale.US)
+        val imageExtensions = listOf(
+            ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp",
+            ".heic", ".heif", ".avif", ".tif", ".tiff"
+        )
+        if (imageExtensions.any(path::endsWith)) return true
+
+        // Fallback untuk URI SAF yang tidak memiliki MIME/ekstensi.
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        return runCatching {
+            contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            bounds.outWidth > 0 && bounds.outHeight > 0
+        }.getOrDefault(false)
+    }
+
     private fun addOverlayVideoClip(uri: Uri) {
         try { contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
-        val mime = contentResolver.getType(uri).orEmpty().lowercase(Locale.US)
-        val path = uri.lastPathSegment.orEmpty().lowercase(Locale.US)
-        val isImage = mime.startsWith("image/") || path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".png")
+        val isImage = isOverlayImageUri(uri)
         val duration = if (isImage) 5_000L else readVideoDurationMs(uri)
         if (duration <= 0L) { showMessage("Durasi video overlay tidak dapat dibaca."); return }
         pushUndoSnapshot()
@@ -6885,9 +7850,14 @@ class MainActivity : AppCompatActivity() {
         selectedOverlayVideoClipId = null
         if (::overlayVideoTracksContainer.isInitialized) {
             for (index in 0 until overlayVideoTracksContainer.childCount) {
-                (overlayVideoTracksContainer.getChildAt(index) as? OverlayVideoTrackView)?.select(null)
+                val row = overlayVideoTracksContainer.getChildAt(index)
+                // TrackView berada di child pertama wrapper FrameLayout (lock row).
+                ((row as? FrameLayout)?.getChildAt(0) as? OverlayVideoTrackView)?.select(null)
+                row.invalidate()
             }
+            overlayVideoTracksContainer.invalidate()
         }
+        if (::overlayVideoTracksScroll.isInitialized) overlayVideoTracksScroll.invalidate()
         overlaySelectionOverlay?.invalidate()
     }
 
@@ -6898,7 +7868,11 @@ class MainActivity : AppCompatActivity() {
         // track yang benar-benar menggambar clip, bukan hanya parent container.
         // Parent invalidate saja tidak memaksa child custom View menjalankan onDraw().
         for (index in 0 until overlayVideoTracksContainer.childCount) {
-            overlayVideoTracksContainer.getChildAt(index).postInvalidateOnAnimation()
+            val row = overlayVideoTracksContainer.getChildAt(index)
+            // TrackView berada di dalam wrapper untuk menyediakan tombol gembok.
+            // Invalidate langsung custom View agar posisi clip dihitung ulang dari offset timeline.
+            (row as? FrameLayout)?.getChildAt(0)?.postInvalidateOnAnimation()
+            row.postInvalidateOnAnimation()
         }
         overlayVideoTracksContainer.postInvalidateOnAnimation()
         if (::overlayVideoTracksScroll.isInitialized) {
@@ -6940,12 +7914,12 @@ class MainActivity : AppCompatActivity() {
                 clearAudioTrackSelection()
                 if (::thisTextTracksContainer.isInitialized) {
                     for (i in 0 until thisTextTracksContainer.childCount) {
-                        (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(null)
+                        ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(null)
                     }
                 }
                 if (::thisEffectTracksContainer.isInitialized) {
                     for (i in 0 until thisEffectTracksContainer.childCount) {
-                        (thisEffectTracksContainer.getChildAt(i) as? EffectTrackView)?.select(null)
+                        ((thisEffectTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? EffectTrackView)?.select(null)
                     }
                 }
                 timeline.selectClip(null)
@@ -6980,10 +7954,11 @@ class MainActivity : AppCompatActivity() {
             },
             onClipTapped = { clip ->
                 navigateToLayerClipBoundary(clip.startTimeMs, clip.endTimeMs)
-            }
+            },
+            mainVideoSnapTargets = { videoClipManager.clips.flatMap { listOf(it.timelineStartMs, it.timelineEndMs) } }
         )
         view.select(selectedOverlayVideoClipId)
-        overlayVideoTracksContainer.addView(view, LinearLayout.LayoutParams(-1, -2))
+        overlayVideoTracksContainer.addView(createLayerLockRow(view, layerLockKey("OVERLAY", "0"), -2), LinearLayout.LayoutParams(-1, -2))
         overlayVideoTracksContainer.requestLayout()
         overlayVideoTracksContainer.postInvalidateOnAnimation()
         overlaySelectionOverlay?.postInvalidateOnAnimation()
@@ -7006,7 +7981,9 @@ class MainActivity : AppCompatActivity() {
     private fun invalidateTextTrackViews() {
         if (!::thisTextTracksContainer.isInitialized) return
         for (i in 0 until thisTextTracksContainer.childCount) {
-            thisTextTracksContainer.getChildAt(i).postInvalidateOnAnimation()
+            val row = thisTextTracksContainer.getChildAt(i)
+            (row as? FrameLayout)?.getChildAt(0)?.postInvalidateOnAnimation()
+            row.postInvalidateOnAnimation()
         }
     }
 
@@ -7027,10 +8004,10 @@ class MainActivity : AppCompatActivity() {
                     timeline.selectClip(null)
                     timeline.updateSelection(false)
                     for (i in 0 until thisTextTracksContainer.childCount) {
-                        (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(null)
+                        ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(null)
                     }
                     for (i in 0 until thisEffectTracksContainer.childCount) {
-                        (thisEffectTracksContainer.getChildAt(i) as? EffectTrackView)?.select(clip?.id)
+                        ((thisEffectTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? EffectTrackView)?.select(clip?.id)
                     }
                     if (clip != null) {
                         activeLayerGroup = "EFFECT"
@@ -7040,22 +8017,8 @@ class MainActivity : AppCompatActivity() {
                 },
                 onEditStarted = { pushUndoSnapshot() },
                 onChanged = { saveCurrentProject(); invalidateEffectTrackViews() },
-                onClipDrag = { clip, rawY ->
-                    val targetLane = (0 until thisEffectTracksContainer.childCount)
-                        .mapNotNull { index ->
-                            val targetView = thisEffectTracksContainer.getChildAt(index)
-                            val location = IntArray(2)
-                            targetView.getLocationOnScreen(location)
-                            val center = location[1] + targetView.height / 2f
-                            Triple(index, kotlin.math.abs(rawY - center), center)
-                        }.minByOrNull { it.second }?.first
-                    if (targetLane != null && targetLane != clip.trackIndex &&
-                        effectClipManager.canMoveToLane(clip, targetLane)) {
-                        if (!effectDragUndoSaved) { pushUndoSnapshot(); effectDragUndoSaved = true }
-                        effectClipManager.moveClipToLane(clip.id, targetLane)
-                        selectedEffectClipId = clip.id
-                        invalidateEffectTrackViews()
-                    }
+                onClipDrag = { _, _ ->
+                    if (!effectDragUndoSaved) { pushUndoSnapshot(); effectDragUndoSaved = true }
                 },
                 onClipDropped = { clip, rawY ->
                     val lastLaneView = (0 until thisEffectTracksContainer.childCount).lastOrNull()
@@ -7063,9 +8026,24 @@ class MainActivity : AppCompatActivity() {
                     val lastLocation = IntArray(2)
                     lastLaneView?.getLocationOnScreen(lastLocation)
                     val below = lastLaneView != null && rawY > lastLocation[1] + lastLaneView.height + dp(6)
-                    if (below) {
-                        if (!effectDragUndoSaved) pushUndoSnapshot()
-                        effectClipManager.moveClipToNewBottomLane(clip.id)
+                    val targetLane = (0 until thisEffectTracksContainer.childCount).mapNotNull { index ->
+                        val row = thisEffectTracksContainer.getChildAt(index)
+                        val location = IntArray(2); row.getLocationOnScreen(location)
+                        Triple(index, kotlin.math.abs(rawY - (location[1] + row.height / 2f)), location[1])
+                    }.minByOrNull { it.second }?.first
+                    val canDrop = below || targetLane != null
+                    if (canDrop && !effectDragUndoSaved) pushUndoSnapshot()
+                    when {
+                        below -> effectClipManager.moveClipToNewBottomLane(clip.id)
+                        targetLane != null -> {
+                            val occupied = effectClipManager.clips
+                                .filter { it.id != clip.id && it.trackIndex == targetLane }
+                                .map { it.startTimeMs to it.endTimeMs }
+                            clip.startTimeMs = TimelineDropPlacement.resolve(
+                                clip.startTimeMs, clip.durationMs, occupied
+                            )
+                            if (targetLane != clip.trackIndex) effectClipManager.moveClipToLane(clip.id, targetLane)
+                        }
                     }
                     effectClipManager.compactLanes()
                     selectedEffectClipId = clip.id
@@ -7089,10 +8067,11 @@ class MainActivity : AppCompatActivity() {
                     audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
                     invalidateTextTrackViews()
                     invalidateEffectTrackViews()
-                }
+                },
+                mainVideoSnapTargets = { videoClipManager.clips.flatMap { listOf(it.timelineStartMs, it.timelineEndMs) } }
             )
             view.select(selectedEffectClipId)
-            thisEffectTracksContainer.addView(view, LinearLayout.LayoutParams(-1, dp(36)))
+            thisEffectTracksContainer.addView(createLayerLockRow(view, layerLockKey("EFFECT", lane.toString()), dp(36)), LinearLayout.LayoutParams(-1, dp(36)))
         }
         updateLayerGroupVisibility()
     }
@@ -7100,7 +8079,9 @@ class MainActivity : AppCompatActivity() {
     private fun invalidateEffectTrackViews() {
         if (!::thisEffectTracksContainer.isInitialized) return
         for (i in 0 until thisEffectTracksContainer.childCount) {
-            thisEffectTracksContainer.getChildAt(i).postInvalidateOnAnimation()
+            val row = thisEffectTracksContainer.getChildAt(i)
+            (row as? FrameLayout)?.getChildAt(0)?.postInvalidateOnAnimation()
+            row.postInvalidateOnAnimation()
         }
     }
 
@@ -7128,7 +8109,7 @@ class MainActivity : AppCompatActivity() {
                     timeline.selectClip(null)
                     timeline.updateSelection(false)
                     for (i in 0 until thisTextTracksContainer.childCount) {
-                        (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(clip?.id)
+                        ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(clip?.id)
                     }
                     updateTextPreview()
                     updateToolMenu()
@@ -7152,17 +8133,29 @@ class MainActivity : AppCompatActivity() {
                     invalidateTextTrackViews()
                 },
                 onClipDropped = { clip, rawY ->
-                    val lastLaneView = (0 until thisTextTracksContainer.childCount)
-                        .lastOrNull()
+                    val lastLaneView = (0 until thisTextTracksContainer.childCount).lastOrNull()
                         ?.let { thisTextTracksContainer.getChildAt(it) }
                     val lastLocation = IntArray(2)
                     lastLaneView?.getLocationOnScreen(lastLocation)
-                    val droppedBelowLastLane = lastLaneView != null &&
-                        rawY > lastLocation[1] + lastLaneView.height + dp(6)
-
-                    if (droppedBelowLastLane) {
-                        if (!textDragUndoSaved) pushUndoSnapshot()
-                        textClipManager.moveClipToNewBottomLane(clip.id)
+                    val below = lastLaneView != null && rawY > lastLocation[1] + lastLaneView.height + dp(6)
+                    val targetLane = (0 until thisTextTracksContainer.childCount).mapNotNull { index ->
+                        val row = thisTextTracksContainer.getChildAt(index)
+                        val location = IntArray(2); row.getLocationOnScreen(location)
+                        Triple(index, kotlin.math.abs(rawY - (location[1] + row.height / 2f)), location[1])
+                    }.minByOrNull { it.second }?.first
+                    val canDrop = below || targetLane != null
+                    if (canDrop && !textDragUndoSaved) pushUndoSnapshot()
+                    when {
+                        below -> textClipManager.moveClipToNewBottomLane(clip.id)
+                        targetLane != null -> {
+                            val occupied = textClipManager.clips
+                                .filter { it.id != clip.id && it.trackIndex == targetLane }
+                                .map { it.startTimeMs to it.endTimeMs }
+                            clip.startTimeMs = TimelineDropPlacement.resolve(
+                                clip.startTimeMs, clip.durationMs, occupied
+                            )
+                            if (targetLane != clip.trackIndex) textClipManager.moveClipToLane(clip.id, targetLane)
+                        }
                     }
                     textClipManager.compactLanes()
                     selectedTextClipId = clip.id
@@ -7172,34 +8165,13 @@ class MainActivity : AppCompatActivity() {
                     updateTextPreview()
                     updateToolMenu()
                 },
-                onClipDrag = { clip, rawY ->
-                    val targetLane = (0 until thisTextTracksContainer.childCount)
-                        .mapNotNull { index ->
-                            val targetView = thisTextTracksContainer.getChildAt(index)
-                            val location = IntArray(2)
-                            targetView.getLocationOnScreen(location)
-                            val center = location[1] + targetView.height / 2f
-                            Triple(index, kotlin.math.abs(rawY - center), center)
-                        }
-                        .minByOrNull { it.second }
-                        ?.first
-                    if (targetLane != null && targetLane != clip.trackIndex &&
-                        textClipManager.canMoveToLane(clip, targetLane)) {
-                        if (!textDragUndoSaved) {
-                            pushUndoSnapshot()
-                            textDragUndoSaved = true
-                        }
-                        textClipManager.moveClipToLane(clip.id, targetLane)
-                        selectedTextClipId = clip.id
-                        for (i in 0 until thisTextTracksContainer.childCount) {
-                            (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(clip.id)
-                        }
-                        invalidateTextTrackViews()
-                    }
-                }
+                onClipDrag = { _, _ ->
+                    if (!textDragUndoSaved) { pushUndoSnapshot(); textDragUndoSaved = true }
+                },
+                mainVideoSnapTargets = { videoClipManager.clips.flatMap { listOf(it.timelineStartMs, it.timelineEndMs) } }
             )
             view.select(selectedTextClipId)
-            thisTextTracksContainer.addView(view, LinearLayout.LayoutParams(-1, dp(36)))
+            thisTextTracksContainer.addView(createLayerLockRow(view, layerLockKey("TEXT", lane.toString()), dp(36)), LinearLayout.LayoutParams(-1, dp(36)))
         }
         updateLayerGroupVisibility()
     }
@@ -8683,7 +9655,7 @@ class MainActivity : AppCompatActivity() {
                     playerView.foreground = null
                     if (::thisTextTracksContainer.isInitialized) {
                         for (i in 0 until thisTextTracksContainer.childCount) {
-                            (thisTextTracksContainer.getChildAt(i) as? TextTrackView)?.select(null)
+                            ((thisTextTracksContainer.getChildAt(i) as? FrameLayout)?.getChildAt(0) as? TextTrackView)?.select(null)
                         }
                     }
                     audioTrackViews.values.forEach { it.selectClip(clip?.id) }
@@ -8723,7 +9695,6 @@ class MainActivity : AppCompatActivity() {
                         rawY > lastLaneLocation[1] + lastLaneEntry.value.height + dp(6)
 
                     if (droppedBelowLastLane) {
-                        pushUndoSnapshot()
                         val oldScrollY = audioTracksScroll.scrollY
                         val moved = audioClipManager.createLaneAndMoveClip(clip.id)
                         if (moved) {
@@ -8737,61 +9708,65 @@ class MainActivity : AppCompatActivity() {
                             syncAudioPlayback()
                         }
                     } else {
-                    val targetEntry = audioTrackViews.entries
-                        .mapNotNull { entry ->
-                            val location = IntArray(2)
-                            entry.value.getLocationOnScreen(location)
-                            val top = location[1].toFloat()
-                            val bottom = top + entry.value.height
-                            if (rawY >= top - dp(6) && rawY <= bottom + dp(6)) {
-                                Triple(entry.key, entry.value, kotlin.math.abs(rawY - (top + bottom) / 2f))
-                            } else null
-                        }
-                        .minByOrNull { it.third }
-                        ?: audioTrackViews.entries
-                            .map { entry ->
+                        val targetEntry = audioTrackViews.entries
+                            .mapNotNull { entry ->
+                                val location = IntArray(2)
+                                entry.value.getLocationOnScreen(location)
+                                val top = location[1].toFloat()
+                                val bottom = top + entry.value.height
+                                if (rawY >= top - dp(6) && rawY <= bottom + dp(6)) {
+                                    Triple(entry.key, entry.value, kotlin.math.abs(rawY - (top + bottom) / 2f))
+                                } else null
+                            }
+                            .minByOrNull { it.third }
+                            ?: audioTrackViews.entries.map { entry ->
                                 val location = IntArray(2)
                                 entry.value.getLocationOnScreen(location)
                                 val centerY = location[1] + entry.value.height / 2f
                                 Triple(entry.key, entry.value, kotlin.math.abs(rawY - centerY))
-                            }
-                            .minByOrNull { it.third }
-                    val sourceLaneId = audioClipManager.lanes.firstOrNull { lane ->
-                        lane.clips.any { it.id == clip.id }
-                    }?.id
-                    if (targetEntry != null && targetEntry.first != sourceLaneId) {
-                        val oldScrollY = audioTracksScroll.scrollY
-                        pushUndoSnapshot()
-                        val moved = audioClipManager.moveClipToLane(clip.id, targetEntry.first)
-                        if (!moved) {
-                            if (undoStack.isNotEmpty()) undoStack.removeLast()
-                            Toast.makeText(this, "Layer tujuan masih bertabrakan dengan audio lain.", Toast.LENGTH_SHORT).show()
-                            saveCurrentProject()
-                        } else {
-                            selectedAudioClipId = clip.id
-                            saveCurrentProject()
-                            refreshAudioTracks()
-                            audioTracksScroll.post {
-                                audioTracksScroll.scrollTo(0, oldScrollY)
-                                selectAudioClip(clip.id)
-                                audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
-                            }
-                            syncAudioPlayback()
+                            }.minByOrNull { it.third }
+
+                        val sourceLane = audioClipManager.lanes.firstOrNull { lane ->
+                            lane.clips.any { it.id == clip.id }
                         }
-                    } else {
-                        // Posisi horizontal tetap disimpan meskipun clip dilepas di layer asal.
-                        saveCurrentProject()
+                        val targetLane = targetEntry?.first?.let { id ->
+                            audioClipManager.lanes.firstOrNull { it.id == id }
+                        } ?: sourceLane
+
+                        if (targetLane != null) {
+                            val occupied = targetLane.clips.filter { it.id != clip.id }
+                                .map { it.startTimeMs to it.endTimeMs }
+                            clip.startTimeMs = TimelineDropPlacement.resolve(
+                                clip.startTimeMs, clip.durationMs, occupied
+                            )
+                            if (targetLane.id != sourceLane?.id) {
+                                pushUndoSnapshot()
+                                val oldScrollY = audioTracksScroll.scrollY
+                                val moved = audioClipManager.moveClipToLane(clip.id, targetLane.id)
+                                if (moved) {
+                                    selectedAudioClipId = clip.id
+                                    saveCurrentProject()
+                                    refreshAudioTracks()
+                                    audioTracksScroll.post {
+                                        audioTracksScroll.scrollTo(0, oldScrollY)
+                                        selectAudioClip(clip.id)
+                                        audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
+                                    }
+                                    syncAudioPlayback()
+                                }
+                            } else {
+                                saveCurrentProject()
+                                refreshAudioTracks()
+                            }
+                        }
                     }
-                    }
-                }
+                },
+                mainVideoSnapTargets = { videoClipManager.clips.flatMap { listOf(it.timelineStartMs, it.timelineEndMs) } }
             )
 
             audioTrackViews[lane.id] = trackView
             trackView.selectClip(selectedAudioClipId)
-            audioTracksContainer.addView(
-                trackView,
-                LinearLayout.LayoutParams(-1, dp(32))
-            )
+            audioTracksContainer.addView(createLayerLockRow(trackView, layerLockKey("AUDIO", lane.id), dp(36)), LinearLayout.LayoutParams(-1, dp(36)))
         }
         // Muat pola amplitudo audio di background agar UI tidak tersendat.
         audioClipManager.clips.forEach { clip ->
@@ -8824,6 +9799,124 @@ class MainActivity : AppCompatActivity() {
                     .setAudioProcessors(arrayOf(gainProcessor))
                     .build()
             }
+        }
+    }
+
+    private fun showAudioFadeDialog(clip: AudioClip) {
+        val dialog = android.app.Dialog(this)
+        val duration = clip.durationMs.coerceAtLeast(0L)
+        var draftFadeIn = clip.fadeInMs.coerceIn(0L, duration)
+        var draftFadeOut = clip.fadeOutMs.coerceIn(0L, duration)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+            setBackground(android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(25, 27, 29))
+                cornerRadii = floatArrayOf(dp(18).toFloat(), dp(18).toFloat(),
+                    dp(18).toFloat(), dp(18).toFloat(), 0f, 0f, 0f, 0f)
+            })
+        }
+        fun formatTime(ms: Long): String = String.format(java.util.Locale.US, "%.2f detik", ms / 1000.0)
+
+        val inLabel = TextView(this).apply {
+            text = "Pudar masuk  •  ${formatTime(draftFadeIn)}"
+            textSize = 13f
+            setTextColor(Color.LTGRAY)
+        }
+        val inSlider = SeekBar(this).apply { max = 1000 }
+        val outLabel = TextView(this).apply {
+            text = "Pudar keluar  •  ${formatTime(draftFadeOut)}"
+            textSize = 13f
+            setTextColor(Color.LTGRAY)
+        }
+        val outSlider = SeekBar(this).apply { max = 1000 }
+
+        fun toProgress(ms: Long): Int =
+            if (duration <= 0L) 0 else ((ms.toDouble() / duration) * 1000.0).toInt().coerceIn(0, 1000)
+        fun fromProgress(progress: Int): Long = duration * progress.coerceIn(0, 1000) / 1000L
+
+        inSlider.progress = toProgress(draftFadeIn)
+        outSlider.progress = toProgress(draftFadeOut)
+        inSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                draftFadeIn = fromProgress(value)
+                inLabel.text = "Pudar masuk  •  ${formatTime(draftFadeIn)}"
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {}
+        })
+        outSlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                draftFadeOut = fromProgress(value)
+                outLabel.text = "Pudar keluar  •  ${formatTime(draftFadeOut)}"
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {}
+        })
+        root.addView(inLabel)
+        root.addView(inSlider, LinearLayout.LayoutParams(-1, dp(42)))
+        root.addView(outLabel)
+        root.addView(outSlider, LinearLayout.LayoutParams(-1, dp(42)))
+
+        val actions = LinearLayout(this).apply {
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val cancel = TextView(this).apply {
+            text = "BATAL"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.LTGRAY)
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setOnClickListener { dialog.dismiss() }
+        }
+        val confirm = TextView(this).apply {
+            text = "OKE"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(Color.BLACK)
+            setPadding(dp(14), dp(4), dp(14), dp(4))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(0, 210, 125))
+                cornerRadius = dp(10).toFloat()
+            }
+            setOnClickListener {
+                pushUndoSnapshot()
+                clip.fadeInMs = draftFadeIn.coerceIn(0L, duration)
+                clip.fadeOutMs = draftFadeOut.coerceIn(0L, duration)
+                refreshAudioTracks()
+                saveCurrentProject()
+                updateToolMenu()
+                dialog.dismiss()
+            }
+        }
+        actions.addView(cancel)
+        actions.addView(confirm, LinearLayout.LayoutParams(dp(66), dp(38)))
+        root.addView(actions, LinearLayout.LayoutParams(-1, dp(44)))
+
+        dialog.setContentView(root)
+        dialog.setCancelable(true)
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setLayout(-1, -2)
+            setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            attributes = attributes.apply { y = 0 }
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setDimAmount(0.18f)
+        }
+        dialog.show()
+        dialog.window?.apply {
+            setLayout(-1, -2)
+            setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+        }
+        // Samakan animasi dengan popup Effect: naik dari bawah layar.
+        root.post {
+            root.translationY = root.height.toFloat().coerceAtLeast(dp(220).toFloat())
+            root.animate().translationY(0f)
+                .setDuration(260L)
+                .setInterpolator(DecelerateInterpolator())
+                .start()
         }
     }
 
@@ -8900,7 +9993,9 @@ class MainActivity : AppCompatActivity() {
                                 .setClippingConfiguration(
                                     MediaItem.ClippingConfiguration.Builder()
                                         .setStartPositionMs(clip.sourceStartMs.coerceAtLeast(0L))
-                                        .setEndPositionMs((clip.sourceStartMs + clip.durationMs).coerceAtLeast(clip.sourceStartMs + 1L))
+                                        .setEndPositionMs((clip.sourceStartMs +
+                                            (clip.durationMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
+                                            .coerceAtLeast(clip.sourceStartMs + 1L))
                                         .build()
                                 ).build()
                         )
@@ -8929,38 +10024,131 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAudioClipSpeed(clip: AudioClip) {
-        val seek = SeekBar(this).apply {
-            max = 300
-            progress = ((clip.speed - 0.25f) * 100f).toInt().coerceIn(0, max)
+        val accent = green
+        val panelBackground = android.graphics.drawable.GradientDrawable().apply {
+            setColor(Color.rgb(20, 22, 23))
+            setStroke(dp(1), Color.rgb(58, 62, 63))
+            cornerRadius = dp(12).toFloat()
         }
         val label = TextView(this).apply {
-            text = String.format(Locale.US, "%.2fx", clip.speed)
-            setTextColor(Color.WHITE); gravity = Gravity.CENTER; textSize = 18f
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            textSize = 17f
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+        }
+        val durationLabel = TextView(this).apply {
+            gravity = Gravity.CENTER
+            setTextColor(Color.LTGRAY)
+            textSize = 13f
+        }
+        // Pertahankan rentang sumber yang sedang dipakai agar trim dan waveform tetap utuh.
+        val oldSpeed = clip.speed.coerceIn(0.25f, 4f)
+        val sourceRangeMs = (clip.durationMs * oldSpeed).toLong()
+            .coerceIn(1L, (clip.sourceDurationMs - clip.sourceStartMs).coerceAtLeast(1L))
+        fun speedAt(progress: Int): Float =
+            Math.pow(2.0, (progress.coerceIn(0, 200) - 100) / 50.0).toFloat()
+                .coerceIn(0.25f, 4f)
+        fun formatDuration(ms: Long): String {
+            val totalSeconds = (ms.coerceAtLeast(0L) + 500L) / 1000L
+            return String.format(Locale.US, "%02d:%02d", totalSeconds / 60L, totalSeconds % 60L)
+        }
+        val seek = SeekBar(this).apply {
+            max = 200
+            progress = (100 + 50.0 * (kotlin.math.ln(oldSpeed.toDouble()) / kotlin.math.ln(2.0)))
+                .toInt().coerceIn(0, max)
+            progressTintList = android.content.res.ColorStateList.valueOf(accent)
+            thumbTintList = android.content.res.ColorStateList.valueOf(accent)
+        }
+        fun updateLabels() {
+            val speed = speedAt(seek.progress)
+            val duration = (sourceRangeMs / speed).toLong().coerceAtLeast(1L)
+            label.text = String.format(Locale.US, "%.2fx", speed)
+            durationLabel.text = "Durasi klip  " + formatDuration(duration)
+        }
+        updateLabels()
+        val centerHint = TextView(this).apply {
+            text = "0.25x                         1.00x                         4.00x"
+            gravity = Gravity.CENTER
+            setTextColor(Color.GRAY)
+            textSize = 10f
         }
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                label.text = String.format(Locale.US, "%.2fx", 0.25f + value / 100f)
+                updateLabels()
             }
             override fun onStartTrackingTouch(bar: SeekBar?) {}
             override fun onStopTrackingTouch(bar: SeekBar?) {}
         })
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(4))
-            addView(label, LinearLayout.LayoutParams(-1, dp(42)))
+            setPadding(dp(16), dp(12), dp(16), dp(10))
+            setBackground(panelBackground)
+            addView(label, LinearLayout.LayoutParams(-1, dp(38)))
+            addView(durationLabel, LinearLayout.LayoutParams(-1, dp(24)))
             addView(seek, LinearLayout.LayoutParams(-1, dp(48)))
+            addView(centerHint, LinearLayout.LayoutParams(-1, dp(20)))
         }
-        androidx.appcompat.app.AlertDialog.Builder(this)
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
             .setTitle("Kecepatan audio")
             .setView(content)
-            .setNegativeButton("Batal", null)
-            .setPositiveButton("Terapkan") { _, _ ->
-                pushUndoSnapshot()
-                clip.speed = (0.25f + seek.progress / 100f).coerceIn(0.25f, 3.25f)
-                audioPlayers[clip.id]?.playbackParameters = PlaybackParameters(clip.speed)
-                saveCurrentProject()
+            .setNegativeButton("Reset", null)
+            .setPositiveButton("Terapkan", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)?.setOnClickListener {
+                seek.progress = 100
+                updateLabels()
             }
-            .show()
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)?.setOnClickListener {
+                val newSpeed = speedAt(seek.progress)
+                val newDuration = (sourceRangeMs / newSpeed).toLong().coerceAtLeast(1L)
+                val proposedEnd = clip.startTimeMs + newDuration
+                val sourceLane = audioClipManager.lanes.firstOrNull { lane ->
+                    lane.clips.any { it.id == clip.id }
+                } ?: return@setOnClickListener
+
+                pushUndoSnapshot()
+                val currentLaneFits = sourceLane.clips.none { other ->
+                    other.id != clip.id &&
+                        clip.startTimeMs < other.endTimeMs &&
+                        proposedEnd > other.startTimeMs
+                }
+                var targetLane = if (currentLaneFits) sourceLane else {
+                    audioClipManager.lanes.firstOrNull { lane ->
+                        lane.id != sourceLane.id &&
+                            !isTimelineLayerLocked("AUDIO", lane.id) &&
+                            lane.clips.none { other ->
+                                clip.startTimeMs < other.endTimeMs &&
+                                    proposedEnd > other.startTimeMs
+                            }
+                    }
+                }
+                if (targetLane == null && !currentLaneFits) {
+                    targetLane = AudioLane()
+                    audioClipManager.lanes.add(targetLane)
+                }
+
+                clip.speed = newSpeed
+                clip.durationMs = newDuration
+                if (targetLane != null && targetLane.id != sourceLane.id) {
+                    sourceLane.clips.removeAll { it.id == clip.id }
+                    targetLane.clips.add(clip)
+                    audioClipManager.lanes.removeAll { it.clips.isEmpty() }
+                }
+                audioPlayers.remove(clip.id)?.release()
+                volumePreviewPlayer?.release()
+                volumePreviewPlayer = null
+                volumePreviewGain = null
+                timeline.setDuration(projectDurationMs(), timelineController.positionMs.coerceAtMost(projectDurationMs()))
+                refreshAudioTracks()
+                selectAudioClip(clip.id)
+                syncAudioPlayback()
+                saveCurrentProject()
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
     }
 
     private fun syncVideoClipProperties() {
@@ -9179,80 +10367,94 @@ class MainActivity : AppCompatActivity() {
     private fun syncAudioPlayback() {
         if (!::player.isInitialized) return
 
+        // Siapkan decoder sebelum playhead tiba. Pemanasan hanya aktif ketika
+        // timeline benar-benar diputar dan hanya untuk clip dalam 5 detik ke depan.
         val timelinePosition = currentTimelinePosition()
         val videoIsPlaying = player.isPlaying
+        val preRollWindowMs = 5_000L
 
         audioClipManager.clips.forEach { clip ->
-            val audioPlayer = audioPlayers[clip.id]
+            val clipDistanceMs = clip.startTimeMs - timelinePosition
+            val isInsideClip = timelinePosition >= clip.startTimeMs &&
+                timelinePosition < clip.endTimeMs
+            val shouldPrepare = videoIsPlaying &&
+                (isInsideClip || clipDistanceMs in 0L..preRollWindowMs)
 
-            if (!videoIsPlaying ||
-                timelinePosition < clip.startTimeMs ||
-                timelinePosition >= clip.endTimeMs
-            ) {
-                audioPlayer?.pause()
+            var instance = audioPlayers[clip.id]
+            if (!shouldPrepare) {
+                instance?.let { prepared ->
+                    prepared.volume = 0f
+                    if (prepared.playWhenReady || prepared.isPlaying) prepared.pause()
+                }
                 return@forEach
             }
 
-            val desiredPosition = (
-                (timelinePosition - clip.startTimeMs).coerceAtLeast(0L) * clip.speed
-            ).toLong().coerceAtLeast(0L)
-
-            val gainProcessor = audioGainProcessors[clip.id] ?: GainAudioProcessor().also { audioGainProcessors[clip.id] = it }
+            val gainProcessor = audioGainProcessors[clip.id]
+                ?: GainAudioProcessor().also { audioGainProcessors[clip.id] = it }
             gainProcessor.gain = clip.volume.coerceIn(0f, 2f)
-            val instance = audioPlayer ?: run {
+
+            if (instance == null) {
                 val factory = createGainRenderersFactory(gainProcessor)
-                ExoPlayer.Builder(this, factory).build().also { created ->
-                created.setAudioAttributes(
-                    androidx.media3.common.AudioAttributes.Builder()
-                        .setUsage(C.USAGE_MEDIA)
-                        .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-                        .build(),
-                    false
-                )
-                created.volume = 1f
-                val audioItem = MediaItem.Builder()
-                    .setUri(Uri.parse(clip.filePath))
-                    .setClippingConfiguration(
-                        MediaItem.ClippingConfiguration.Builder()
-                            .setStartPositionMs(clip.sourceStartMs.coerceAtLeast(0L))
-                            .setEndPositionMs((clip.sourceStartMs + clip.durationMs).coerceAtLeast(1L))
-                            .build()
+                instance = ExoPlayer.Builder(this, factory).build().also { created ->
+                    created.setAudioAttributes(
+                        androidx.media3.common.AudioAttributes.Builder()
+                            .setUsage(C.USAGE_MEDIA)
+                            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                            .build(),
+                        false
                     )
-                    .build()
-                created.setMediaItem(audioItem)
-                // Tentukan posisi dan aktifkan playback sebelum prepare.
-                // ExoPlayer akan mulai otomatis segera setelah STATE_READY,
-                // tanpa menunggu callback atau siklus sync berikutnya.
-                created.seekTo(desiredPosition)
-                created.playWhenReady = true
-                audioPlayers[clip.id] = created
-                created.prepare()
+                    created.volume = 0f
+                    val audioItem = MediaItem.Builder()
+                        .setUri(Uri.parse(clip.filePath))
+                        .setClippingConfiguration(
+                            MediaItem.ClippingConfiguration.Builder()
+                                .setStartPositionMs(clip.sourceStartMs.coerceAtLeast(0L))
+                                .setEndPositionMs((clip.sourceStartMs +
+                                    (clip.durationMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
+                                    .coerceAtLeast(clip.sourceStartMs + 1L))
+                                .build()
+                        )
+                        .build()
+                    created.setMediaItem(audioItem)
+                    // Prepare tanpa suara; output baru dibuka saat clip aktif.
+                    created.playWhenReady = false
+                    audioPlayers[clip.id] = created
+                    created.prepare()
                 }
             }
 
-            instance.volume = 1f
+            val clipTimelinePosition = (timelinePosition - clip.startTimeMs).coerceAtLeast(0L)
             instance.playbackParameters = PlaybackParameters(clip.speed.coerceIn(0.25f, 3.25f))
 
-            // Setelah satu klip audio selesai, ExoPlayer masuk STATE_ENDED.
-            // Tanpa seek ulang, player lama tidak pernah kembali ke STATE_READY
-            // sehingga efek suara tersebut hanya terdengar pada pemutaran pertama.
-            if (instance.playbackState == Player.STATE_ENDED) {
+            if (!isInsideClip) {
+                instance.volume = 0f
+                if (instance.playWhenReady || instance.isPlaying) instance.pause()
+                return@forEach
+            }
+
+            val desiredPosition = (clipTimelinePosition * clip.speed).toLong().coerceAtLeast(0L)
+            instance.volume = AudioFadeEnvelope.gain(
+                clipTimelinePosition, clip.durationMs, clip.fadeInMs, clip.fadeOutMs
+            )
+
+            // playWhenReady boleh aktif saat BUFFERING: ExoPlayer mulai otomatis
+            // segera setelah READY, tanpa menunggu siklus polling selanjutnya.
+            if (instance.playbackState == Player.STATE_ENDED || !instance.playWhenReady) {
                 instance.seekTo(desiredPosition)
                 instance.playWhenReady = true
-            } else if (instance.playbackState == Player.STATE_READY) {
-                if (!instance.isPlaying) {
-                    instance.seekTo(desiredPosition)
-                    instance.playWhenReady = true
-                } else if (kotlin.math.abs(instance.currentPosition - desiredPosition) > 350L) {
-                    // Koreksi drift sesekali agar audio tetap sinkron tanpa tersendat tiap frame.
-                    instance.seekTo(desiredPosition)
-                }
+            } else if (instance.playbackState == Player.STATE_READY &&
+                kotlin.math.abs(instance.currentPosition - desiredPosition) > 350L
+            ) {
+                instance.seekTo(desiredPosition)
             }
         }
 
         val activeIds = audioClipManager.clips.map { it.id }.toSet()
         val removedIds = audioPlayers.keys.filter { it !in activeIds }
-        removedIds.forEach { id -> audioPlayers.remove(id)?.release(); audioGainProcessors.remove(id) }
+        removedIds.forEach { id ->
+            audioPlayers.remove(id)?.release()
+            audioGainProcessors.remove(id)
+        }
     }
 
     private fun createToolItem(
@@ -9397,6 +10599,7 @@ class MainActivity : AppCompatActivity() {
                 .putString("effect_timeline_${it.id}", encodeEffectClips())
                 .putString("overlay_video_timeline_${it.id}", OverlayVideoCodec.encode(overlayVideoClips))
                 .putString("visual_layer_order_${it.id}", visualLayerOrder.joinToString(","))
+                .putString("timeline_layer_locks_${it.id}", lockedTimelineLayers.joinToString(","))
                 .apply()
         }
 
@@ -9442,6 +10645,9 @@ class MainActivity : AppCompatActivity() {
 
         if (!::timeLabel.isInitialized) return
 
+        // Layer dapat diperpanjang setelah durasi video utama ditetapkan.
+        // Sinkronkan batas controller sebelum membaca/menampilkan posisi playhead.
+        timelineController.setDuration(projectDurationMs())
         val position = if (isRefreshingEditedPreview) {
             // Pertahankan titik edit yang sudah dipasang di controller.
             timelineController.positionMs.coerceIn(0L, projectDurationMs())
@@ -9450,17 +10656,16 @@ class MainActivity : AppCompatActivity() {
         } else {
             currentTimelinePosition()
         }
-        val duration = if (videoClipManager.clips.isNotEmpty()) {
-            projectDurationMs()
-        } else {
-            player.duration.coerceAtLeast(0L)
-        }
+        val duration = projectDurationMs().coerceAtLeast(
+            if (videoClipManager.clips.isEmpty()) player.duration.coerceAtLeast(0L) else 0L
+        )
 
         timeLabel.text =
             "${format(position)} / ${format(duration)}"
 
         if (::timeline.isInitialized) {
             timeline.updatePositionFromPlayer(position)
+            updateTimelineLayerLockPositions()
         }
         // Audio track memakai controller waktu yang sama; gambar ulang setiap frame
         // agar klip tetap melekat pada waktunya saat playhead bergerak.
@@ -9469,8 +10674,9 @@ class MainActivity : AppCompatActivity() {
         // Effect clips juga harus mengikuti playhead pada setiap frame playback.
         invalidateEffectTrackViews()
         overlayVideoTracksContainer.postInvalidateOnAnimation()
-        // Sinkronkan transformasi gambar dengan klip yang tepat di bawah playhead.
+        // Sinkronkan transformasi dan gambar utama dengan klip di bawah playhead.
         applyPreviewTransform()
+        syncMainTimelineImagePreview(position)
         updateDreamyPreviewOverlay()
         syncOverlayVideoPreview()
         updateTextPreview(force = false)
@@ -9558,9 +10764,35 @@ class MainActivity : AppCompatActivity() {
     private fun analyzeExportSources(onComplete: (List<ExportSourceProfile>) -> Unit) {
         // Pilihan "Sumber Video" dan analisis resolusi/FPS hanya berasal
         // dari klip utama. Overlay tidak boleh menentukan resolusi export.
-        val sourceUris = videoClipManager.clips.map { it.sourceUri }.distinct()
+        val sourceUris = videoClipManager.clips.filterNot { it.isImage }.map { it.sourceUri }.distinct()
         Thread {
-            val profiles = sourceUris.mapNotNull { inspectExportSource(it) }
+            val profiles = sourceUris.mapNotNull { inspectExportSource(it) }.toMutableList()
+            // Project yang seluruhnya berisi gambar tetap dapat diekspor.
+            // Dimensi gambar menjadi rasio sumber, sementara FPS mengikuti pilihan export.
+            if (profiles.isEmpty()) {
+                val imageUri = videoClipManager.clips.firstOrNull { it.isImage }?.sourceUri
+                if (imageUri != null) {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    try {
+                        contentResolver.openInputStream(Uri.parse(imageUri))?.use { input ->
+                            BitmapFactory.decodeStream(input, null, bounds)
+                        }
+                    } catch (_: Exception) {}
+                    if (bounds.outWidth > 0 && bounds.outHeight > 0) {
+                        profiles.add(ExportSourceProfile(imageUri, bounds.outWidth, bounds.outHeight, 0f))
+                    }
+                }
+            }
+            // Proyek tanpa video utama tetap dapat diekspor sebagai kanvas hitam.
+            // Ukuran preview dipakai sebagai rasio awal; pilihan resolusi/FPS tetap
+            // disediakan seperti ekspor biasa.
+            if (profiles.isEmpty() && videoClipManager.clips.isEmpty()) {
+                val canvasWidth = previewFrameContainer.width.takeIf { it > 0 } ?: 1080
+                val canvasHeight = previewFrameContainer.height.takeIf { it > 0 } ?: 1920
+                profiles.add(
+                    ExportSourceProfile("black-background", canvasWidth, canvasHeight, 0f)
+                )
+            }
             runOnUiThread { onComplete(profiles) }
         }.start()
     }
@@ -9612,19 +10844,21 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        profiles.distinctBy { it.width to it.height }
-            .sortedWith(compareBy<ExportSourceProfile> { it.width * it.height }
-                .thenBy { it.width })
-            .forEach { profile ->
-                resolutionOptions.add(
-                    ResolutionChoice(
-                        profile.width,
-                        profile.height,
-                        "Sumber Video • ${profile.resolutionLabel}",
-                        sourceVideo = true
+        if (videoClipManager.clips.isNotEmpty()) {
+            profiles.distinctBy { it.width to it.height }
+                .sortedWith(compareBy<ExportSourceProfile> { it.width * it.height }
+                    .thenBy { it.width })
+                .forEach { profile ->
+                    resolutionOptions.add(
+                        ResolutionChoice(
+                            profile.width,
+                            profile.height,
+                            "Sumber Video • ${profile.resolutionLabel}",
+                            sourceVideo = true
+                        )
                     )
-                )
-            }
+                }
+        }
 
         val sourceRatioDimensions = profiles.mapNotNull { profile ->
             val sourceAspect = profile.width.toFloat() /
@@ -9646,7 +10880,8 @@ class MainActivity : AppCompatActivity() {
             ResolutionChoice(
                 sourceRatioDimensions.first,
                 sourceRatioDimensions.second,
-                "Sumber Rasio • ${sourceRatioDimensions.first}×${sourceRatioDimensions.second}",
+                (if (videoClipManager.clips.isEmpty()) "Rasio Kanvas" else "Sumber Rasio") +
+                    " • ${sourceRatioDimensions.first}×${sourceRatioDimensions.second}",
                 sourceRatio = true
             )
         )
@@ -9805,8 +11040,10 @@ class MainActivity : AppCompatActivity() {
         }
         resolutionOptions.forEach { option ->
             tasks.add {
+                // Source resolution is always a valid export-canvas choice,
+                // even when the preview currently uses a different aspect ratio.
                 val optionEnabled = when {
-                    option.sourceVideo -> selectedPreviewRatio.isBlank()
+                    option.sourceVideo -> true
                     option.sourceRatio -> selectedPreviewRatio.isNotBlank()
                     else -> true
                 }
@@ -9847,8 +11084,8 @@ class MainActivity : AppCompatActivity() {
             showMessage("Ekspor sedang berjalan.")
             return
         }
-        if (videoClipManager.clips.isEmpty()) {
-            showMessage("Tidak ada klip video untuk diekspor.")
+        if (projectDurationMs() <= 0L) {
+            showMessage("Tidak ada klip atau layer untuk diekspor.")
             return
         }
         analyzeExportSources(::showExportSourceAnalysis)
@@ -9860,9 +11097,8 @@ class MainActivity : AppCompatActivity() {
         outputHeight: Int?,
         exportCanvasAspect: Float
     ) {
-        // Lepaskan decoder dan surface preview sebelum Transformer membuat pipeline GL export.
-        overlayPreviewSuspendedForExport = true
-        clearOverlayPreviewSessions()
+        // Lepaskan output preview utama dan decoder overlay sebelum pipeline export dibuat.
+        suspendMainPreviewForExport()
         // Dimensi encoder wajib minimal 2 px dan genap agar sesuai batasan codec hardware.
         val exportWidth = outputWidth?.let { (it / 2 * 2).coerceAtLeast(2) }
         val exportHeight = outputHeight?.let { (it / 2 * 2).coerceAtLeast(2) }
@@ -9878,8 +11114,7 @@ class MainActivity : AppCompatActivity() {
             videoClipManager.transitions.toList()
         )
         if (glProductionEdits == null) {
-            overlayPreviewSuspendedForExport = false
-            handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
             showMessage(
                 "Ekspor GL Transition belum dapat diproses: periksa urutan klip, durasi transisi, dan pastikan area sumber transisi yang berurutan tidak saling bertumpuk."
             )
@@ -9889,24 +11124,30 @@ class MainActivity : AppCompatActivity() {
         var glProductionPreflight: GlTransitionProductionExportPlan? = null
         var glAssemblyPlan: GlTransitionProductionAssemblyPlan? = null
         if (glProductionEdits.isNotEmpty()) {
-            val geometryFrameWidth = playerView.width.coerceAtLeast(1)
-            val geometryFrameHeight = playerView.height.coerceAtLeast(1)
+            val previewCoordinateWidth = playerView.width.coerceAtLeast(1)
+            val previewCoordinateHeight = playerView.height.coerceAtLeast(1)
             val geometryOutputWidth = (exportWidth
                 ?: player.videoSize.width.takeIf { it > 0 }
                 ?: previewFrameContainer.width).coerceAtLeast(2)
             val geometryOutputHeight = (exportHeight
                 ?: player.videoSize.height.takeIf { it > 0 }
                 ?: previewFrameContainer.height).coerceAtLeast(2)
+            // Transition inputs are normalized to the selected export canvas
+            // before this geometry is applied. Build the matrix in that same
+            // coordinate space, not in PlayerView's preview aspect ratio.
             val geometryByClipId = videoClipManager.clips.associate { clip ->
                 clip.id to GlTransitionClipGeometry.build(
                     clip = clip,
-                    frameWidth = geometryFrameWidth,
-                    frameHeight = geometryFrameHeight,
+                    frameWidth = geometryOutputWidth,
+                    frameHeight = geometryOutputHeight,
                     outputAspect = exportCanvasAspect,
                     previewScale = previewScale,
                     previewRotation = previewRotation,
                     previewTranslateX = previewTranslateX,
-                    previewTranslateY = previewTranslateY
+                    previewTranslateY = previewTranslateY,
+                    previewCoordinateWidth = previewCoordinateWidth,
+                    previewCoordinateHeight = previewCoordinateHeight,
+                    includePreviewTransform = selectedPreviewRatio.isNotBlank()
                 )
             }.filterValues { it != null }.mapValues { requireNotNull(it.value) }
 
@@ -9921,8 +11162,7 @@ class MainActivity : AppCompatActivity() {
             if (glProductionPreflight == null ||
                 geometryByClipId.size != videoClipManager.clips.size
             ) {
-                overlayPreviewSuspendedForExport = false
-                handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
                 recordPlaybackDiagnostic("EXPORT_BLOCKED reason=GL_PRODUCTION_PREFLIGHT_INVALID")
                 showMessage(
                     "Persiapan ekspor GL gagal: data timeline, geometri, efek, atau audio tidak konsisten."
@@ -9953,23 +11193,45 @@ class MainActivity : AppCompatActivity() {
                 }
                 val renderContent = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
-                    setPadding(dp(20), dp(12), dp(20), dp(12))
-                    addView(renderStatus, LinearLayout.LayoutParams(-1, dp(48)))
-                    addView(renderProgress, LinearLayout.LayoutParams(-1, dp(18)))
+                    setPadding(dp(16), dp(10), dp(16), dp(12))
+                    setBackgroundColor(Color.BLACK)
+                    addView(renderStatus, LinearLayout.LayoutParams(-1, dp(42)))
+                    addView(renderProgress, LinearLayout.LayoutParams(-1, dp(16)))
+                }
+                val renderTitle = TextView(this).apply {
+                    text = "MENYIAPKAN GL TRANSITION"
+                    textSize = 17f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.WHITE)
+                    setPadding(dp(20), dp(16), dp(20), dp(8))
                 }
                 glTransitionRenderDialog = androidx.appcompat.app.AlertDialog.Builder(this)
-                    .setTitle("Menyiapkan GL Transition")
+                    .setCustomTitle(renderTitle)
                     .setView(renderContent)
                     .setNegativeButton("Batal") { _, _ ->
                         glTransitionRenderQueue?.cancel()
                         glTransitionRenderQueue = null
                         clearGlTransitionReadyAssets()
-                        overlayPreviewSuspendedForExport = false
-                        handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
                         glTransitionRenderDialog = null
                     }
                     .setCancelable(false)
                     .create()
+                glTransitionRenderDialog?.setOnShowListener {
+                    glTransitionRenderDialog?.window?.setBackgroundDrawable(
+                        android.graphics.drawable.GradientDrawable().apply {
+                            setColor(Color.rgb(15, 15, 15))
+                            setStroke(dp(1), Color.rgb(55, 55, 55))
+                            cornerRadius = dp(12).toFloat()
+                        }
+                    )
+                    glTransitionRenderDialog?.window?.setLayout(
+                        (resources.displayMetrics.widthPixels * 0.94f).toInt(),
+                        android.view.WindowManager.LayoutParams.WRAP_CONTENT
+                    )
+                    glTransitionRenderDialog?.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)
+                        ?.setTextColor(Color.LTGRAY)
+                }
                 glTransitionRenderDialog?.show()
                 val queue = GlTransitionProductionRenderQueue(
                     context = this,
@@ -10005,12 +11267,21 @@ class MainActivity : AppCompatActivity() {
                             glTransitionRenderDialog?.dismiss()
                             glTransitionRenderDialog = null
                             clearGlTransitionReadyAssets()
-                            overlayPreviewSuspendedForExport = false
-                            handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
+                            val rootCause = error.cause
+                            val detail = buildString {
+                                append(error.message ?: "kesalahan tidak diketahui")
+                                if (rootCause != null) {
+                                    append("\\nPenyebab: ")
+                                    append(rootCause.javaClass.simpleName)
+                                    rootCause.message?.let { append(": ").append(it) }
+                                    rootCause.cause?.message?.let { append("\\nDetail: ").append(it) }
+                                }
+                            }
                             recordPlaybackDiagnostic(
-                                "GL_TRANSITION_RENDER_FAILED ${error.javaClass.simpleName}: ${error.message}"
+                                "GL_TRANSITION_RENDER_FAILED ${error.javaClass.simpleName}: $detail"
                             )
-                            showMessage("Render GL Transition gagal: ${error.message ?: "kesalahan tidak diketahui"}")
+                            showMessage("Render GL Transition gagal: $detail")
                         }
                     }
                 )
@@ -10026,8 +11297,7 @@ class MainActivity : AppCompatActivity() {
             )
             if (glAssemblyPlan == null) {
                 clearGlTransitionReadyAssets()
-                overlayPreviewSuspendedForExport = false
-                handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
                 recordPlaybackDiagnostic("EXPORT_BLOCKED reason=GL_ASSEMBLY_PLAN_INVALID")
                 showMessage("Penyusunan hasil GL Transition tidak valid. Silakan coba ekspor kembali.")
                 return
@@ -10049,15 +11319,18 @@ class MainActivity : AppCompatActivity() {
                 val exportSourceUri = Uri.parse(clip.sourceUri)
                 val exportSourceStart = clip.sourceStartMs
                 val exportSourceEnd = clip.sourceStartMs + clip.durationMs
-                val mediaItem = MediaItem.Builder()
-                    .setUri(exportSourceUri)
-                    .setClippingConfiguration(
+                val mediaItemBuilder = MediaItem.Builder().setUri(exportSourceUri)
+                if (clip.isImage) {
+                    mediaItemBuilder.setImageDurationMs(clip.durationMs.coerceAtLeast(1L))
+                } else {
+                    mediaItemBuilder.setClippingConfiguration(
                         MediaItem.ClippingConfiguration.Builder()
                             .setStartPositionMs(exportSourceStart.coerceAtLeast(0L))
                             .setEndPositionMs(exportSourceEnd.coerceAtLeast(exportSourceStart + 1L))
                             .build()
                     )
-                    .build()
+                }
+                val mediaItem = mediaItemBuilder.build()
                 // Kecepatan video dan audio asli disinkronkan dengan nilai speed clip.
                 // setSpeed pada EditedMediaItem mengatur kecepatan video dan audio sumber.
                 // Di sini hanya volume yang perlu diproses manual.
@@ -10084,7 +11357,12 @@ class MainActivity : AppCompatActivity() {
                         override fun getNextSpeedChangeTimeUs(timeUs: Long): Long =
                             C.TIME_UNSET
                     })
-                // Jangan melakukan frame-rate conversion per klip di sini.
+                // ImageAssetLoader membutuhkan cadence eksplisit. Konversi output
+                // tetap dilakukan oleh aggregator global; video tidak diberi batas FPS per-item.
+                if (clip.isImage) {
+                    editedBuilder.setFrameRate((outputFps?.toInt() ?: 30).coerceIn(1, 120))
+                }
+                // Jangan melakukan frame-rate conversion per klip video di sini.
                 // Semua sumber harus masuk ke satu frame aggregator global agar
                 // video 30/60 FPS dapat diselaraskan tanpa konversi ganda.
                 editedBuilder.setEffects(
@@ -10098,14 +11376,16 @@ class MainActivity : AppCompatActivity() {
                                 val frameW = playerView.width.coerceAtLeast(1).toFloat()
                                 val frameH = playerView.height.coerceAtLeast(1).toFloat()
                                 val frameAspect = frameW / frameH
-                                val hasCanvasRatio = selectedPreviewRatio.isNotBlank()
+                                val hasPreviewCanvasRatio = selectedPreviewRatio.isNotBlank()
+                                // Export canvas is selected independently from the preview canvas.
+                                // Never let a 1:1 preview setting silently force a 1:1 export.
+                                val outputAspect = exportCanvasAspect.takeIf {
+                                    it.isFinite() && it > 0f
+                                } ?: frameAspect
+                                val hasCanvasRatio = hasPreviewCanvasRatio ||
+                                    abs(outputAspect - frameAspect) > 0.001f
                                 val hasClipRotation = abs(clip.rotationDegrees) > 0.001f
                                 if (hasCanvasRatio || hasClipRotation) {
-                                    val outputAspect = if (hasCanvasRatio) {
-                                        val ratioParts = selectedPreviewRatio.split(":")
-                                        (ratioParts[0].toFloatOrNull() ?: frameAspect) /
-                                            (ratioParts.getOrNull(1)?.toFloatOrNull() ?: 1f).coerceAtLeast(0.0001f)
-                                    } else frameAspect
 
                                     // Rasio kanvas dan transformasi proyek tetap global.
                                     // Rotasi clip ditambahkan secara individual untuk setiap segmen.
@@ -10118,8 +11398,8 @@ class MainActivity : AppCompatActivity() {
                                         )
                                     }
 
-                                    val scale = if (hasCanvasRatio) (previewScale * clip.transformScale).coerceIn(0.35f, 5f) else clip.transformScale
-                                    val rotation = (if (hasCanvasRatio) previewRotation else 0f) + clip.rotationDegrees
+                                    val scale = if (hasPreviewCanvasRatio) (previewScale * clip.transformScale).coerceIn(0.35f, 5f) else clip.transformScale
+                                    val rotation = (if (hasPreviewCanvasRatio) previewRotation else 0f) + clip.rotationDegrees
                                     val radians = Math.toRadians(rotation.toDouble())
                                     val cosA = kotlin.math.cos(radians).toFloat()
                                     val sinA = kotlin.math.sin(radians).toFloat()
@@ -10200,9 +11480,7 @@ class MainActivity : AppCompatActivity() {
                                 if (glSourcePart != null) {
                                     glSourcePart.mappedEffects.forEach { mapped ->
                                         val effectClip = mapped.sourceEffect
-                                        if (effectClip.effectName == "Black & White" ||
-                                            effectClip.effectName == "Cahaya Lembut"
-                                        ) {
+                                        if (effectClip.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar")) {
                                             add(
                                                 DreamyGlEffect(
                                                     intensity = effectClip.intensity * effectClip.opacity,
@@ -10210,7 +11488,14 @@ class MainActivity : AppCompatActivity() {
                                                     warmth = effectClip.warmth,
                                                     startTimeUs = mapped.localStartMs * 1000L,
                                                     endTimeUs = mapped.localEndMs * 1000L,
-                                                    effectMode = if (effectClip.effectName == "Black & White") 1f else 2f,
+                                                    effectMode = when (effectClip.effectName) {
+                    "Black & White" -> 1f
+                    "Cahaya Lembut" -> 2f
+                    "Guncang" -> 3f
+                    "Chrome Blur" -> 4f
+                    "Jantung Bergetar" -> 5f
+                    else -> 0f
+                },
                                                     softFocus = effectClip.softFocus
                                                 )
                                             )
@@ -10223,7 +11508,7 @@ class MainActivity : AppCompatActivity() {
                                         effectTimelineStartMs + clip.timelineDurationMs
                                     effectClipManager.clips
                                         .filter {
-                                            (it.effectName == "Black & White" || it.effectName == "Cahaya Lembut") &&
+                                            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") &&
                                                 it.intensity * it.opacity > 0.001f
                                         }
                                         .forEach { effectClip ->
@@ -10243,6 +11528,9 @@ class MainActivity : AppCompatActivity() {
                                                         effectMode = when (effectClip.effectName) {
                                                             "Black & White" -> 1f
                                                             "Cahaya Lembut" -> 2f
+                                                            "Guncang" -> 3f
+                                                            "Chrome Blur" -> 4f
+                    "Jantung Bergetar" -> 5f
                                                             else -> 0f
                                                         },
                                                         softFocus = effectClip.softFocus
@@ -10323,8 +11611,7 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (error: Exception) {
             clearGlTransitionReadyAssets()
-            overlayPreviewSuspendedForExport = false
-            handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
             showMessage("Tidak dapat menyiapkan klip ekspor: ${error.message}")
             return
         }
@@ -10332,7 +11619,8 @@ class MainActivity : AppCompatActivity() {
         val output = File(cacheDir, "CAPCAKE_${System.currentTimeMillis()}.mp4")
         val progressContent = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(22), dp(18), dp(22), dp(10))
+            setPadding(dp(16), dp(10), dp(16), dp(12))
+            setBackgroundColor(Color.BLACK)
         }
         exportProgressText = TextView(this).apply {
             text = "Menyiapkan ekspor…"
@@ -10346,8 +11634,15 @@ class MainActivity : AppCompatActivity() {
         }
         progressContent.addView(exportProgressText, LinearLayout.LayoutParams(-1, dp(38)))
         progressContent.addView(exportProgressBar, LinearLayout.LayoutParams(-1, dp(18)))
+        val exportProgressTitle = TextView(this).apply {
+            text = "EXPORT CAPCAKE"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(dp(20), dp(16), dp(20), dp(8))
+        }
         exportDialog = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Export CAPCAKE")
+            .setCustomTitle(exportProgressTitle)
             .setView(progressContent)
             .setCancelable(false)
             .setNegativeButton("Batal") { _, _ ->
@@ -10358,20 +11653,33 @@ class MainActivity : AppCompatActivity() {
                 glTransitionRenderDialog?.dismiss()
                 glTransitionRenderDialog = null
                 clearGlTransitionReadyAssets()
-                overlayPreviewSuspendedForExport = false
-                handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
                 handler.removeCallbacks(exportProgressRunnable)
                 output.delete()
             }
             .create()
+        exportDialog?.setOnShowListener {
+            exportDialog?.window?.setBackgroundDrawable(
+                android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.rgb(15, 15, 15))
+                    setStroke(dp(1), Color.rgb(55, 55, 55))
+                    cornerRadius = dp(12).toFloat()
+                }
+            )
+            exportDialog?.window?.setLayout(
+                (resources.displayMetrics.widthPixels * 0.94f).toInt(),
+                android.view.WindowManager.LayoutParams.WRAP_CONTENT
+            )
+            exportDialog?.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)
+                ?.setTextColor(Color.LTGRAY)
+        }
         exportDialog?.show()
 
         val listener = object : Transformer.Listener {
             override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                 exportTransformer = null
                 clearGlTransitionReadyAssets()
-                overlayPreviewSuspendedForExport = false
-                handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
                 handler.removeCallbacks(exportProgressRunnable)
                 exportProgressBar?.progress = 100
                 exportProgressText?.text = "Menyiapkan hasil export…"
@@ -10434,8 +11742,7 @@ class MainActivity : AppCompatActivity() {
             ) {
                 exportTransformer = null
                 clearGlTransitionReadyAssets()
-                overlayPreviewSuspendedForExport = false
-                handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
                 handler.removeCallbacks(exportProgressRunnable)
                 output.delete()
                 exportDialog?.dismiss()
@@ -10669,8 +11976,17 @@ class MainActivity : AppCompatActivity() {
             // Setiap klip overlay video menjadi sequence video paralel.
             exportOverlayClips.forEach { overlayClip ->
                 val overlayStart = overlayClip.startTimeMs.coerceAtLeast(0L)
-                val overlayItemBuilder = MediaItem.Builder().setUri(Uri.parse(overlayClip.sourceUri))
-                if (overlayClip.isImage) {
+                val overlayUri = Uri.parse(overlayClip.sourceUri)
+                // Verifikasi ulang dari URI saat ekspor, karena proyek lama dapat
+                // menyimpan isImage=false untuk PNG/WebP hasil impor dari provider.
+                val overlayIsImage = overlayClip.isImage || isOverlayImageUri(overlayUri)
+                recordPlaybackDiagnostic(
+                    "EXPORT_OVERLAY_ASSET id=${overlayClip.id.take(8)} image=$overlayIsImage " +
+                        "storedImage=${overlayClip.isImage} durationMs=${overlayClip.durationMs} " +
+                        "mime=${contentResolver.getType(overlayUri)} uri=${overlayClip.sourceUri.take(120)}"
+                )
+                val overlayItemBuilder = MediaItem.Builder().setUri(overlayUri)
+                if (overlayIsImage) {
                     overlayItemBuilder.setImageDurationMs(overlayClip.durationMs.coerceAtLeast(1L))
                 } else {
                     overlayItemBuilder.setClippingConfiguration(
@@ -10683,20 +11999,36 @@ class MainActivity : AppCompatActivity() {
                 }
                 val overlayItem = overlayItemBuilder.build()
                 val overlayEffects = buildList {
-                    // Koordinat translasi berasal dari ukuran area preview, tetapi
-                    // geometri kanvas export wajib memakai rasio kanvas project yang
-                    // sudah dipastikan dari sumber utama (Original) atau rasio manual.
-                    // Presentation FIT meniru perilaku PlayerView overlay di preview:
-                    // sumber overlay diperkecil proporsional agar muat di dalam kanvas.
+                    // Pertahankan skala visual relatif terhadap area preview.
+                    // Preview overlay memakai frame preview (sering 1:1), bukan
+                    // mengecilkan sumber agar seluruhnya muat pada rasio export.
+                    // FIT mempertahankan seluruh frame sumber overlay tanpa memotong
+                    // bagian atas/bawah hanya karena rasio kanvas ekspor berbeda.
+                    // Batas area video ditangani terpisah oleh compositor, bukan
+                    // dengan memangkas tekstur sumber pada tahap Presentation.
                     val frameW = previewFrameContainer.width.coerceAtLeast(1).toFloat()
                     val frameH = previewFrameContainer.height.coerceAtLeast(1).toFloat()
-                    // Ukuran kanvas export mengikuti rasio/resolusi yang dipilih pengguna.
-                    val canvasWidth = (exportWidth ?: frameW.toInt()).coerceAtLeast(2)
-                    val canvasHeight = (exportHeight ?: frameH.toInt()).coerceAtLeast(2)
+                    // Input overlay harus dirender pada ukuran kanvas yang sama dengan
+                    // input video utama di compositor. Saat pilihan ekspor = Original,
+                    // exportWidth/exportHeight null; memakai ukuran preview di sini membuat
+                    // frame overlay jauh lebih kecil daripada background (mis. 500x500
+                    // dibanding 1920x1080). Gunakan ukuran video utama sebagai target.
+                    val canvasWidth = (exportWidth
+                        ?: player.videoSize.width.takeIf { it > 0 }
+                        ?: frameW.toInt()).coerceAtLeast(2)
+                    val canvasHeight = (exportHeight
+                        ?: player.videoSize.height.takeIf { it > 0 }
+                        ?: frameH.toInt()).coerceAtLeast(2)
+                    // Render overlay pada bidang referensi berasio Preview.
+                    // Compositor tetap menghasilkan canvas ekspor yang dipilih dan
+                    // memotong hanya bagian yang benar-benar berada di luar canvas.
+                    val overlayReferenceSize = OverlayExportCoordinateSpace.referenceFrameSize(
+                        canvasWidth, canvasHeight
+                    )
                     add(
                         Presentation.createForWidthAndHeight(
-                            canvasWidth,
-                            canvasHeight,
+                            overlayReferenceSize.width,
+                            overlayReferenceSize.height,
                             Presentation.LAYOUT_SCALE_TO_FIT
                         )
                     )
@@ -10709,7 +12041,9 @@ class MainActivity : AppCompatActivity() {
                         "EXPORT_OVERLAY id=${overlayClip.id.take(8)} " +
                             "scale=${overlayClip.transformScale} exportScale=${geometry.scale} " +
                             "rotation=${overlayClip.rotationDegrees} x=${overlayClip.transformX} y=${overlayClip.transformY} " +
-                            "previewFrame=${frameW.toInt()}x${frameH.toInt()} canvas=${canvasWidth}x${canvasHeight} " +
+                            "previewFrame=${frameW.toInt()}x${frameH.toInt()} " +
+                        "reference=${overlayReferenceSize.width}x${overlayReferenceSize.height} " +
+                        "canvas=${canvasWidth}x${canvasHeight} " +
                             "compositorAnchor=$tx,$ty"
                     )
                     // Transformasi dipindahkan ke compositor. Ini menghindari satu
@@ -10745,16 +12079,46 @@ class MainActivity : AppCompatActivity() {
                     }
                     // Keep export consistent with preview: effects reach overlay
                     // pixels only when EFFECT is above OVERLAY in the group order.
+                    // Overlay sequence diawali addGap(overlayStart), sehingga timestamp
+                    // yang diterima DreamyGlEffect pada jalur Transformer adalah waktu
+                    // komposisi/global, sama seperti jalur ekspor video utama.
+                    // Preview tetap memakai clock lokal player overlay melalui pemanggilan
+                    // buildOverlayPreviewEffects() yang mengurangi clip.startTimeMs.
+                    // Jangan kurangi overlayStart di sini: itu membuat efek bergeser
+                    // dan terpotong pada overlay yang dimulai setelah awal timeline.
                     addAll(buildEffectsForOverlayLayer(overlayClip, 0L))
                     if (overlayClip.cropLeft > 0f || overlayClip.cropTop > 0f ||
                         overlayClip.cropRight > 0f || overlayClip.cropBottom > 0f
                     ) {
-                        val cropLeft = -1f + 2f * overlayClip.cropLeft.coerceIn(0f, 0.97f)
-                        val cropRight = 1f - 2f * overlayClip.cropRight.coerceIn(0f, 0.97f)
-                        val cropBottom = -1f + 2f * overlayClip.cropBottom.coerceIn(0f, 0.97f)
-                        val cropTop = 1f - 2f * overlayClip.cropTop.coerceIn(0f, 0.97f)
+                        // Presentation FIT menambahkan ruang kosong (letterbox) bila
+                        // rasio sumber berbeda dari kanvas. Crop harus dihitung hanya
+                        // di dalam kotak gambar sumber, bukan terhadap seluruh kanvas.
+                        val sourceAspect = if (overlayClip.videoWidth > 0 && overlayClip.videoHeight > 0) {
+                            overlayClip.videoWidth.toFloat() / overlayClip.videoHeight.toFloat()
+                        } else frameW / frameH
+                        val outputAspect = overlayReferenceSize.width.toFloat() /
+                            overlayReferenceSize.height.toFloat()
+                        val contentHalfX = if (sourceAspect < outputAspect) {
+                            (sourceAspect / outputAspect).coerceIn(0.001f, 1f)
+                        } else 1f
+                        val contentHalfY = if (sourceAspect > outputAspect) {
+                            (outputAspect / sourceAspect).coerceIn(0.001f, 1f)
+                        } else 1f
+                        val cropLeft = -contentHalfX +
+                            2f * contentHalfX * overlayClip.cropLeft.coerceIn(0f, 0.97f)
+                        val cropRight = contentHalfX -
+                            2f * contentHalfX * overlayClip.cropRight.coerceIn(0f, 0.97f)
+                        val cropBottom = -contentHalfY +
+                            2f * contentHalfY * overlayClip.cropBottom.coerceIn(0f, 0.97f)
+                        val cropTop = contentHalfY -
+                            2f * contentHalfY * overlayClip.cropTop.coerceIn(0f, 0.97f)
                         if (cropLeft < cropRight && cropBottom < cropTop) {
                             add(Crop(cropLeft, cropRight, cropBottom, cropTop))
+                            recordPlaybackDiagnostic(
+                                "EXPORT_OVERLAY_CROP id=${overlayClip.id.take(8)} " +
+                                    "bounds=${cropLeft},${cropRight},${cropBottom},${cropTop} " +
+                                    "sourceAspect=$sourceAspect outputAspect=$outputAspect"
+                            )
                         }
                     }
                     if (overlayClip.zoomInDurationMs > 0L || overlayClip.zoomOutDurationMs > 0L) {
@@ -10782,8 +12146,20 @@ class MainActivity : AppCompatActivity() {
                 val overlayEditedBuilder = EditedMediaItem.Builder(overlayItem)
                     .setRemoveAudio(true)
                     .setEffects(Effects(emptyList(), overlayEffects))
-                // Cadence overlay ditangani bersama video utama oleh aggregator global.
-                // Cap per-item di sini dapat menyebabkan frame dibuang dua kali.
+                // Media3 ImageAssetLoader juga membutuhkan frame rate eksplisit
+                // pada EditedMediaItem gambar. Tanpanya, ImageAssetLoader gagal
+                // saat konstruksi (IllegalStateException di ImageAssetLoader).
+                // Frame rate ini hanya cadence sumber gambar; output tetap disinkronkan
+                // oleh aggregator global komposisi seperti sebelumnya.
+                if (overlayIsImage) {
+                    val imageSourceFps = (outputFps?.toInt() ?: 30).coerceIn(1, 120)
+                    overlayEditedBuilder.setFrameRate(imageSourceFps)
+                    recordPlaybackDiagnostic(
+                        "EXPORT_IMAGE_FRAME_RATE id=" + overlayClip.id.take(8) + " fps=" + imageSourceFps
+                    )
+                }
+                // Cadence overlay video ditangani bersama video utama oleh aggregator global.
+                // Jangan membatasi FPS video per-item karena dapat membuang frame dua kali.
                 val overlayEdited = overlayEditedBuilder.build()
                 val overlaySequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_VIDEO))
                 if (overlayStart > 0L) overlaySequence.addGap(overlayStart * 1000L)
@@ -10795,7 +12171,7 @@ class MainActivity : AppCompatActivity() {
                 sequences.add(overlaySequence.build())
 
                 // Audio overlay dipisah dari input video compositor agar suara ikut timeline.
-                if (!overlayClip.isImage && overlayClip.volume > 0f) {
+                if (!overlayIsImage && overlayClip.volume > 0f) {
                     val overlayAudioSequence = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO))
                     if (overlayStart > 0L) overlayAudioSequence.addGap(overlayStart * 1000L)
                     val overlayAudioItem = EditedMediaItem.Builder(overlayItem)
@@ -10897,7 +12273,8 @@ class MainActivity : AppCompatActivity() {
                                 MediaItem.ClippingConfiguration.Builder()
                                     .setStartPositionMs(clip.sourceStartMs.coerceAtLeast(0L))
                                     .setEndPositionMs(
-                                        (clip.sourceStartMs + clip.durationMs)
+                                        (clip.sourceStartMs +
+                                            (clip.durationMs * clip.speed.coerceIn(0.25f, 4f)).toLong())
                                             .coerceAtLeast(clip.sourceStartMs + 1L)
                                     )
                                     .build()
@@ -10919,6 +12296,14 @@ class MainActivity : AppCompatActivity() {
                                     )
                                 }
                                 add(mixer)
+                            }
+                            if (clip.fadeInMs > 0L || clip.fadeOutMs > 0L) {
+                                add(AudioFadeProcessor(
+                                    durationMs = clip.durationMs,
+                                    fadeInMs = clip.fadeInMs,
+                                    fadeOutMs = clip.fadeOutMs,
+                                    speed = clip.speed
+                                ))
                             }
                         }
 
@@ -10942,8 +12327,17 @@ class MainActivity : AppCompatActivity() {
             if (exportOverlayClips.isNotEmpty() || textSequence != null) {
                 val frameW = previewFrameContainer.width.coerceAtLeast(1).toFloat()
                 val frameH = previewFrameContainer.height.coerceAtLeast(1).toFloat()
-                val canvasWidth = (exportWidth ?: frameW.toInt()).coerceAtLeast(2)
-                val canvasHeight = (exportHeight ?: frameH.toInt()).coerceAtLeast(2)
+                // Gunakan koordinat kanvas yang sama dengan frame input overlay.
+                // Saat ekspor Original/rasio tanpa resolusi eksplisit, ukuran compositor
+                // harus mengikuti video utama, bukan ukuran jendela preview (sering 1:1).
+                // Jika berbeda, compositor menafsirkan skala overlay pada kanvas yang
+                // berbeda dari kanvas tempat Presentation overlay dirender.
+                val canvasWidth = (exportWidth
+                    ?: player.videoSize.width.takeIf { it > 0 }
+                    ?: frameW.toInt()).coerceAtLeast(2)
+                val canvasHeight = (exportHeight
+                    ?: player.videoSize.height.takeIf { it > 0 }
+                    ?: frameH.toInt()).coerceAtLeast(2)
                 val overlayCompositorLayers = exportOverlayClips.map { overlayClip ->
                     val geometry = calculateOverlayExportGeometry(
                         overlayClip, canvasWidth, canvasHeight
@@ -11069,8 +12463,7 @@ class MainActivity : AppCompatActivity() {
         } catch (error: Exception) {
             exportTransformer = null
             clearGlTransitionReadyAssets()
-            overlayPreviewSuspendedForExport = false
-            handler.post { syncOverlayVideoPreview() }
+            restoreMainPreviewAfterExport()
             handler.removeCallbacks(exportProgressRunnable)
             output.delete()
             exportDialog?.dismiss()
@@ -11353,6 +12746,12 @@ class MainActivity : AppCompatActivity() {
 
         handler.removeCallbacksAndMessages(null)
         exportFinalizeExecutor.shutdown()
+        mainStillImageRequestId++
+        requestedMainStillImageUri = null
+        mainStillImageExecutor.shutdownNow()
+        mainStillImageView?.setImageDrawable(null)
+        mainStillImageView = null
+        mainStillImageCache.evictAll()
 
         playbackListener?.let {
             player.removeListener(it)
@@ -11544,6 +12943,8 @@ class TimelineView(
     private var trimEdge: Int = 0 // -1 = kiri, +1 = kanan
     private var trimDeltaMs: Long = 0L
     private var trimDownX: Float = 0f
+    private var trimOriginOffsetPx = 0f
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { onViewportChanged() }
     private val dragLongPress = Runnable {
         if (pointerDown && pressedClip != null) {
             isDraggingClip = true
@@ -11693,6 +13094,36 @@ class TimelineView(
     // =====================================
     // THUMBNAILS
     // =====================================
+
+    fun loadImageThumbnail(uri: Uri) {
+        executor.execute {
+            val thumbnailWidth = dp(160).coerceAtLeast(1)
+            val thumbnailHeight = dp(96).coerceAtLeast(1)
+            val bitmap = runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, bounds)
+                }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                var sample = 1
+                while (bounds.outWidth / (sample * 2) >= thumbnailWidth &&
+                    bounds.outHeight / (sample * 2) >= thumbnailHeight) sample *= 2
+                val options = BitmapFactory.Options().apply { inSampleSize = sample.coerceAtLeast(1) }
+                context.contentResolver.openInputStream(uri)?.use {
+                    BitmapFactory.decodeStream(it, null, options)
+                }?.let { decoded ->
+                    Bitmap.createScaledBitmap(decoded, thumbnailWidth, thumbnailHeight, true)
+                        .also { if (it !== decoded && !decoded.isRecycled) decoded.recycle() }
+                }
+            }.getOrNull()
+            post {
+                val frames = bitmap?.let { listOf(it) }.orEmpty()
+                thumbnailSets.put(uri.toString(), ThumbnailSet(frames, 5_000L))
+                    ?.frames?.forEach { old -> if (!old.isRecycled) old.recycle() }
+                invalidate()
+            }
+        }
+    }
 
     fun loadThumbnails(
         uri: Uri,
@@ -12047,17 +13478,32 @@ class TimelineView(
             val speed = videoClip.speed.coerceIn(0.25f, 4f)
             val previewSourceDelta = if (isLiveTrimming) (trimDeltaMs * speed).toLong() else 0L
             val previewClip = if (isLiveTrimming && trimEdge < 0) {
-                val left = previewSourceDelta.coerceIn(0L, (videoClip.durationMs - 1L).coerceAtLeast(0L))
-                videoClip.copy(
-                    sourceStartMs = videoClip.sourceStartMs + left,
-                    durationMs = (videoClip.durationMs - left).coerceAtLeast(1L)
+                val left = previewSourceDelta.coerceIn(
+                    -videoClip.sourceStartMs.coerceAtLeast(0L),
+                    (videoClip.durationMs - 1L).coerceAtLeast(0L)
                 )
+                if (videoClip.isImage) {
+                    videoClip.copy(durationMs = (videoClip.durationMs - left).coerceAtLeast(1L))
+                } else {
+                    videoClip.copy(
+                        sourceStartMs = (videoClip.sourceStartMs + left).coerceAtLeast(0L),
+                        durationMs = (videoClip.durationMs - left).coerceAtLeast(1L)
+                    )
+                }
             } else if (isLiveTrimming && trimEdge > 0) {
-                val maxDuration = (videoClip.sourceDurationMs - videoClip.sourceStartMs).coerceAtLeast(1L)
-                val newDuration = (videoClip.durationMs + previewSourceDelta)
-                    .coerceIn(1L, maxDuration)
-                videoClip.copy(durationMs = newDuration)
+                if (videoClip.isImage) {
+                    // Gambar adalah sumber statis; tepi kanan boleh diperpanjang
+                    // melewati durasi default 5 detik tanpa batas durasi sumber.
+                    videoClip.copy(durationMs = (videoClip.durationMs + previewSourceDelta).coerceAtLeast(1L))
+                } else {
+                    val maxDuration = (videoClip.sourceDurationMs - videoClip.sourceStartMs).coerceAtLeast(1L)
+                    val newDuration = (videoClip.durationMs + previewSourceDelta)
+                        .coerceIn(1L, maxDuration)
+                    videoClip.copy(durationMs = newDuration)
+                }
             } else videoClip
+            // Sisi kanan clip tetap menjadi jangkar saat handle kiri digerakkan.
+            // Memperlebar clip menarik tepi kiri ke kiri; memangkas menariknya ke kanan.
             val previewClipStartMs = if (isLiveTrimming && trimEdge < 0) {
                 clipStartMs + (videoClip.timelineDurationMs - previewClip.timelineDurationMs)
             } else clipStartMs
@@ -12236,6 +13682,7 @@ class TimelineView(
                 trimEdge = 0
                 trimDeltaMs = 0L
                 trimDownX = event.x
+                trimOriginOffsetPx = controller.offsetPx
 
                 val trackTop = 27f * density
                 val trackBottom = 92f * density
@@ -12280,6 +13727,7 @@ class TimelineView(
             MotionEvent.ACTION_POINTER_DOWN -> {
                 // Kunci gesture sebagai pinch sampai SEMUA jari terangkat.
                 isPinchGesture = true
+                trimAutoScroller.stop()
                 removeCallbacks(dragLongPress)
                 pressedClip = null
                 trimClipId = null
@@ -12301,8 +13749,11 @@ class TimelineView(
                 if (event.pointerCount == 1 && !scaleDetector.isInProgress) {
                     if (trimClipId != null) {
                         moved = true
-                        val delta = ((event.x - trimDownX) / pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
-                        trimDeltaMs = if (trimEdge < 0) delta.coerceAtLeast(0L) else delta
+                        trimAutoScroller.update(event.x, event.y, event.downTime)
+                        val delta = ((event.x - trimDownX + controller.offsetPx - trimOriginOffsetPx) / pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
+                        // Trim kiri signed: geser handle ke kiri untuk memulihkan
+                        // bagian awal sumber, ke kanan untuk memangkasnya.
+                        trimDeltaMs = delta
                         invalidate()
                     } else {
                         if (!isDraggingClip && abs(event.x - downX) > dp(10)) {
@@ -12402,6 +13853,7 @@ class TimelineView(
                     return true
                 }
 
+                trimAutoScroller.stop()
                 if (trimClipId != null) {
                     val id = trimClipId!!
                     val leftDelta = if (trimEdge < 0) trimDeltaMs else 0L
@@ -12452,6 +13904,7 @@ class TimelineView(
                 removeCallbacks(dragLongPress)
                 isDraggingClip = false
                 pressedClip = null
+                trimAutoScroller.stop()
                 trimClipId = null
                 trimEdge = 0
                 trimDeltaMs = 0L

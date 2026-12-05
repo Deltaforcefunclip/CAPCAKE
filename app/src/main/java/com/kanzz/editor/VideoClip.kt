@@ -120,7 +120,9 @@ data class VideoClip(
     var zoomInDurationMs: Long = 0L,
     var zoomOutDurationMs: Long = 0L,
     var zoomInMode: Int = 0,
-    var zoomOutMode: Int = 0
+    var zoomOutMode: Int = 0,
+    /** True for a still image on the main timeline. */
+    var isImage: Boolean = false
 ) {
     // Durasi pada timeline mengikuti kecepatan: 0.5x membuat klip 2 kali lebih panjang.
     val timelineDurationMs: Long
@@ -234,15 +236,40 @@ class VideoClipManager {
         val requestedLeft = (leftDeltaTimelineMs * speed).toLong()
         val requestedRight = (rightDeltaTimelineMs * speed).toLong()
 
-        val left = requestedLeft.coerceIn(0L, (clip.durationMs - 1L).coerceAtLeast(0L))
+        // Handle kiri bersifat dua arah:
+        // delta positif memangkas bagian awal, delta negatif memulihkan sumber
+        // sebelumnya. Batas pemulihan adalah awal file sumber (0 ms).
+        if (clip.isImage) {
+            // Gambar tidak mempunyai batas akhir sumber seperti video.
+            // Handle kanan dapat memperpanjang durasi selama yang dibutuhkan.
+            val left = requestedLeft.coerceIn(0L, (clip.durationMs - 1L).coerceAtLeast(0L))
+            val remainingAfterLeft = (clip.durationMs - left).coerceAtLeast(1L)
+            val right = requestedRight
+                .coerceAtLeast(-(remainingAfterLeft - 1L))
+                .coerceAtMost(Long.MAX_VALUE - remainingAfterLeft)
+            if (left == 0L && right == 0L) return false
+
+            clip.sourceStartMs = 0L
+            clip.durationMs = (remainingAfterLeft + right).coerceAtLeast(1L)
+            recalculateTimeline()
+            return true
+        }
+
+        val left = requestedLeft.coerceIn(
+            -clip.sourceStartMs.coerceAtLeast(0L),
+            (clip.durationMs - 1L).coerceAtLeast(0L)
+        )
         val remainingAfterLeft = (clip.durationMs - left).coerceAtLeast(1L)
-        val maxRightExtension = (clip.sourceDurationMs - clip.sourceStartMs -
+        val nextSourceStart = (clip.sourceStartMs + left).coerceAtLeast(0L)
+        val maxRightExtension = (clip.sourceDurationMs - nextSourceStart -
             remainingAfterLeft).coerceAtLeast(0L)
         val right = requestedRight.coerceIn(-(remainingAfterLeft - 1L), maxRightExtension)
         if (left == 0L && right == 0L) return false
 
-        clip.sourceStartMs += left
+        clip.sourceStartMs = nextSourceStart
         clip.durationMs = (remainingAfterLeft + right).coerceAtLeast(1L)
+        // recalculateTimeline menerapkan ripple: durasi bertambah -> klip sesudahnya
+        // bergeser ke kanan; durasi berkurang -> klip sesudahnya bergeser ke kiri.
         recalculateTimeline()
         return true
     }

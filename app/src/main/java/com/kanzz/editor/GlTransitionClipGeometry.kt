@@ -34,9 +34,13 @@ object GlTransitionClipGeometry {
         previewScale: Float = 1f,
         previewRotation: Float = 0f,
         previewTranslateX: Float = 0f,
-        previewTranslateY: Float = 0f
+        previewTranslateY: Float = 0f,
+        previewCoordinateWidth: Int = frameWidth,
+        previewCoordinateHeight: Int = frameHeight,
+        includePreviewTransform: Boolean? = null
     ): GlTransitionClipGeometrySpec? {
         if (frameWidth <= 0 || frameHeight <= 0 ||
+            previewCoordinateWidth <= 0 || previewCoordinateHeight <= 0 ||
             !outputAspect.isFinite() || outputAspect <= 0f ||
             !previewScale.isFinite() || !previewRotation.isFinite() ||
             !previewTranslateX.isFinite() || !previewTranslateY.isFinite() ||
@@ -49,14 +53,21 @@ object GlTransitionClipGeometry {
         val frameH = frameHeight.toFloat()
         val frameAspect = frameW / frameH
         val hasCanvasRatio = kotlin.math.abs(outputAspect - frameAspect) > 0.0001f
-        val scale = (if (hasCanvasRatio) previewScale * clip.transformScale
+        // Preview transforms are stored in preview pixels, while this matrix
+        // is applied after each source has been normalized to export dimensions.
+        // Keep translation in normalized preview coordinates and use export
+        // aspect for rotation so 4:3/16:9 exports do not inherit PlayerView geometry.
+        val usePreviewTransform = includePreviewTransform ?: hasCanvasRatio
+        val scale = (if (usePreviewTransform) previewScale * clip.transformScale
             else clip.transformScale).coerceIn(0.35f, 5f)
-        val rotation = (if (hasCanvasRatio) previewRotation else 0f) + clip.rotationDegrees
+        val rotation = (if (usePreviewTransform) previewRotation else 0f) + clip.rotationDegrees
         val radians = Math.toRadians(rotation.toDouble())
         val cosA = kotlin.math.cos(radians).toFloat()
         val sinA = kotlin.math.sin(radians).toFloat()
-        val tx = 2f * (previewTranslateX + clip.transformX) / frameW
-        val ty = -2f * (previewTranslateY + clip.transformY) / frameH
+        val previewW = previewCoordinateWidth.toFloat()
+        val previewH = previewCoordinateHeight.toFloat()
+        val tx = 2f * (previewTranslateX + clip.transformX) / previewW
+        val ty = -2f * (previewTranslateY + clip.transformY) / previewH
         val matrix = floatArrayOf(
             scale * cosA,
             scale * sinA / frameAspect,

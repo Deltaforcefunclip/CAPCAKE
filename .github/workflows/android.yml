@@ -2,9 +2,9 @@ name: Build Android APK
 
 on:
   push:
-    branches: [ "main", "master", "feature/rife-motion-blur-foundation", "fix/export-60fps-overlay-composition", "fix/overlay-preview-export-ratio-scale" ]
+    branches: [ "main", "master", "feature/rife-motion-blur-foundation", "fix/export-60fps-overlay-composition", "fix/overlay-preview-export-ratio-scale", "feature/gl-transitions-eight" ]
   pull_request:
-    branches: [ "main", "master" ]
+    branches: [ "main", "master", "fix/overlay-preview-export-ratio-scale" ]
   workflow_dispatch:
 
 jobs:
@@ -52,30 +52,26 @@ jobs:
           CAPCAKE_KEY_PASSWORD: ${{ secrets.CAPCAKE_KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ -z "$CAPCAKE_KEYSTORE_BASE64" ]; then
-            echo "Persistent signing secrets are not configured; using the default debug key."
+          if [ -z "${CAPCAKE_KEYSTORE_BASE64}" ] || [ -z "${CAPCAKE_KEYSTORE_PASSWORD}" ] || [ -z "${CAPCAKE_KEY_ALIAS}" ] || [ -z "${CAPCAKE_KEY_PASSWORD}" ]; then
+            echo "Release signing secrets are absent or incomplete; continuing with Android's default debug signing."
             exit 0
           fi
-          test -n "$CAPCAKE_KEYSTORE_PASSWORD"
-          test -n "$CAPCAKE_KEY_ALIAS"
-          test -n "$CAPCAKE_KEY_PASSWORD"
           mkdir -p "$RUNNER_TEMP/capcake-signing"
           printf '%s' "$CAPCAKE_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$RUNNER_TEMP/capcake-signing/capcake-release.jks"
           test -s "$RUNNER_TEMP/capcake-signing/capcake-release.jks"
           KEYSTORE_FILE="$RUNNER_TEMP/capcake-signing/capcake-release.jks"
           echo "Checking keystore password..."
           if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$CAPCAKE_KEYSTORE_PASSWORD" > /dev/null 2>"$RUNNER_TEMP/capcake-signing/keytool-store.err"; then
-            echo "::error::Keystore password verification failed. Check CAPCAKE_KEYSTORE_PASSWORD against the password used when creating the local JKS."
+            echo "::error::Keystore password verification failed. Check the configured release keystore secrets."
             cat "$RUNNER_TEMP/capcake-signing/keytool-store.err"
             exit 1
           fi
-          echo "Keystore password verified. Checking alias: $CAPCAKE_KEY_ALIAS"
           if ! keytool -list -keystore "$KEYSTORE_FILE" -storepass "$CAPCAKE_KEYSTORE_PASSWORD" -alias "$CAPCAKE_KEY_ALIAS" > /dev/null 2>"$RUNNER_TEMP/capcake-signing/keytool-alias.err"; then
-            echo "::error::Keystore alias verification failed. Check CAPCAKE_KEY_ALIAS; expected alias must match the local JKS."
+            echo "::error::Keystore alias verification failed. Check CAPCAKE_KEY_ALIAS."
             cat "$RUNNER_TEMP/capcake-signing/keytool-alias.err"
             exit 1
           fi
-          echo "Persistent CAPCAKE signing keystore loaded and alias verified."
+          echo "Persistent CAPCAKE release keystore loaded and alias verified."
           echo "CAPCAKE_SIGNING_STORE_FILE=$RUNNER_TEMP/capcake-signing/capcake-release.jks" >> "$GITHUB_ENV"
           echo "CAPCAKE_SIGNING_STORE_PASSWORD=$CAPCAKE_KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
           echo "CAPCAKE_SIGNING_KEY_ALIAS=$CAPCAKE_KEY_ALIAS" >> "$GITHUB_ENV"

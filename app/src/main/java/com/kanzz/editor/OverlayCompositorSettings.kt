@@ -33,9 +33,13 @@ class CapcakeVideoCompositorSettings(
     private val fallbackOutputSize = Size(outputWidth.coerceAtLeast(2), outputHeight.coerceAtLeast(2))
     private val overlayLayers = layers.toList()
 
-    // Main video sequence is appended last; preserve its actual post-effect size.
-    override fun getOutputSize(inputSizes: List<Size>): Size =
-        inputSizes.lastOrNull() ?: fallbackOutputSize
+    // The overlay inputs are rendered using the selected export canvas dimensions.
+    // Returning the last input's size (main video) can silently replace that canvas
+    // with a different aspect/size after Media3 applies per-sequence effects. That
+    // makes compositor scale calculations use a different coordinate space from
+    // the overlay Presentation target. Keep the compositor output on the exact
+    // canvas used to calculate overlay geometry and render overlay inputs.
+    override fun getOutputSize(inputSizes: List<Size>): Size = fallbackOutputSize
 
     override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
         val layer = overlayLayers.getOrNull(inputId)

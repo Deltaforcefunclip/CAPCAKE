@@ -19,14 +19,17 @@ import kotlin.math.pow
  * envelope for drawing inside timeline clips.
  */
 object AudioWaveformDecoder {
-    private const val MAX_BAR_COUNT = 180
+    private const val MAX_BAR_COUNT = 30_000
     private const val SAMPLES_PER_SECOND = 50
     private val executor = Executors.newFixedThreadPool(2)
     private val cache = ConcurrentHashMap<String, FloatArray>()
     private val pending = ConcurrentHashMap<String, MutableList<(FloatArray) -> Unit>>()
 
     fun request(context: Context, clip: AudioClip, callback: (FloatArray) -> Unit) {
-        val key = "${clip.filePath}|${clip.sourceStartMs}|${clip.durationMs}"
+        val sourceDurationMs = clip.sourceDurationMs.coerceAtLeast(
+            clip.sourceStartMs + (clip.durationMs * clip.speed.coerceIn(0.25f, 4f)).toLong()
+        ).coerceAtLeast(1L)
+        val key = "${clip.filePath}|${sourceDurationMs}"
         cache[key]?.let {
             callback(it)
             return
@@ -57,7 +60,11 @@ object AudioWaveformDecoder {
 
     private fun decode(context: Context, clip: AudioClip): FloatArray {
         // Stable timeline density: 2 seconds = 100 points (50 points/second).
-        val durationMs = clip.durationMs.coerceAtLeast(1L)
+        // Decode satu kali untuk seluruh file sumber. UI mengambil potongan
+        // waveform sesuai sourceStart + (durasi timeline x speed).
+        val durationMs = clip.sourceDurationMs.coerceAtLeast(
+            clip.sourceStartMs + (clip.durationMs * clip.speed.coerceIn(0.25f, 4f)).toLong()
+        ).coerceAtLeast(1L)
         val barCount = ((durationMs * SAMPLES_PER_SECOND) / 1000L)
             .toInt().coerceIn(12, MAX_BAR_COUNT)
         val peaks = FloatArray(barCount)
@@ -94,8 +101,8 @@ object AudioWaveformDecoder {
             var sampleRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var channelCount = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceAtLeast(1)
             val info = MediaCodec.BufferInfo()
-            val sourceStartUs = clip.sourceStartMs * 1000L
-            val sourceEndUs = (clip.sourceStartMs + durationMs) * 1000L
+            val sourceStartUs = 0L
+            val sourceEndUs = durationMs * 1000L
 
             while (!outputDone) {
                 if (!inputDone) {
@@ -141,7 +148,7 @@ object AudioWaveformDecoder {
                                         (frame.toLong() * 1_000_000L / sampleRate)
                                     if (timeUs < sourceStartUs || timeUs >= sourceEndUs) continue
 
-                                    val bucket = (((timeUs - sourceStartUs).toDouble() /
+                                    val bucket = ((timeUs.toDouble() /
                                         (durationMs * 1000.0)) * barCount)
                                         .toInt().coerceIn(0, barCount - 1)
                                     val frameOffset = start + frame * bytesPerFrame

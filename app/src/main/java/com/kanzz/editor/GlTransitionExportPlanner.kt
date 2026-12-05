@@ -21,8 +21,9 @@ data class GlTransitionExportPlan(
 
 object GlTransitionExportPlanner {
 
-    /** Keep this list aligned with production shader assets and preview modes. */
-    val SUPPORTED_GL_TRANSITIONS = setOf("Fade", "DirectionalWipe", "Pixelize", "CrossZoom")
+    /** Canonical support list shared with the transition engine and preview. */
+    val SUPPORTED_GL_TRANSITIONS: Set<String>
+        get() = TransitionEngineCatalog.supportedGlPresetNames
 
     /** Plans a supported two-source GL transition for an adjacent clip pair. */
     fun plan(

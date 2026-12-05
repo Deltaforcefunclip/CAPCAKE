@@ -20,6 +20,7 @@ class DreamyPreviewState {
     @Volatile var warmth: Float = 0.5f
     @Volatile var softFocus: Float = 0.35f
     @Volatile var effectMode: Float = 0f
+    @Volatile var effectTimeSeconds: Float = 0f
     @Volatile var colorGrading: ColorGrading = ColorGrading()
     @Volatile var pullInZoom: Float = 1f
     @Volatile var pullInBlur: Float = 0f
@@ -158,6 +159,7 @@ class DreamyShaderProgram(
             val liveSpread: Float
             val liveWarmth: Float
             val liveMode: Float
+            val liveEffectTime: Float
             val liveSoftFocus: Float
             val active: Boolean
             val grade: ColorGrading
@@ -169,7 +171,8 @@ class DreamyShaderProgram(
                 liveIntensity = previewState.intensity.coerceIn(0f, 1f)
                 liveSpread = previewState.glowSpread.coerceIn(0f, 1f)
                 liveWarmth = previewState.warmth.coerceIn(0f, 1f)
-                liveMode = previewState.effectMode.coerceIn(0f, 2f)
+                liveMode = previewState.effectMode.coerceIn(0f, 5f)
+                liveEffectTime = previewState.effectTimeSeconds.coerceAtLeast(0f)
                 liveSoftFocus = previewState.softFocus.coerceIn(0f, 1f)
                 grade = previewState.colorGrading
                 pullZoom = previewState.pullInZoom.coerceIn(1f, 2f)
@@ -181,7 +184,8 @@ class DreamyShaderProgram(
                 liveIntensity = effectIntensity
                 liveSpread = effectSpread
                 liveWarmth = effectWarmth
-                liveMode = effectMode.coerceIn(0f, 0f + 2f)
+                liveMode = effectMode.coerceIn(0f, 5f)
+                liveEffectTime = ((presentationTimeUs - startTimeUs).coerceAtLeast(0L) / 1_000_000f)
                 liveSoftFocus = softFocus.coerceIn(0f, 1f)
                 grade = colorGrading
                 if (pullInEndUs > pullInStartUs && presentationTimeUs >= pullInStartUs && presentationTimeUs < pullInEndUs) {
@@ -220,6 +224,7 @@ class DreamyShaderProgram(
             glProgram.setFloatUniform("uBlurRadius", 0.001f + liveSpread * 0.014f)
             glProgram.setFloatUniform("uWarmth", liveWarmth)
             glProgram.setFloatUniform("uEffectMode", liveMode)
+            glProgram.setFloatUniform("uEffectTime", liveEffectTime)
             glProgram.setFloatUniform("uSoftFocus", liveSoftFocus)
             glProgram.setFloatUniform("uExposure", grade.exposure)
             glProgram.setFloatUniform("uContrast", grade.contrast)

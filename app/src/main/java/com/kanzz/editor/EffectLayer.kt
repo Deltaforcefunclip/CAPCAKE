@@ -94,7 +94,8 @@ class EffectTrackView(
     private val onTimelineScrolled: (Long) -> Unit,
     private val onClipDrag: (EffectClip, Float) -> Unit,
     private val onClipDropped: (EffectClip, Float) -> Unit,
-    private val onClipTapped: (EffectClip) -> Unit = {}
+    private val onClipTapped: (EffectClip) -> Unit = {},
+    private val mainVideoSnapTargets: () -> List<Long> = { emptyList() }
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val handler = Handler(Looper.getMainLooper())
@@ -107,12 +108,16 @@ class EffectTrackView(
         color = Color.WHITE; textSize = 10f * density; isFakeBoldText = true
     }
     private val handle = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val snapGuidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFD54F.toInt(); strokeWidth = 1.5f * density }
+    private var snapGuideTimeMs: Long? = null
     private var selectedId: String? = null
     private var touched: EffectClip? = null
     private var downX = 0f
     private var lastX = 0f
     private var originStart = 0L
     private var originDuration = 0L
+    private var trimOriginOffsetPx = 0f
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { invalidate() }
     private var mode = 0 // 1 move, 2 trim start, 3 trim end
     private var moved = false
     private var editStarted = false
@@ -120,6 +125,8 @@ class EffectTrackView(
     private var dragOriginX = 0f
     private var dragOriginTimeMs = 0L
     private var longPressTriggered = false
+    private var verticalFloatingActive = false
+    private var floatingClip: TimelineFloatingClip? = null
     private val longPressRunnable = Runnable {
         if (touched != null && mode == 1) {
             longPressTriggered = true
@@ -130,6 +137,36 @@ class EffectTrackView(
     }
 
     fun select(id: String?) { selectedId = id; invalidate() }
+
+    private fun snapTime(clip: EffectClip, proposedStartMs: Long): SnapResult {
+        val state = TimelineState(
+            clips = clips.map { item ->
+                EditorClip(
+                    id = item.id, mediaUri = "", trackIndex = laneIndex,
+                    startTime = item.startTimeMs, duration = item.durationMs,
+                    sourceDuration = item.durationMs
+                )
+            },
+            playheadMs = controller.positionMs
+        )
+        return TimelineSnapEngine.snap(
+            proposedTimeMs = proposedStartMs,
+            movingClipId = clip.id,
+            state = state,
+            pixelsPerMs = controller.pixelsPerMs,
+            tolerancePx = 10f * density,
+            extraMarkers = mainVideoSnapTargets().map { TimelineMarker(it, "MAIN_VIDEO") }
+        )
+    }
+
+    private fun hasCollision(clip: EffectClip, proposedStartMs: Long): Boolean {
+        val proposedEndMs = proposedStartMs + clip.durationMs
+        return clips.any { other ->
+            other.id != clip.id &&
+                proposedStartMs < other.endTimeMs &&
+                proposedEndMs > other.startTimeMs
+        }
+    }
 
     private fun hit(x: Float): EffectClip? = clips.lastOrNull {
         x >= controller.timeToX(it.startTimeMs) && x <= controller.timeToX(it.endTimeMs)
@@ -143,6 +180,7 @@ class EffectTrackView(
             val right = controller.timeToX(clip.endTimeMs)
             if (right < 0f || left > width) return@forEach
             val rect = RectF(left, 3f * density, right.coerceAtLeast(left + 8f), height - 3f * density)
+            if (verticalFloatingActive && touched?.id == clip.id) return@forEach
             canvas.drawRoundRect(rect, 4f * density, 4f * density, fill)
             if (clip.id == selectedId) {
                 canvas.drawRoundRect(rect, 4f * density, 4f * density, border)
@@ -155,6 +193,7 @@ class EffectTrackView(
             canvas.drawText(clip.effectName, rect.left + 8f * density, rect.centerY() + 3.5f * density, label)
             canvas.restore()
         }
+        if (!verticalFloatingActive) snapGuideTimeMs?.let { time -> val x = controller.timeToX(time); if (x in 0f..width.toFloat()) canvas.drawLine(x, 0f, x, height.toFloat(), snapGuidePaint) }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -174,6 +213,7 @@ class EffectTrackView(
                 touched?.let { clip ->
                     originStart = clip.startTimeMs
                     originDuration = clip.durationMs
+                    trimOriginOffsetPx = controller.offsetPx
                     val left = controller.timeToX(clip.startTimeMs)
                     val right = controller.timeToX(clip.endTimeMs)
                     val edge = 22f * density
@@ -190,31 +230,76 @@ class EffectTrackView(
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!longPressTriggered && mode == 1 &&
-                    (abs(event.x - downX) > 8f * density || abs(event.rawY - downY) > 8f * density)
+                    abs(event.x - downX) > 8f * density
                 ) handler.removeCallbacks(longPressRunnable)
                 val clip = touched
                 if (longPressTriggered && clip != null && controller.pixelsPerMs > 0f) {
+                    val verticalDelta = event.rawY - downY
+                    val horizontalDelta = event.x - downX
+                    if (!verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
+                        abs(verticalDelta) > abs(horizontalDelta) * 0.65f
+                    ) {
+                        verticalFloatingActive = true
+                        floatingClip = TimelineFloatingClip(
+                            this,
+                            (clip.durationMs * controller.pixelsPerMs).coerceAtLeast(24f * density),
+                            (height - 6f * density).coerceAtLeast(18f * density),
+                            (downX - controller.timeToX(clip.startTimeMs)).coerceAtLeast(0f),
+                            0xFF8E63D9.toInt(), clip.effectName
+                        )
+                    }
                     val delta = ((event.x - dragOriginX) / controller.pixelsPerMs).toLong()
-                    clip.startTimeMs = (dragOriginTimeMs + delta).coerceAtLeast(0L)
-                    onClipDrag(clip, event.rawY)
+                    val rawStart = (dragOriginTimeMs + delta).coerceAtLeast(0L)
+                    val snap = snapTime(clip, rawStart)
+                    val snappedStart = snap.timeMs.coerceAtLeast(0L)
+                    val finalStart = if (snap.snapped && (verticalFloatingActive || !hasCollision(clip, snappedStart))) {
+                        snappedStart
+                    } else rawStart
+                    if (verticalFloatingActive || !hasCollision(clip, finalStart)) {
+                        clip.startTimeMs = finalStart
+                        snapGuideTimeMs = if (finalStart == snappedStart && snap.snapped) snap.targetTimeMs else null
+                        if (verticalFloatingActive) onClipDrag(clip, event.rawY)
+                    } else {
+                        snapGuideTimeMs = null
+                    }
+                    if (verticalFloatingActive) floatingClip?.updateAtTimelineX(this, controller.timeToX(clip.startTimeMs), event.rawY)
                     invalidate()
                     return true
                 }
                 if (clip != null && controller.pixelsPerMs > 0f) {
-                    if (abs(event.x - downX) < 4f * density) {
+                    if (abs(event.x - downX) < 4f * density && mode != 2 && mode != 3) {
                         lastX = event.x
                         return true
                     }
                     if (!editStarted) { onEditStarted(); editStarted = true }
-                    val delta = ((event.x - downX) / controller.pixelsPerMs).toLong()
+                    if (mode == 2 || mode == 3) trimAutoScroller.update(event.x, event.y, event.downTime)
+                    val delta = ((event.x - downX + controller.offsetPx - trimOriginOffsetPx) / controller.pixelsPerMs).toLong()
                     when (mode) {
                         2 -> {
                             val end = originStart + originDuration
-                            val start = (originStart + delta).coerceIn(0L, end - 100L)
+                            val previousBoundary = clips.asSequence()
+                                .filter { it.id != clip.id && it.endTimeMs <= originStart }
+                                .maxOfOrNull { it.endTimeMs } ?: 0L
+                            val minStart = previousBoundary.coerceAtMost(end - 100L)
+                            val rawStart = (originStart + delta).coerceIn(minStart, end - 250L)
+                            val snap = TrimSnapEngine.snap(rawStart, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
+                            val start = snap.timeMs.coerceIn(minStart, end - 250L)
+                            snapGuideTimeMs = snap.targetTimeMs
                             clip.startTimeMs = start
                             clip.durationMs = end - start
                         }
-                        3 -> clip.durationMs = (originDuration + delta).coerceAtLeast(100L)
+                        3 -> {
+                            val originalEnd = originStart + originDuration
+                            val nextBoundary = clips.asSequence()
+                                .filter { it.id != clip.id && it.startTimeMs >= originalEnd }
+                                .minOfOrNull { it.startTimeMs } ?: Long.MAX_VALUE
+                            val maxEnd = nextBoundary.coerceAtLeast(originStart + 100L)
+                            val rawEnd = (originalEnd + delta).coerceIn(originStart + 250L, maxEnd)
+                            val snap = TrimSnapEngine.snap(rawEnd, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
+                            val end = snap.timeMs.coerceIn(originStart + 250L, maxEnd)
+                            snapGuideTimeMs = snap.targetTimeMs
+                            clip.durationMs = end - originStart
+                        }
                         else -> clip.startTimeMs = (originStart + delta).coerceAtLeast(0L)
                     }
                     moved = true
@@ -235,8 +320,12 @@ class EffectTrackView(
                 return true
             }
             MotionEvent.ACTION_UP -> {
+                trimAutoScroller.stop()
                 handler.removeCallbacks(longPressRunnable)
-                if (longPressTriggered) touched?.let { onClipDropped(it, event.rawY) }
+                if (longPressTriggered) {
+                    floatingClip?.remove(); floatingClip = null
+                    touched?.let { onClipDropped(it, event.rawY) }
+                }
                 if (moved && editStarted) onChanged()
                 val tappedClip = touched
                 val isCleanTap = tappedClip != null && !longPressTriggered &&
@@ -244,15 +333,24 @@ class EffectTrackView(
                 if (isCleanTap) tappedClip?.let { onClipTapped(it) }
                 parent?.requestDisallowInterceptTouchEvent(false)
                 touched = null
+                verticalFloatingActive = false
+                floatingClip?.remove(); floatingClip = null
                 mode = 0
+                snapGuideTimeMs = null
+                invalidate()
                 performClick()
                 return true
             }
             MotionEvent.ACTION_CANCEL -> {
+                trimAutoScroller.stop()
                 handler.removeCallbacks(longPressRunnable)
                 parent?.requestDisallowInterceptTouchEvent(false)
                 touched = null
+                verticalFloatingActive = false
+                floatingClip?.remove(); floatingClip = null
                 mode = 0
+                snapGuideTimeMs = null
+                invalidate()
                 return true
             }
         }

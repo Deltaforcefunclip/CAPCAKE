@@ -21,6 +21,9 @@ class SharedTimelineController {
     // Lebar area timeline
     var viewportWidthPx = 0f
 
+    // Callback ringan agar tingkat zoom tersimpan per project setiap kali berubah.
+    var onZoomChanged: ((Float) -> Unit)? = null
+
 
     // =================================
     // DURASI
@@ -98,6 +101,7 @@ class SharedTimelineController {
         val minScale = if (viewportWidthPx > 0f) viewportWidthPx / 30_000f else 0.00005f
         val maxScale = if (viewportWidthPx > 0f) viewportWidthPx / 2_000f else 0.05f
         pixelsPerMs = (pixelsPerMs * scaleFactor).coerceIn(minScale, maxScale)
+        onZoomChanged?.invoke(pixelsPerMs)
     }
 
 

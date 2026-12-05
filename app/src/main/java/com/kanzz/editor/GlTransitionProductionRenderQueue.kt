@@ -115,7 +115,17 @@ class GlTransitionProductionRenderQueue(
                 synchronized(this@GlTransitionProductionRenderQueue) {
                     activeTransformer = null
                     output.delete()
-                    if (!cancelled && !finished) fail(exportException)
+                    if (!cancelled && !finished) {
+                        val detail = exportException.cause?.message
+                            ?: exportException.message
+                            ?: "unknown Media3 frame-processing failure"
+                        fail(
+                            IllegalStateException(
+                                "GL transition '${request.edit.transitionName}' render failed: $detail",
+                                exportException
+                            )
+                        )
+                    }
                 }
             }
         }
