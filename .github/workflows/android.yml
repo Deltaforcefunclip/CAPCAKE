@@ -2,9 +2,9 @@ name: Build Android APK
 
 on:
   push:
-    branches: [ "main", "master", "feature/rife-motion-blur-foundation", "fix/export-60fps-overlay-composition", "fix/overlay-preview-export-ratio-scale", "feature/gl-transitions-eight", "fix-trim-edge-auto-scroll", "feature/audio-loudness-normalization" ]
+    branches: [ "main", "master", "feature/rife-motion-blur-foundation", "fix/export-60fps-overlay-composition", "fix/overlay-preview-export-ratio-scale", "feature/gl-transitions-eight", "fix-trim-edge-auto-scroll", "feature/audio-loudness-normalization", "feature/audio-normalization-controls" ]
   pull_request:
-    branches: [ "main", "master", "fix/overlay-preview-export-ratio-scale" ]
+    branches: [ "main", "master", "fix/overlay-preview-export-ratio-scale", "fix-trim-edge-auto-scroll" ]
   workflow_dispatch:
 
 jobs:
