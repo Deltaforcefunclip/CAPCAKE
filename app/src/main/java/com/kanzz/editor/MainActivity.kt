@@ -795,7 +795,13 @@ class MainActivity : AppCompatActivity() {
                                 "SCRUB_PROXY_SEEK_FRAME pts=${presentationTimeUs}us " +
                                     "target=${expectedMs}ms"
                             )
-                            if (!scrubFinishing && !scrubSeekScheduled) {
+                            if (scrubFinishing) {
+                                // Ketika jari dilepas, pastikan frame terakhir yang diminta
+                                // benar-benar selesai sebelum sesi scrub ditutup.
+                                handler.removeCallbacks(scrubSettleRunnable)
+                                scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
+                                handler.postDelayed(scrubSettleRunnable, 150L)
+                            } else if (!scrubSeekScheduled) {
                                 scrubSeekScheduled = true
                                 handler.postDelayed(scrubSeekRunnable, 24L)
                             }
@@ -945,12 +951,43 @@ class MainActivity : AppCompatActivity() {
             )
 
             handler.removeCallbacks(scrubSeekRunnable)
-            handler.removeCallbacks(scrubSeekWatchdogRunnable)
             scrubSeekScheduled = false
-            scrubSeekInFlight = false
             handler.removeCallbacks(scrubSettleRunnable)
-            scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
-            handler.postDelayed(scrubSettleRunnable, 150L)
+
+            // Gerakan jari terakhir mungkin terjadi ketika seek sebelumnya masih
+            // diproses. Kirim satu seek final ke Proxy agar frame yang tertahan tidak
+            // menjadi gambar akhir setelah jari dilepas.
+            var waitingForFinalProxyFrame = false
+            if (dedicatedScrubProxyActive) {
+                handler.removeCallbacks(scrubSeekWatchdogRunnable)
+                scrubSeekInFlight = false
+                val finalClip = videoClipManager.clips.firstOrNull {
+                    finalTarget >= it.timelineStartMs &&
+                        finalTarget < it.timelineEndMs && !it.isImage
+                }
+                dedicatedScrubExpectedFramePositionMs = finalClip?.let {
+                    (finalTarget - it.timelineStartMs).coerceAtLeast(0L)
+                } ?: -1L
+                if (finalClip != null) {
+                    scrubSeekInFlight = true
+                    handler.postDelayed(scrubSeekWatchdogRunnable, 1400L)
+                    waitingForFinalProxyFrame = seekDedicatedScrubProxy(finalTarget)
+                    if (!waitingForFinalProxyFrame) {
+                        scrubSeekInFlight = false
+                        handler.removeCallbacks(scrubSeekWatchdogRunnable)
+                    } else {
+                        recordPlaybackDiagnostic("SCRUB_PROXY_FINAL_SEEK target=${finalTarget}ms")
+                    }
+                }
+            } else {
+                handler.removeCallbacks(scrubSeekWatchdogRunnable)
+                scrubSeekInFlight = false
+            }
+
+            if (!waitingForFinalProxyFrame) {
+                scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
+                handler.postDelayed(scrubSettleRunnable, 150L)
+            }
         }
     }
 
