@@ -4375,14 +4375,17 @@ class MainActivity : AppCompatActivity() {
                         Player.STATE_ENDED -> "ENDED"
                         else -> state.toString()
                     }
+                    val proxyPlayer = dedicatedScrubPlayer
                     recordPlaybackDiagnostic(
-                        "SCRUB_PROXY_STATE state=$stateName playWhenReady=$playWhenReady " +
-                            "isPlaying=$isPlaying position=${currentPosition}ms " +
+                        "SCRUB_PROXY_STATE state=$stateName " +
+                            "playWhenReady=${proxyPlayer?.playWhenReady} " +
+                            "isPlaying=${proxyPlayer?.isPlaying} " +
+                            "position=${proxyPlayer?.currentPosition}ms " +
                             "clip=${dedicatedScrubProxyClipId?.take(8)}"
                     )
                 }
 
-                override fun onPlayerError(error: PlaybackException) {
+                override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                     recordPlaybackDiagnostic(
                         "SCRUB_PROXY_ERROR code=${error.errorCodeName} " +
                             "message=${error.message?.take(180)}"
