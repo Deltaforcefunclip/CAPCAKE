@@ -715,10 +715,11 @@ class MainActivity : AppCompatActivity() {
         if (isTimelineScrubbing && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED)) {
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - lastScrubSeekElapsedMs
-            // Jangan kirim seek baru sebelum decoder selesai memproses seek sebelumnya.
-            if (elapsed < 180L) {
+            // Batasi sekitar 10 seek/detik agar preview lebih responsif tanpa
+            // membanjiri decoder saat pengguna menggeser timeline.
+            if (elapsed < 100L) {
                 scrubSeekScheduled = true
-                handler.postDelayed(scrubSeekRunnable, 180L - elapsed)
+                handler.postDelayed(scrubSeekRunnable, 100L - elapsed)
             } else {
                 val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
                 if (kotlin.math.abs(player.currentPosition - target) > 120L) {
@@ -4162,7 +4163,7 @@ class MainActivity : AppCompatActivity() {
         updatePlayButton()
     }
 
-    /** Kirim posisi terbaru maksimal setiap 50 ms; posisi akhir tetap di-seek presisi. */
+    /** Jadwalkan posisi terbaru; throttle 100 ms membatasi seek sekitar 10 kali/detik. Posisi akhir tetap presisi. */
     private fun requestScrubSeek(positionMs: Long) {
         pendingScrubPositionMs = positionMs.coerceIn(0L, projectDurationMs())
         if (!isTimelineScrubbing || scrubSeekScheduled) return
