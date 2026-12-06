@@ -711,7 +711,11 @@ class MainActivity : AppCompatActivity() {
                 "SCRUB_SEEK_WATCHDOG state=${player.playbackState} " +
                     "target=${pendingScrubPositionMs}ms position=${player.currentPosition}ms"
             )
-            if (!scrubFinishing && !scrubSeekScheduled) {
+            if (scrubFinishing) {
+                // Jangan biarkan sesi scrub menggantung bila frame final gagal keluar.
+                scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
+                handler.postDelayed(scrubSettleRunnable, 150L)
+            } else if (!scrubSeekScheduled) {
                 scrubSeekScheduled = true
                 handler.post(scrubSeekRunnable)
             }
