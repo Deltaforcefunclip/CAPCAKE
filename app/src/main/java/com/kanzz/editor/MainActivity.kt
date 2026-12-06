@@ -43,6 +43,7 @@ import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -663,6 +664,43 @@ class MainActivity : AppCompatActivity() {
     private var lastScrubInputElapsedMs = 0L
     private var scrubFrameIntervalMs = 100L
     private var scrubSettleStartedAtMs = 0L
+    // Ukur frame video yang benar-benar masuk ke jalur render selama gesture scrub.
+    private var scrubFpsWindowStartMs = 0L
+    private var scrubFpsWindowFrameCount = 0
+    private var scrubLastFramePresentationTimeUs = 0L
+
+    private val scrubVideoFrameMetadataListener = object : VideoFrameMetadataListener {
+        override fun onVideoFrameAboutToBeRendered(
+            presentationTimeUs: Long,
+            releaseTimeNs: Long,
+            format: Format,
+            mediaFormat: MediaFormat?
+        ) {
+            if (!isTimelineScrubbing) return
+
+            val now = SystemClock.elapsedRealtime()
+            if (scrubFpsWindowStartMs == 0L) {
+                scrubFpsWindowStartMs = now
+                scrubFpsWindowFrameCount = 0
+            }
+            scrubFpsWindowFrameCount++
+            scrubLastFramePresentationTimeUs = presentationTimeUs
+
+            val elapsed = now - scrubFpsWindowStartMs
+            if (elapsed >= 500L) {
+                val fps = scrubFpsWindowFrameCount * 1000f / elapsed.coerceAtLeast(1L)
+                recordPlaybackDiagnostic(
+                    "SCRUB_FRAME_RATE fps=${"%.1f".format(Locale.US, fps)} " +
+                        "frames=$scrubFpsWindowFrameCount window=${elapsed}ms " +
+                        "target=${pendingScrubPositionMs}ms pts=${scrubLastFramePresentationTimeUs}us " +
+                        "size=${format.width}x${format.height}"
+                )
+                scrubFpsWindowStartMs = now
+                scrubFpsWindowFrameCount = 0
+            }
+        }
+    }
+
     // Satu percobaan pemulihan untuk kegagalan AudioTrack per sesi editor.
     private var audioInitRecoveryAttempted = false
 
@@ -1079,12 +1117,21 @@ class MainActivity : AppCompatActivity() {
             // Siapkan hingga 5 detik media berikutnya agar perpindahan klip lebih siap.
             preloadConfiguration = ExoPlayer.PreloadConfiguration(5_000_000L)
             addAnalyticsListener(playbackAnalyticsListener)
+            setVideoFrameMetadataListener(scrubVideoFrameMetadataListener)
             addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(state: Int) {
                     recordPlaybackDiagnostic(
                         "PLAYER_STATE state=$state playWhenReady=$playWhenReady isPlaying=$isPlaying " +
                             "item=$currentMediaItemIndex position=${currentPosition}ms"
                     )
+                    if (state == Player.STATE_READY && isTimelineScrubbing && !scrubSeekScheduled) {
+                        // Seek yang tertahan ketika BUFFERING harus dilanjutkan memakai target terbaru.
+                        val latestTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+                        if (kotlin.math.abs(currentPosition - latestTarget) > 120L) {
+                            scrubSeekScheduled = true
+                            handler.post(scrubSeekRunnable)
+                        }
+                    }
                     if (state == Player.STATE_READY && previewVisualPipelineUpdatePending &&
                         !isTimelineScrubbing) {
                         handler.post { updatePreviewVisualPipeline() }
@@ -4163,6 +4210,9 @@ class MainActivity : AppCompatActivity() {
         lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
         scrubFrameIntervalMs = 100L
         scrubSettleStartedAtMs = 0L
+        scrubFpsWindowStartMs = 0L
+        scrubFpsWindowFrameCount = 0
+        scrubLastFramePresentationTimeUs = 0L
         if (player.isPlaying) player.pause()
         // Gunakan keyframe terdekat selama jari bergerak; seek presisi hanya
         // dilakukan sekali setelah jari dilepas.
