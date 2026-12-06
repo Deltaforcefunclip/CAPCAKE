@@ -185,6 +185,7 @@ class MainActivity : AppCompatActivity() {
             else currentTimelinePosition()
         }.getOrDefault(0L).coerceAtLeast(0L)
         if (::player.isInitialized) player.pause()
+        hideScrubPreviewFrame()
         clearOverlayPreviewSessions()
         if (::playerView.isInitialized) playerView.player = null
         mainStillImageRequestId++
