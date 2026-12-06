@@ -1528,6 +1528,7 @@ class MainActivity : AppCompatActivity() {
                 // Hapus cache proxy milik project ini saja. Folder dipisah
                 // berdasarkan ID project agar duplikat/project lain aman.
                 File(cacheDir, "preview_proxies/${project.id}").deleteRecursively()
+                File(filesDir, "timeline_thumbnails/${project.id}").deleteRecursively()
 
                 // Hapus data timeline tersimpan agar project yang dihapus
                 // tidak meninggalkan data yatim di SharedPreferences.
@@ -2975,6 +2976,7 @@ class MainActivity : AppCompatActivity() {
             this,
             timelineController,
             videoClipManager,
+            currentProject?.id ?: "unsaved",
             onTransitionClick = { transition -> showTransitionPicker(transition) },
             onChange = { position ->
                 // Media3 Scrubbing Mode mengelola seek cepat dan membuang target
@@ -5124,6 +5126,8 @@ class MainActivity : AppCompatActivity() {
                                 pushUndoSnapshot()
 
                                 if (videoClipManager.remove(selectedVideoClipId)) {
+                                    // Cache persisten hanya milik clip yang benar-benar dihapus.
+                                    timeline.deleteClipThumbnailCache(selectedVideoClipId)
                                     // Ripple delete berlaku serentak untuk seluruh layer.
                                     // Clip yang menyentuh rentang waktu terhapus dibuang utuh,
                                     // sedangkan clip setelahnya bergeser ke kiri sebesar durasi
@@ -13345,6 +13349,7 @@ class TimelineView(
     context: android.content.Context,
     private val controller: SharedTimelineController,
     private val videoClips: VideoClipManager,
+    private val thumbnailProjectId: String,
     private val onTransitionClick: (VideoTransition) -> Unit,
     private val onChange: (Long) -> Unit,
     private val onTap: (VideoClip?) -> Unit,
@@ -13535,9 +13540,18 @@ class TimelineView(
     private val thumbnailSets = mutableMapOf<String, ThumbnailSet>()
 
     // Video frames are requested only for tiles currently drawn in the viewport.
-    private data class ThumbnailRequest(val uri: Uri, val timeMs: Long, val key: String)
+    private data class ThumbnailRequest(
+        val clipId: String,
+        val uri: Uri,
+        val timeMs: Long,
+        val key: String
+    )
     private val thumbnailFrameCache = object : java.util.LinkedHashMap<String, Bitmap>(256, 0.75f, true) {}
     private val thumbnailDurations = mutableMapOf<String, Long>()
+    private val persistentThumbnailDirectory = File(
+        context.filesDir,
+        "timeline_thumbnails/${thumbnailProjectId}"
+    )
     private val thumbnailRequestLock = Any()
     private val thumbnailRequests = java.util.ArrayDeque<ThumbnailRequest>()
     private val thumbnailPendingKeys = mutableSetOf<String>()
@@ -13718,6 +13732,27 @@ class TimelineView(
         }
     }
 
+    private fun thumbnailFileFor(clipId: String, sourceTimeMs: Long): File {
+        val safeClipId = clipId.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        return File(File(persistentThumbnailDirectory, safeClipId), "${sourceTimeMs.coerceAtLeast(0L)}.jpg")
+    }
+
+    /** Remove only the persistent and in-memory thumbnails belonging to a deleted clip. */
+    fun deleteClipThumbnailCache(clipId: String?) {
+        if (clipId.isNullOrBlank()) return
+        File(persistentThumbnailDirectory, clipId.replace(Regex("[^A-Za-z0-9_-]"), "_"))
+            .deleteRecursively()
+        val prefix = "$clipId#"
+        val iterator = thumbnailFrameCache.entries.iterator()
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+            if (entry.key.startsWith(prefix)) {
+                if (!entry.value.isRecycled) entry.value.recycle()
+                iterator.remove()
+            }
+        }
+    }
+
     /** Register duration; video frames are extracted on demand from visible tiles. */
     fun loadThumbnails(uri: Uri, videoDuration: Long) {
         post {
@@ -13726,17 +13761,17 @@ class TimelineView(
         }
     }
 
-    private fun requestVideoThumbnail(uri: Uri, sourceTimeMs: Long) {
+    private fun requestVideoThumbnail(clipId: String, uri: Uri, sourceTimeMs: Long) {
         val safeTimeMs = sourceTimeMs.coerceAtLeast(0L)
-        val uriKey = uri.toString()
-        val key = "$uriKey#$safeTimeMs"
+        // Identitas cache mengikuti project + clip, bukan URI sumber.
+        val key = "$clipId#$safeTimeMs"
         if (thumbnailFrameCache.containsKey(key)) return
 
         var startWorker = false
         synchronized(thumbnailRequestLock) {
             if (key in thumbnailPendingKeys) return
             thumbnailPendingKeys.add(key)
-            thumbnailRequests.addLast(ThumbnailRequest(uri, safeTimeMs, key))
+            thumbnailRequests.addLast(ThumbnailRequest(clipId, uri, safeTimeMs, key))
             if (!thumbnailWorkerScheduled) {
                 thumbnailWorkerScheduled = true
                 startWorker = true
@@ -13759,27 +13794,48 @@ class TimelineView(
 
                 var resultBitmap: Bitmap? = null
                 try {
-                    val uriKey = request.uri.toString()
-                    val retriever = retrievers.getOrPut(uriKey) {
-                        MediaMetadataRetriever().apply { setDataSource(context, request.uri) }
-                    }
                     val thumbW = dp(80).coerceAtLeast(1)
                     val thumbH = dp(48).coerceAtLeast(1)
-                    val extracted = if (android.os.Build.VERSION.SDK_INT >= 27) {
-                        retriever.getScaledFrameAtTime(
-                            request.timeMs * 1000L,
-                            MediaMetadataRetriever.OPTION_CLOSEST,
-                            thumbW, thumbH
-                        )
+                    val diskFile = thumbnailFileFor(request.clipId, request.timeMs)
+                    // Selalu coba cache disk lebih dahulu; ekstraksi hanya jika belum ada.
+                    val cachedBitmap = if (diskFile.isFile && diskFile.length() > 0L) {
+                        BitmapFactory.decodeFile(diskFile.absolutePath)
+                    } else null
+                    if (cachedBitmap != null) {
+                        resultBitmap = cachedBitmap
                     } else {
-                        retriever.getFrameAtTime(request.timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
-                    }
-                    if (extracted != null) {
-                        resultBitmap = if (extracted.width != thumbW || extracted.height != thumbH) {
-                            Bitmap.createScaledBitmap(extracted, thumbW, thumbH, true).also {
-                                if (it !== extracted && !extracted.isRecycled) extracted.recycle()
+                        val uriKey = request.uri.toString()
+                        val retriever = retrievers.getOrPut(uriKey) {
+                            MediaMetadataRetriever().apply { setDataSource(context, request.uri) }
+                        }
+                        val extracted = if (android.os.Build.VERSION.SDK_INT >= 27) {
+                            retriever.getScaledFrameAtTime(
+                                request.timeMs * 1000L,
+                                MediaMetadataRetriever.OPTION_CLOSEST,
+                                thumbW, thumbH
+                            )
+                        } else {
+                            retriever.getFrameAtTime(
+                                request.timeMs * 1000L,
+                                MediaMetadataRetriever.OPTION_CLOSEST
+                            )
+                        }
+                        if (extracted != null) {
+                            resultBitmap = if (extracted.width != thumbW || extracted.height != thumbH) {
+                                Bitmap.createScaledBitmap(extracted, thumbW, thumbH, true).also {
+                                    if (it !== extracted && !extracted.isRecycled) extracted.recycle()
+                                }
+                            } else extracted
+                            // Simpan frame agar tetap tersedia setelah aplikasi ditutup.
+                            resultBitmap?.let { bitmap ->
+                                runCatching {
+                                    diskFile.parentFile?.mkdirs()
+                                    diskFile.outputStream().use { output ->
+                                        bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)
+                                    }
+                                }
                             }
-                        } else extracted
+                        }
                     }
                 } catch (_: Exception) {
                     // One bad frame must not stop other viewport requests.
@@ -13983,7 +14039,7 @@ class TimelineView(
                 val frameKey = "${clip.sourceUri}#${sourceTime.coerceAtLeast(0L)}"
                 thumbnailFrameCache[frameKey] ?: run {
                     if (sourceDuration > 0L && sourceTime < sourceDuration) {
-                        requestVideoThumbnail(sourceUri, sourceTime)
+                        requestVideoThumbnail(clip.id, sourceUri, sourceTime)
                     }
                     null
                 }
