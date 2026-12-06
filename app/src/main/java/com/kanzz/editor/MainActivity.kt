@@ -704,7 +704,7 @@ class MainActivity : AppCompatActivity() {
     private var dedicatedScrubExpectedFramePositionMs = -1L
 
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
-    private val scrubSeekWatchdogRunnable = Runnable {
+    private val scrubSeekWatchdogRunnable: Runnable = Runnable {
         if (isTimelineScrubbing && scrubSeekInFlight) {
             scrubSeekInFlight = false
             recordPlaybackDiagnostic(
@@ -843,7 +843,7 @@ class MainActivity : AppCompatActivity() {
     // Jangan lepaskan kunci posisi hanya berdasarkan jeda waktu tetap.
     // Seek Media3 bisa selesai lebih lambat saat auto-scroll/drag berlangsung lama;
     // jika kunci dilepas terlalu cepat, posisi player lama menarik playhead mundur.
-    private val scrubSettleRunnable = object : Runnable {
+    private val scrubSettleRunnable: Runnable = object : Runnable {
         override fun run() {
             if (!isTimelineScrubbing) return
 
