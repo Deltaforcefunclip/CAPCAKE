@@ -712,7 +712,7 @@ class MainActivity : AppCompatActivity() {
 
     private val scrubSeekRunnable: Runnable = Runnable {
         scrubSeekScheduled = false
-        if (isTimelineScrubbing && player.playbackState == Player.STATE_READY) {
+        if (isTimelineScrubbing && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED)) {
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - lastScrubSeekElapsedMs
             // Jangan kirim seek baru sebelum decoder selesai memproses seek sebelumnya.
@@ -744,7 +744,7 @@ class MainActivity : AppCompatActivity() {
 
             val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
             player.setSeekParameters(SeekParameters.EXACT)
-            if (player.playbackState == Player.STATE_READY &&
+            if ((player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED) &&
                 kotlin.math.abs(player.currentPosition - finalTarget) > 120L
             ) {
                 seekTimelinePosition(finalTarget)
@@ -2719,6 +2719,17 @@ class MainActivity : AppCompatActivity() {
                 currentTimelinePosition() < projectDurationMs()) {
                 startLayerTailPlayback()
             } else {
+                // ExoPlayer tidak otomatis kembali ke awal saat dipanggil play()
+                // dalam STATE_ENDED. Mulai ulang agar tombol Play tidak tampak macet.
+                if (player.playbackState == Player.STATE_ENDED) {
+                    recordPlaybackDiagnostic("PLAY_RESTART_FROM_ENDED")
+                    handler.removeCallbacks(scrubSeekRunnable)
+                    handler.removeCallbacks(scrubFinishRunnable)
+                    handler.removeCallbacks(scrubSettleRunnable)
+                    isTimelineScrubbing = false
+                    scrubSeekScheduled = false
+                    seekTimelinePosition(0L)
+                }
                 player.play()
             }
             updatePlayButton()
