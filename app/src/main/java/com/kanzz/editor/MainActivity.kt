@@ -4352,7 +4352,7 @@ class MainActivity : AppCompatActivity() {
             sourceTimeMs = sourceTimeMs
         ) { bitmap ->
             if (bitmap == null || requestId != scrubPreviewRequestId ||
-                !isTimelineScrubbing || scrubFinishing || isDestroyed
+                !isTimelineScrubbing || isDestroyed
             ) return@request
             val currentClip = videoClipManager.clips.firstOrNull {
                 positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
@@ -6841,6 +6841,13 @@ class MainActivity : AppCompatActivity() {
         content.translationX = if (transformEnabled) previewTranslateX + clipX else 0f
         content.translationY = if (transformEnabled) previewTranslateY + clipY else 0f
         mainStillImageView?.apply {
+            scaleX = content.scaleX
+            scaleY = content.scaleY
+            rotation = content.rotation
+            translationX = content.translationX
+            translationY = content.translationY
+        }
+        scrubPreviewImageView?.apply {
             scaleX = content.scaleX
             scaleY = content.scaleY
             rotation = content.rotation
