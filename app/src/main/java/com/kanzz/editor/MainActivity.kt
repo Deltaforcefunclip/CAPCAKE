@@ -136,6 +136,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var playerView: PlayerView
     // Preview gambar timeline memakai ImageView mandiri, bukan ImageRenderer Media3.
     private var mainStillImageView: ImageView? = null
+    // Frame cache khusus scrubbing; terpisah dari thumbnail timeline dan still-image cache.
+    private var scrubPreviewImageView: ImageView? = null
+    private var scrubPreviewCacheIfCreated: ScrubPreviewCache? = null
+    private val scrubPreviewCache by lazy {
+        ScrubPreviewCache(this).also { scrubPreviewCacheIfCreated = it }
+    }
+    private var scrubPreviewRequestId = 0
     private val mainStillImageExecutor = Executors.newSingleThreadExecutor()
     private val mainStillImageCache = object : android.util.LruCache<String, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 8L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -790,6 +797,7 @@ class MainActivity : AppCompatActivity() {
             isTimelineScrubbing = false
             scrubFinishing = false
             scrubSeekInFlight = false
+            hideScrubPreviewFrame()
             handler.removeCallbacks(scrubSeekWatchdogRunnable)
             updateTime()
             if (previewVisualPipelineUpdatePending) updatePreviewVisualPipeline()
@@ -1529,6 +1537,7 @@ class MainActivity : AppCompatActivity() {
                 // berdasarkan ID project agar duplikat/project lain aman.
                 File(cacheDir, "preview_proxies/${project.id}").deleteRecursively()
                 File(filesDir, "timeline_thumbnails/${project.id}").deleteRecursively()
+                scrubPreviewCacheIfCreated?.deleteProjectCache(project.id)
 
                 // Hapus data timeline tersimpan agar project yang dihapus
                 // tidak meninggalkan data yatim di SharedPreferences.
@@ -2301,6 +2310,15 @@ class MainActivity : AppCompatActivity() {
             playerView,
             FrameLayout.LayoutParams(-1, -1)
         )
+        // Cache frame scrubbing berada di atas video, tetapi di bawah still image/GL/editor overlay.
+        scrubPreviewImageView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        previewFrame.addView(scrubPreviewImageView, FrameLayout.LayoutParams(-1, -1))
         // Layer gambar mandiri: di atas PlayerView, di bawah GL dan overlay editor.
         mainStillImageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -4307,10 +4325,58 @@ class MainActivity : AppCompatActivity() {
         updatePlayButton()
     }
 
+    /**
+     * Tampilkan frame cache terdekat sebagai lapisan sementara selama gesture.
+     * Waktu timeline dipetakan kembali ke waktu sumber, termasuk trim dan speed.
+     * Cache miss tidak menahan Proxy Preview: player tetap mencari frame aslinya.
+     */
+    private fun requestScrubPreviewFrame(positionMs: Long) {
+        val requestId = ++scrubPreviewRequestId
+        val imageView = scrubPreviewImageView ?: return
+        imageView.setImageDrawable(null)
+        imageView.visibility = View.GONE
+
+        val clip = videoClipManager.clips.firstOrNull {
+            positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
+        } ?: return
+        if (clip.isImage) return
+
+        val localTimelineMs = (positionMs - clip.timelineStartMs).coerceAtLeast(0L)
+        val sourceTimeMs = clip.sourceStartMs +
+            (localTimelineMs * clip.speed.coerceIn(0.25f, 4f)).toLong()
+        val projectId = currentProject?.id ?: return
+        scrubPreviewCache.request(
+            projectId = projectId,
+            clipId = clip.id,
+            sourceUri = clip.sourceUri,
+            sourceTimeMs = sourceTimeMs
+        ) { bitmap ->
+            if (bitmap == null || requestId != scrubPreviewRequestId ||
+                !isTimelineScrubbing || scrubFinishing || isDestroyed
+            ) return@request
+            val currentClip = videoClipManager.clips.firstOrNull {
+                positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
+            }
+            if (currentClip?.id != clip.id) return@request
+            imageView.setImageBitmap(bitmap)
+            imageView.visibility = View.VISIBLE
+            applyPreviewTransform()
+        }
+    }
+
+    private fun hideScrubPreviewFrame() {
+        scrubPreviewRequestId++
+        scrubPreviewImageView?.apply {
+            setImageDrawable(null)
+            visibility = View.GONE
+        }
+    }
+
     /** Simpan posisi terbaru dan sesuaikan kerapatan preview dengan kecepatan geser. */
     private fun requestScrubSeek(positionMs: Long) {
         val target = positionMs.coerceIn(0L, projectDurationMs())
         pendingScrubPositionMs = target
+        requestScrubPreviewFrame(target)
 
         lastScrubInputPositionMs = target
         lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
@@ -4832,6 +4898,7 @@ class MainActivity : AppCompatActivity() {
         if (!copy) {
             videoClipManager.remove(clip.id)
             timeline.deleteClipThumbnailCache(clip.id)
+            scrubPreviewCacheIfCreated?.deleteClipCache(currentProject?.id.orEmpty(), clip.id)
             selectedVideoClipId = null
             videoSelected = false
             selectedAudioClipId = null
@@ -6557,6 +6624,13 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putString("preview_ratio_$projectKey", ratio).apply()
         }
         previewRatioOverlay?.isEnabled = ratio.isNotBlank()
+        scrubPreviewImageView?.apply {
+            scaleX = content.scaleX
+            scaleY = content.scaleY
+            rotation = content.rotation
+            translationX = content.translationX
+            translationY = content.translationY
+        }
         previewRatioOverlay?.invalidate()
         if (::playerView.isInitialized) playerView.invalidate()
         applyPreviewTransform()
@@ -13324,6 +13398,10 @@ class MainActivity : AppCompatActivity() {
         mainStillImageView?.setImageDrawable(null)
         mainStillImageView = null
         mainStillImageCache.evictAll()
+        scrubPreviewRequestId++
+        scrubPreviewImageView?.setImageDrawable(null)
+        scrubPreviewImageView = null
+        scrubPreviewCacheIfCreated?.close()
 
         playbackListener?.let {
             player.removeListener(it)
