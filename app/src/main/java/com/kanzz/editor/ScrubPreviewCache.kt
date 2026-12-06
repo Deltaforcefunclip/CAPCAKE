@@ -47,7 +47,7 @@ class ScrubPreviewCache(context: Context) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
 
-    /** Sampling 125ms (8 fps); disk lookup and extraction always run off the UI thread. */
+    /** Sampling 83ms (~12 fps); disk lookup and extraction always run off the UI thread. */
     fun request(
         projectId: String,
         clipId: String,
@@ -305,10 +305,10 @@ class ScrubPreviewCache(context: Context) {
         value.replace(Regex("[^A-Za-z0-9_-]"), "_")
 
     private companion object {
-        const val SAMPLE_INTERVAL_MS = 125L
+        const val SAMPLE_INTERVAL_MS = 83L
         const val MAX_FRAME_EDGE = 480
         const val JPEG_QUALITY = 84
-        const val MAX_PENDING_REQUESTS = 12
+        const val MAX_PENDING_REQUESTS = 4
         const val MAX_DISK_FRAMES_PER_PROJECT = 1800
         const val TRIM_EVERY_WRITES = 24
     }
