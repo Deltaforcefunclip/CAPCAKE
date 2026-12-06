@@ -653,12 +653,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Scrubbing memakai latest-position-wins dengan batas 20 seek/detik.
-    // Gerakan jari tetap halus, tetapi decoder tidak dipaksa seek setiap 16 ms.
+    // Scrubbing adaptif: gerakan pelan mendapat preview lebih rapat,
+    // gerakan cepat mengurangi frekuensi seek. Selalu gunakan posisi terbaru.
     private var pendingScrubPositionMs = 0L
     private var isTimelineScrubbing = false
     private var scrubSeekScheduled = false
     private var lastScrubSeekElapsedMs = 0L
+    private var lastScrubInputPositionMs = 0L
+    private var lastScrubInputElapsedMs = 0L
+    private var scrubFrameIntervalMs = 100L
     private var scrubSettleStartedAtMs = 0L
     // Satu percobaan pemulihan untuk kegagalan AudioTrack per sesi editor.
     private var audioInitRecoveryAttempted = false
@@ -715,11 +718,12 @@ class MainActivity : AppCompatActivity() {
         if (isTimelineScrubbing && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED)) {
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - lastScrubSeekElapsedMs
-            // Batasi sekitar 10 seek/detik agar preview lebih responsif tanpa
-            // membanjiri decoder saat pengguna menggeser timeline.
-            if (elapsed < 100L) {
+            // Interval mengikuti kecepatan gerakan: pelan 50 ms,
+            // sedang 100 ms, cepat 180 ms. Posisi yang diproses selalu terbaru.
+            val interval = scrubFrameIntervalMs
+            if (elapsed < interval) {
                 scrubSeekScheduled = true
-                handler.postDelayed(scrubSeekRunnable, 100L - elapsed)
+                handler.postDelayed(scrubSeekRunnable, interval - elapsed)
             } else {
                 val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
                 if (kotlin.math.abs(player.currentPosition - target) > 120L) {
@@ -4142,7 +4146,7 @@ class MainActivity : AppCompatActivity() {
         timeline.navigateToTimeRange(startTimeMs, endTimeMs)
     }
 
-    /** Mulai scrubbing dengan preview langsung mengikuti gerakan jari. */
+    /** Mulai scrubbing dengan preview adaptif mengikuti kecepatan gerakan jari. */
     private fun beginTimelineScrubbing() {
         // Sesi baru mengambil alih seluruh callback penutup/settle sesi sebelumnya.
         // Ini penting saat gesture baru dimulai tepat setelah seek presisi.
@@ -4155,6 +4159,9 @@ class MainActivity : AppCompatActivity() {
         if (isLayerTailPlaying) pauseLayerTailPlayback()
         isTimelineScrubbing = true
         lastScrubSeekElapsedMs = 0L
+        lastScrubInputPositionMs = pendingScrubPositionMs
+        lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
+        scrubFrameIntervalMs = 100L
         scrubSettleStartedAtMs = 0L
         if (player.isPlaying) player.pause()
         // Gunakan keyframe terdekat selama jari bergerak; seek presisi hanya
@@ -4163,12 +4170,28 @@ class MainActivity : AppCompatActivity() {
         updatePlayButton()
     }
 
-    /** Jadwalkan posisi terbaru; throttle 100 ms membatasi seek sekitar 10 kali/detik. Posisi akhir tetap presisi. */
+    /** Simpan posisi terbaru dan sesuaikan kerapatan preview dengan kecepatan geser. */
     private fun requestScrubSeek(positionMs: Long) {
-        pendingScrubPositionMs = positionMs.coerceIn(0L, projectDurationMs())
+        val target = positionMs.coerceIn(0L, projectDurationMs())
+        pendingScrubPositionMs = target
+
+        val now = SystemClock.elapsedRealtime()
+        val sampleElapsed = now - lastScrubInputElapsedMs
+        if (isTimelineScrubbing && lastScrubInputElapsedMs > 0L && sampleElapsed > 0L) {
+            val movementPerSecond =
+                kotlin.math.abs(target - lastScrubInputPositionMs) * 1000L / sampleElapsed
+            scrubFrameIntervalMs = when {
+                movementPerSecond < 2_000L -> 50L
+                movementPerSecond < 7_000L -> 100L
+                else -> 180L
+            }
+        }
+        lastScrubInputPositionMs = target
+        lastScrubInputElapsedMs = now
+
         if (!isTimelineScrubbing || scrubSeekScheduled) return
         scrubSeekScheduled = true
-        handler.postDelayed(scrubSeekRunnable, 50L)
+        handler.postDelayed(scrubSeekRunnable, scrubFrameIntervalMs)
     }
 
     /** Memetakan waktu timeline ke grup playback dan offset sumber yang benar. */
