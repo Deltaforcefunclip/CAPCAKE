@@ -14091,33 +14091,47 @@ class TimelineView(
         if (tileTime + tileDurationMs <= visibleStart) tileTime += tileDurationMs
 
         val imageSet = thumbnailSets[clip.sourceUri]
-        // Preload dua layar ke kiri dan kanan. Batas dipotong pada klip ini;
-        // klip tetangga akan ikut dipersiapkan begitu masuk area gambar timeline.
+        // Preload dua kali durasi viewport pada kedua sisi, melintasi batas klip.
+        // Ini membuat klip berikut/sebelumnya ikut siap sebelum benar-benar masuk layar.
         val viewportDurationMs = (width.toFloat() /
             pixelsPerMs.coerceAtLeast(0.000001f)).toLong().coerceAtLeast(1L)
         val preloadDistanceMs = viewportDurationMs * 2L
-        val preloadLeftStart = (visibleStart - preloadDistanceMs).coerceAtLeast(clipStartMs)
-        val preloadRightEnd = minOf(
-            clipStartMs + clip.timelineDurationMs,
-            visibleEnd + preloadDistanceMs
-        )
-        // Durasi metadata menjadi fallback agar permintaan preload tidak terblokir.
-        val preloadSourceDuration = thumbnailDurations[clip.sourceUri]
-            ?: imageSet?.durationMs
-            ?: clip.sourceDurationMs
-        val preloadUri = Uri.parse(clip.sourceUri)
-        if (imageSet == null && preloadSourceDuration > 0L) {
-            preloadThumbnailRange(
-                clip, clipStartMs, preloadLeftStart, minOf(visibleStart, clipStartMs +
-                    clip.timelineDurationMs), tileDurationMs, preloadSourceDuration, preloadUri
-            )
-            preloadThumbnailRange(
-                clip, clipStartMs, maxOf(visibleEnd, clipStartMs), preloadRightEnd,
-                tileDurationMs, preloadSourceDuration, preloadUri
-            )
+        val preloadLeftBoundary = (visibleStart - preloadDistanceMs).coerceAtLeast(0L)
+        val preloadRightBoundary = minOf(duration, visibleEnd + preloadDistanceMs)
+        if (preloadRightBoundary > preloadLeftBoundary) {
+            videoClips.clips.forEach { candidate ->
+                if (!candidate.isImage) {
+                    val candidateStart = candidate.timelineStartMs
+                    val candidateEnd = candidateStart + candidate.timelineDurationMs
+                    val preloadSourceDuration = thumbnailDurations[candidate.sourceUri]
+                        ?: candidate.sourceDurationMs
+                    if (preloadSourceDuration > 0L &&
+                        candidateEnd > preloadLeftBoundary && candidateStart < preloadRightBoundary
+                    ) {
+                        preloadThumbnailRange(
+                            candidate,
+                            candidateStart,
+                            maxOf(preloadLeftBoundary, candidateStart),
+                            minOf(visibleStart, candidateEnd),
+                            tileDurationMs,
+                            preloadSourceDuration,
+                            Uri.parse(candidate.sourceUri)
+                        )
+                        preloadThumbnailRange(
+                            candidate,
+                            candidateStart,
+                            maxOf(visibleEnd, candidateStart),
+                            minOf(preloadRightBoundary, candidateEnd),
+                            tileDurationMs,
+                            preloadSourceDuration,
+                            Uri.parse(candidate.sourceUri)
+                        )
+                    }
+                }
+            }
         }
 
-        // Durasi dari metadata bisa belum terdaftar untuk clip selain sumber awal.
+        // Durasi metadata bisa belum terdaftar untuk clip selain sumber awal.
         // sourceDurationMs pada model clip menjadi fallback agar permintaan tidak terblokir.
         val sourceDuration = thumbnailDurations[clip.sourceUri]
             ?: imageSet?.durationMs
