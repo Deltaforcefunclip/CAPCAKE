@@ -659,6 +659,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingScrubPositionMs = 0L
     private var isTimelineScrubbing = false
     private var scrubSeekScheduled = false
+    // Hanya satu seek scrub boleh berjalan; gerakan berikutnya digabung ke target terbaru.
+    private var scrubSeekInFlight = false
     private var lastScrubSeekElapsedMs = 0L
     private var lastScrubInputPositionMs = 0L
     private var lastScrubInputElapsedMs = 0L
@@ -669,6 +671,21 @@ class MainActivity : AppCompatActivity() {
     private var scrubFpsWindowFrameCount = 0
     private var scrubLastFramePresentationTimeUs = 0L
 
+    // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
+    private val scrubSeekWatchdogRunnable = Runnable {
+        if (isTimelineScrubbing && scrubSeekInFlight) {
+            scrubSeekInFlight = false
+            recordPlaybackDiagnostic(
+                "SCRUB_SEEK_WATCHDOG state=${player.playbackState} " +
+                    "target=${pendingScrubPositionMs}ms position=${player.currentPosition}ms"
+            )
+            if (!scrubSeekScheduled) {
+                scrubSeekScheduled = true
+                handler.post(scrubSeekRunnable)
+            }
+        }
+    }
+
     private val scrubVideoFrameMetadataListener = object : VideoFrameMetadataListener {
         override fun onVideoFrameAboutToBeRendered(
             presentationTimeUs: Long,
@@ -677,6 +694,25 @@ class MainActivity : AppCompatActivity() {
             mediaFormat: MediaFormat?
         ) {
             if (!isTimelineScrubbing) return
+
+            // Frame yang masuk ke renderer menandakan seek sebelumnya telah menghasilkan
+            // frame. Lepaskan satu slot seek, lalu proses hanya posisi terbaru.
+            if (scrubSeekInFlight) {
+                handler.post {
+                    if (isTimelineScrubbing && scrubSeekInFlight) {
+                        scrubSeekInFlight = false
+                        handler.removeCallbacks(scrubSeekWatchdogRunnable)
+                        recordPlaybackDiagnostic(
+                            "SCRUB_SEEK_FRAME pts=${presentationTimeUs}us " +
+                                "target=${pendingScrubPositionMs}ms"
+                        )
+                        if (!scrubSeekScheduled) {
+                            scrubSeekScheduled = true
+                            handler.postDelayed(scrubSeekRunnable, 24L)
+                        }
+                    }
+                }
+            }
 
             val now = SystemClock.elapsedRealtime()
             if (scrubFpsWindowStartMs == 0L) {
@@ -753,11 +789,12 @@ class MainActivity : AppCompatActivity() {
 
     private val scrubSeekRunnable: Runnable = Runnable {
         scrubSeekScheduled = false
-        if (isTimelineScrubbing && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED)) {
+        if (!isTimelineScrubbing || scrubSeekInFlight) return@Runnable
+        if (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED) {
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - lastScrubSeekElapsedMs
-            // Interval mengikuti kecepatan gerakan: pelan 50 ms,
-            // sedang 100 ms, cepat 180 ms. Posisi yang diproses selalu terbaru.
+            // Interval tetap membatasi beban, sementara satu-seek-aktif mencegah
+            // seek baru menimpa decoder yang belum mengeluarkan frame.
             val interval = scrubFrameIntervalMs
             if (elapsed < interval) {
                 scrubSeekScheduled = true
@@ -766,6 +803,10 @@ class MainActivity : AppCompatActivity() {
                 val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
                 if (kotlin.math.abs(player.currentPosition - target) > 120L) {
                     lastScrubSeekElapsedMs = now
+                    scrubSeekInFlight = true
+                    handler.removeCallbacks(scrubSeekWatchdogRunnable)
+                    handler.postDelayed(scrubSeekWatchdogRunnable, 650L)
+                    recordPlaybackDiagnostic("SCRUB_SEEK_DISPATCH target=${target}ms")
                     seekTimelinePosition(target)
                 }
             }
@@ -780,8 +821,8 @@ class MainActivity : AppCompatActivity() {
             // Bila seek antara masih BUFFERING, jangan menimpanya dengan seek lain.
             // Tunggu decoder READY; pengiriman seek berulang justru membuatnya
             // terus-menerus kembali BUFFERING (terlihat pada log perangkat).
-            if (player.playbackState == Player.STATE_BUFFERING) {
-                handler.postDelayed(scrubFinishRunnable, 100L)
+            if (scrubSeekInFlight || player.playbackState == Player.STATE_BUFFERING) {
+                handler.postDelayed(scrubFinishRunnable, 50L)
                 return@Runnable
             }
 
@@ -790,6 +831,7 @@ class MainActivity : AppCompatActivity() {
             if ((player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED) &&
                 kotlin.math.abs(player.currentPosition - finalTarget) > 120L
             ) {
+                // Seek presisi terakhir dilakukan setelah antrean scrub kosong.
                 seekTimelinePosition(finalTarget)
             }
 
@@ -1124,7 +1166,8 @@ class MainActivity : AppCompatActivity() {
                         "PLAYER_STATE state=$state playWhenReady=$playWhenReady isPlaying=$isPlaying " +
                             "item=$currentMediaItemIndex position=${currentPosition}ms"
                     )
-                    if (state == Player.STATE_READY && isTimelineScrubbing && !scrubSeekScheduled) {
+                    if (state == Player.STATE_READY && isTimelineScrubbing &&
+                        !scrubSeekScheduled && !scrubSeekInFlight) {
                         // Seek yang tertahan ketika BUFFERING harus dilanjutkan memakai target terbaru.
                         val latestTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
                         if (kotlin.math.abs(currentPosition - latestTarget) > 120L) {
@@ -4184,7 +4227,9 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(scrubFinishRunnable)
         handler.removeCallbacks(scrubSeekRunnable)
         handler.removeCallbacks(scrubSettleRunnable)
+        handler.removeCallbacks(scrubSeekWatchdogRunnable)
         scrubSeekScheduled = false
+        scrubSeekInFlight = false
         if (isTimelineScrubbing) {
             player.setSeekParameters(SeekParameters.EXACT)
             isTimelineScrubbing = false
@@ -4209,6 +4254,8 @@ class MainActivity : AppCompatActivity() {
         lastScrubInputPositionMs = pendingScrubPositionMs
         lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
         scrubFrameIntervalMs = 100L
+        scrubSeekInFlight = false
+        handler.removeCallbacks(scrubSeekWatchdogRunnable)
         scrubSettleStartedAtMs = 0L
         scrubFpsWindowStartMs = 0L
         scrubFpsWindowFrameCount = 0
