@@ -2943,21 +2943,26 @@ class MainActivity : AppCompatActivity() {
                 updateTime()
             } else if (isLayerTailPlaying) {
                 pauseLayerTailPlayback()
-            } else if (currentTimelinePosition() >= videoClipManager.durationMs &&
-                currentTimelinePosition() < projectDurationMs()) {
-                startLayerTailPlayback()
             } else {
-                // Saat tombol Play ditekan, barulah pemutar utama mengambil alih.
-                val resumeAt = if (dedicatedScrubProxyActive) {
+                val wasProxyPreview = dedicatedScrubProxyActive
+                val resumeAt = if (wasProxyPreview) {
                     timelineController.positionMs.coerceIn(0L, projectDurationMs())
                 } else {
                     currentTimelinePosition().coerceIn(0L, projectDurationMs())
                 }
-                if (dedicatedScrubProxyActive) {
+                if (resumeAt >= videoClipManager.durationMs && resumeAt < projectDurationMs()) {
+                    if (wasProxyPreview) stopDedicatedScrubProxy()
+                    startLayerTailPlayback()
+                    updatePlayButton()
+                    return@setOnClickListener
+                }
+                // Saat tombol Play ditekan, barulah pemutar utama mengambil alih.
+                if (wasProxyPreview) {
                     stopDedicatedScrubProxy()
                     seekTimelinePosition(resumeAt)
                 }
-                // ExoPlayer tidak otomatis kembali ke awal saat STATE_ENDED.
+                // Bila player utama sudah ENDED, lanjutkan dari posisi Proxy terakhir;
+                // hanya sesi tanpa Proxy yang memakai perilaku restart dari awal.
                 if (player.playbackState == Player.STATE_ENDED) {
                     recordPlaybackDiagnostic("PLAY_RESTART_FROM_ENDED")
                     handler.removeCallbacks(scrubSeekRunnable)
@@ -2965,7 +2970,7 @@ class MainActivity : AppCompatActivity() {
                     handler.removeCallbacks(scrubSettleRunnable)
                     isTimelineScrubbing = false
                     scrubSeekScheduled = false
-                    seekTimelinePosition(0L)
+                    seekTimelinePosition(if (wasProxyPreview) resumeAt else 0L)
                 }
                 player.play()
             }
