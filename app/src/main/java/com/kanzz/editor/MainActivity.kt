@@ -706,11 +706,30 @@ class MainActivity : AppCompatActivity() {
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
     private val scrubSeekWatchdogRunnable: Runnable = Runnable {
         if (isTimelineScrubbing && scrubSeekInFlight) {
+            val proxy = if (dedicatedScrubProxyActive) dedicatedScrubPlayer else null
+            val expected = dedicatedScrubExpectedFramePositionMs
+            val proxyPosition = proxy?.currentPosition ?: -1L
+            // Media3 kadang tidak mengirim metadata frame baru ketika seek tepat
+            // ke frame yang sudah tampil. Jika proxy READY dan posisinya sudah
+            // berada pada frame target, anggap seek selesai tanpa menunggu timeout
+            // berulang; frame lama memang sudah merupakan frame yang benar.
+            val proxyAlreadyAtTarget = proxy != null &&
+                (proxy.playbackState == Player.STATE_READY || proxy.playbackState == Player.STATE_ENDED) &&
+                expected >= 0L &&
+                kotlin.math.abs(proxyPosition - expected) <= 100L
             scrubSeekInFlight = false
-            recordPlaybackDiagnostic(
-                "SCRUB_SEEK_WATCHDOG state=${player.playbackState} " +
-                    "target=${pendingScrubPositionMs}ms position=${player.currentPosition}ms"
-            )
+            if (proxyAlreadyAtTarget) {
+                recordPlaybackDiagnostic(
+                    "SCRUB_PROXY_SEEK_CONFIRMED_NO_NEW_FRAME target=${expected}ms " +
+                        "position=${proxyPosition}ms finishing=${scrubFinishing}"
+                )
+            } else {
+                recordPlaybackDiagnostic(
+                    "SCRUB_SEEK_WATCHDOG state=${proxy?.playbackState ?: player.playbackState} " +
+                        "target=${pendingScrubPositionMs}ms proxyPosition=${proxyPosition}ms " +
+                        "mainPosition=${player.currentPosition}ms"
+                )
+            }
             if (scrubFinishing) {
                 // Jangan biarkan sesi scrub menggantung bila frame final gagal keluar.
                 scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
@@ -852,7 +871,11 @@ class MainActivity : AppCompatActivity() {
             val elapsed = (now - scrubSettleStartedAtMs).coerceAtLeast(0L)
             val isMainVideoTarget = videoClipManager.clips.isNotEmpty() &&
                 target < videoClipManager.durationMs
-            val actualTimelinePosition = runCatching {
+            val actualTimelinePosition = if (dedicatedScrubProxyActive) {
+                // Saat proxy memegang preview, posisi player utama memang sengaja
+                // tertinggal. Jangan gunakan posisi player utama untuk menilai settle.
+                timelineController.positionMs.coerceIn(0L, projectDurationMs())
+            } else runCatching {
                 currentTimelinePosition()
             }.getOrDefault(timelineController.positionMs)
             val playerStillCatchingUp = isMainVideoTarget && !dedicatedScrubProxyActive && (
