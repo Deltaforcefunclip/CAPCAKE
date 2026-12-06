@@ -786,7 +786,7 @@ class MainActivity : AppCompatActivity() {
             if (scrubSeekInFlight) {
                 val expectedMs = dedicatedScrubExpectedFramePositionMs
                 val frameMs = presentationTimeUs / 1000L
-                if (expectedMs >= 0L && kotlin.math.abs(frameMs - expectedMs) <= 650L) {
+                if (expectedMs >= 0L && kotlin.math.abs(frameMs - expectedMs) <= 50L) {
                     handler.post {
                         if (isTimelineScrubbing && dedicatedScrubProxyActive && scrubSeekInFlight) {
                             scrubSeekInFlight = false
@@ -845,7 +845,7 @@ class MainActivity : AppCompatActivity() {
             val actualTimelinePosition = runCatching {
                 currentTimelinePosition()
             }.getOrDefault(timelineController.positionMs)
-            val playerStillCatchingUp = isMainVideoTarget && (
+            val playerStillCatchingUp = isMainVideoTarget && !dedicatedScrubProxyActive && (
                 player.playbackState == Player.STATE_BUFFERING ||
                     kotlin.math.abs(actualTimelinePosition - target) > 220L
                 )
@@ -884,7 +884,13 @@ class MainActivity : AppCompatActivity() {
     private val scrubSeekRunnable: Runnable = Runnable {
         scrubSeekScheduled = false
         if (!isTimelineScrubbing || scrubFinishing || scrubSeekInFlight) return@Runnable
-        if (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED) {
+        val activeScrubPlayerReady = if (dedicatedScrubProxyActive) {
+            dedicatedScrubPlayer?.playbackState == Player.STATE_READY ||
+                dedicatedScrubPlayer?.playbackState == Player.STATE_ENDED
+        } else {
+            player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED
+        }
+        if (activeScrubPlayerReady) {
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - lastScrubSeekElapsedMs
             // Interval tetap membatasi beban, sementara satu-seek-aktif mencegah
@@ -928,21 +934,14 @@ class MainActivity : AppCompatActivity() {
             scrubSeekScheduled = false
 
             val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-            val usedDedicatedProxy = dedicatedScrubProxyActive
-            stopDedicatedScrubProxy()
+            // Jangan pindah ke player utama ketika jari dilepas. Proxy tetap menjadi
+            // satu-satunya sumber gambar selama editor berada dalam keadaan jeda.
+            timelineController.setPosition(finalTarget)
+            timeline.invalidate()
             player.setSeekParameters(SeekParameters.EXACT)
-            if (usedDedicatedProxy || kotlin.math.abs(player.currentPosition - finalTarget) > 120L) {
-                // Pastikan posisi terakhir yang dilepas jari menjadi target final.
-                seekTimelinePosition(finalTarget)
-            }
-
-            // Akhiri mode setelah seek final dikirim. Playback tetap pause karena
-            // beginTimelineScrubbing menghentikan playback normal saat gesture mulai.
-            if (player.isScrubbingModeEnabled) {
-                player.setScrubbingModeEnabled(false)
-            }
+            if (player.isScrubbingModeEnabled) player.setScrubbingModeEnabled(false)
             recordPlaybackDiagnostic(
-                "SCRUB_SEEK_MODE mode=MEDIA3 enabled=false finalTarget=${finalTarget}ms"
+                "SCRUB_PROXY_HOLD finalTarget=${finalTarget}ms active=${dedicatedScrubProxyActive}"
             )
 
             handler.removeCallbacks(scrubSeekRunnable)
@@ -2932,15 +2931,33 @@ class MainActivity : AppCompatActivity() {
             updateToolMenu()
 
             if (player.isPlaying) {
+                // Saat playback dijeda, pindahkan tampilan ke decoder Proxy dan
+                // pertahankan decoder itu aktif untuk seluruh sesi editing.
                 player.pause()
+                val pausedAt = currentTimelinePosition().coerceIn(0L, projectDurationMs())
+                timelineController.setPosition(pausedAt)
+                pendingScrubPositionMs = pausedAt
+                if (pausedAt < videoClipManager.durationMs) {
+                    startDedicatedScrubProxy(pausedAt)
+                }
+                updateTime()
             } else if (isLayerTailPlaying) {
                 pauseLayerTailPlayback()
             } else if (currentTimelinePosition() >= videoClipManager.durationMs &&
                 currentTimelinePosition() < projectDurationMs()) {
                 startLayerTailPlayback()
             } else {
-                // ExoPlayer tidak otomatis kembali ke awal saat dipanggil play()
-                // dalam STATE_ENDED. Mulai ulang agar tombol Play tidak tampak macet.
+                // Saat tombol Play ditekan, barulah pemutar utama mengambil alih.
+                val resumeAt = if (dedicatedScrubProxyActive) {
+                    timelineController.positionMs.coerceIn(0L, projectDurationMs())
+                } else {
+                    currentTimelinePosition().coerceIn(0L, projectDurationMs())
+                }
+                if (dedicatedScrubProxyActive) {
+                    stopDedicatedScrubProxy()
+                    seekTimelinePosition(resumeAt)
+                }
+                // ExoPlayer tidak otomatis kembali ke awal saat STATE_ENDED.
                 if (player.playbackState == Player.STATE_ENDED) {
                     recordPlaybackDiagnostic("PLAY_RESTART_FROM_ENDED")
                     handler.removeCallbacks(scrubSeekRunnable)
@@ -4491,7 +4508,7 @@ class MainActivity : AppCompatActivity() {
         dedicatedScrubProxyUri = proxy.absolutePath
         playerView.player = scrubPlayer
         scrubPlayer.volume = 0f
-        scrubPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        scrubPlayer.setSeekParameters(SeekParameters.EXACT)
         val localMs = (positionMs - clip.timelineStartMs).coerceAtLeast(0L)
         if (changedClip) {
             scrubPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(proxy)), localMs)
@@ -4570,11 +4587,13 @@ class MainActivity : AppCompatActivity() {
         dedicatedScrubExpectedFramePositionMs = -1L
         if (player.isPlaying) player.pause()
         startDedicatedScrubProxy(pendingScrubPositionMs)
-        // Media3 Scrubbing Mode mempertahankan pipeline video untuk seek beruntun.
-        // Aktifkan hanya selama gesture; audio/metadata non-visual ditangani Media3.
+        // Ketika Proxy tersedia, player utama tetap diam: tidak ada decode/seek
+        // sumber asli di belakang preview. Scrub memakai decoder proxy persisten.
         player.setSeekParameters(SeekParameters.EXACT)
-        player.setScrubbingModeEnabled(true)
-        recordPlaybackDiagnostic("SCRUB_SEEK_MODE mode=MEDIA3 enabled=true seek=EXACT")
+        if (player.isScrubbingModeEnabled) player.setScrubbingModeEnabled(false)
+        recordPlaybackDiagnostic(
+            "SCRUB_SEEK_MODE mode=${if (dedicatedScrubProxyActive) "PROXY_ONLY" else "MEDIA3_FALLBACK"}"
+        )
         updatePlayButton()
     }
 
@@ -4730,6 +4749,22 @@ class MainActivity : AppCompatActivity() {
         }
 
         val target = positionMs.coerceIn(0L, projectDurationMs())
+        // Semua perpindahan posisi saat jeda diarahkan ke decoder Proxy yang
+        // sedang menempel di PlayerView. Player utama tidak disentuh.
+        if (dedicatedScrubProxyActive && target < videoClipManager.durationMs) {
+            pendingScrubPositionMs = target
+            timelineController.setPosition(target)
+            val targetClip = videoClipManager.clips.firstOrNull {
+                target >= it.timelineStartMs && target < it.timelineEndMs && !it.isImage
+            }
+            dedicatedScrubExpectedFramePositionMs = targetClip?.let {
+                (target - it.timelineStartMs).coerceAtLeast(0L)
+            } ?: -1L
+            if (seekDedicatedScrubProxy(target)) {
+                updateTime()
+                return
+            }
+        }
         if (target >= videoClipManager.durationMs && target <= projectDurationMs()) {
             player.pause()
             player.playWhenReady = false
@@ -11610,8 +11645,8 @@ class MainActivity : AppCompatActivity() {
         timelineController.setDuration(projectDurationMs())
         val position = if (timelineController.shouldHoldPlayheadForLayerDrag()) {
             timelineController.positionMs.coerceIn(0L, projectDurationMs())
-        } else if (isRefreshingEditedPreview) {
-            // Pertahankan titik edit yang sudah dipasang di controller.
+        } else if (isRefreshingEditedPreview || dedicatedScrubProxyActive) {
+            // Saat paused, playhead mengikuti posisi proxy, bukan player utama.
             timelineController.positionMs.coerceIn(0L, projectDurationMs())
         } else if (isTimelineScrubbing) {
             pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
