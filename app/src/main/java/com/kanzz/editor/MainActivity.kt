@@ -658,29 +658,101 @@ class MainActivity : AppCompatActivity() {
     private var pendingScrubPositionMs = 0L
     private var isTimelineScrubbing = false
     private var scrubSeekScheduled = false
-    private val scrubSeekRunnable = Runnable {
-        scrubSeekScheduled = false
-        if (isTimelineScrubbing) {
-            seekTimelinePosition(
-                pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-            )
+    private var lastScrubSeekElapsedMs = 0L
+    private var scrubSettleStartedAtMs = 0L
+    // Satu percobaan pemulihan untuk kegagalan AudioTrack per sesi editor.
+    private var audioInitRecoveryAttempted = false
+
+    // Jangan lepaskan kunci posisi hanya berdasarkan jeda waktu tetap.
+    // Seek Media3 bisa selesai lebih lambat saat auto-scroll/drag berlangsung lama;
+    // jika kunci dilepas terlalu cepat, posisi player lama menarik playhead mundur.
+    private val scrubSettleRunnable = object : Runnable {
+        override fun run() {
+            if (!isTimelineScrubbing) return
+
+            val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+            val now = SystemClock.elapsedRealtime()
+            val elapsed = (now - scrubSettleStartedAtMs).coerceAtLeast(0L)
+            val isMainVideoTarget = videoClipManager.clips.isNotEmpty() &&
+                target < videoClipManager.durationMs
+            val actualTimelinePosition = runCatching {
+                currentTimelinePosition()
+            }.getOrDefault(timelineController.positionMs)
+            val playerStillCatchingUp = isMainVideoTarget && (
+                player.playbackState == Player.STATE_BUFFERING ||
+                    kotlin.math.abs(actualTimelinePosition - target) > 220L
+                )
+
+            if (playerStillCatchingUp && elapsed < 2_500L) {
+                if (elapsed < 250L || elapsed / 500L != (elapsed - 100L).coerceAtLeast(0L) / 500L) {
+                    recordPlaybackDiagnostic(
+                        "SCRUB_SETTLE_WAIT target=${target}ms actual=${actualTimelinePosition}ms " +
+                            "state=${player.playbackState} elapsed=${elapsed}ms"
+                    )
+                }
+                handler.postDelayed(this, 100L)
+                return
+            }
+
+            if (playerStillCatchingUp) {
+                recordPlaybackDiagnostic(
+                    "SCRUB_SETTLE_TIMEOUT target=${target}ms actual=${actualTimelinePosition}ms " +
+                        "state=${player.playbackState} elapsed=${elapsed}ms"
+                )
+            } else {
+                recordPlaybackDiagnostic(
+                    "SCRUB_SETTLE_DONE target=${target}ms actual=${actualTimelinePosition}ms"
+                )
+            }
+            isTimelineScrubbing = false
+            updateTime()
+            if (previewVisualPipelineUpdatePending) updatePreviewVisualPipeline()
         }
     }
-    private val scrubFinishRunnable = Runnable {
+
+    private val scrubSeekRunnable: Runnable = Runnable {
+        scrubSeekScheduled = false
+        if (isTimelineScrubbing && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED)) {
+            val now = SystemClock.elapsedRealtime()
+            val elapsed = now - lastScrubSeekElapsedMs
+            // Jangan kirim seek baru sebelum decoder selesai memproses seek sebelumnya.
+            if (elapsed < 180L) {
+                scrubSeekScheduled = true
+                handler.postDelayed(scrubSeekRunnable, 180L - elapsed)
+            } else {
+                val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+                if (kotlin.math.abs(player.currentPosition - target) > 120L) {
+                    lastScrubSeekElapsedMs = now
+                    seekTimelinePosition(target)
+                }
+            }
+        }
+    }
+
+    private val scrubFinishRunnable: Runnable = Runnable {
         if (isTimelineScrubbing) {
             handler.removeCallbacks(scrubSeekRunnable)
             scrubSeekScheduled = false
-            // Akhiri mode scrubbing, lalu pastikan frame terakhir diposisikan secara presisi.
-            player.setScrubbingModeEnabled(false)
-            player.setSeekParameters(SeekParameters.EXACT)
-            val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-            seekTimelinePosition(finalTarget)
 
-            // Tahan indikator waktu pada target jari sampai seek akhir diproses.
-            handler.postDelayed({
-                isTimelineScrubbing = false
-                updateTime()
-            }, 150L)
+            // Bila seek antara masih BUFFERING, jangan menimpanya dengan seek lain.
+            // Tunggu decoder READY; pengiriman seek berulang justru membuatnya
+            // terus-menerus kembali BUFFERING (terlihat pada log perangkat).
+            if (player.playbackState == Player.STATE_BUFFERING) {
+                handler.postDelayed(scrubFinishRunnable, 100L)
+                return@Runnable
+            }
+
+            val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+            player.setSeekParameters(SeekParameters.EXACT)
+            if ((player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED) &&
+                kotlin.math.abs(player.currentPosition - finalTarget) > 120L
+            ) {
+                seekTimelinePosition(finalTarget)
+            }
+
+            handler.removeCallbacks(scrubSettleRunnable)
+            scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
+            handler.postDelayed(scrubSettleRunnable, 150L)
         }
     }
 
@@ -852,7 +924,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.WHITE)
                 textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
+                this.gravity = Gravity.CENTER
                 setPadding(dp(18), dp(11), dp(18), dp(11))
                 elevation = dp(12).toFloat()
                 background = android.graphics.drawable.GradientDrawable().apply {
@@ -1008,6 +1080,10 @@ class MainActivity : AppCompatActivity() {
                         "PLAYER_STATE state=$state playWhenReady=$playWhenReady isPlaying=$isPlaying " +
                             "item=$currentMediaItemIndex position=${currentPosition}ms"
                     )
+                    if (state == Player.STATE_READY && previewVisualPipelineUpdatePending &&
+                        !isTimelineScrubbing) {
+                        handler.post { updatePreviewVisualPipeline() }
+                    }
                     if (state == Player.STATE_ENDED && playWhenReady &&
                         projectDurationMs() > videoClipManager.durationMs && !isLayerTailPlaying &&
                         (!isLayerTailPositionActive || layerTailPositionMs < projectDurationMs())) {
@@ -1043,6 +1119,57 @@ class MainActivity : AppCompatActivity() {
                     recordPlaybackDiagnostic(
                         "PLAYER_ERROR code=${error.errorCodeName} message=${error.message}"
                     )
+                    if (error.errorCode ==
+                        androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED &&
+                        !audioInitRecoveryAttempted
+                    ) {
+                        audioInitRecoveryAttempted = true
+                        val resumeIndex = player.currentMediaItemIndex
+                        val resumePosition = player.currentPosition.coerceAtLeast(0L)
+                        val resumePlayback = player.playWhenReady
+                        recordPlaybackDiagnostic(
+                            "AUDIO_INIT_RECOVERY_START item=$resumeIndex position=${resumePosition}ms " +
+                                "resume=$resumePlayback"
+                        )
+                        player.pause()
+                        player.playWhenReady = false
+                        val recoveryListener = object : Player.Listener {
+                            override fun onPlaybackStateChanged(state: Int) {
+                                if (state != Player.STATE_READY) return
+                                player.removeListener(this)
+                                if (resumeIndex in 0 until player.mediaItemCount) {
+                                    player.seekTo(resumeIndex, resumePosition)
+                                }
+                                player.playWhenReady = resumePlayback
+                                recordPlaybackDiagnostic(
+                                    "AUDIO_INIT_RECOVERY_READY item=${player.currentMediaItemIndex} " +
+                                        "position=${player.currentPosition}ms resume=$resumePlayback"
+                                )
+                            }
+
+                            override fun onPlayerError(retryError: androidx.media3.common.PlaybackException) {
+                                player.removeListener(this)
+                                recordPlaybackDiagnostic(
+                                    "AUDIO_INIT_RECOVERY_FAILED code=${retryError.errorCodeName} " +
+                                        "message=${retryError.message}"
+                                )
+                            }
+                        }
+                        player.addListener(recoveryListener)
+                        handler.postDelayed({
+                            if (!isFinishing && !isDestroyed &&
+                                player.playbackState == Player.STATE_IDLE
+                            ) {
+                                recordPlaybackDiagnostic("AUDIO_INIT_RECOVERY_PREPARE")
+                                player.prepare()
+                            } else {
+                                player.removeListener(recoveryListener)
+                                recordPlaybackDiagnostic(
+                                    "AUDIO_INIT_RECOVERY_SKIPPED state=${player.playbackState}"
+                                )
+                            }
+                        }, 350L)
+                    }
                 }
             })
         }
@@ -2592,6 +2719,17 @@ class MainActivity : AppCompatActivity() {
                 currentTimelinePosition() < projectDurationMs()) {
                 startLayerTailPlayback()
             } else {
+                // ExoPlayer tidak otomatis kembali ke awal saat dipanggil play()
+                // dalam STATE_ENDED. Mulai ulang agar tombol Play tidak tampak macet.
+                if (player.playbackState == Player.STATE_ENDED) {
+                    recordPlaybackDiagnostic("PLAY_RESTART_FROM_ENDED")
+                    handler.removeCallbacks(scrubSeekRunnable)
+                    handler.removeCallbacks(scrubFinishRunnable)
+                    handler.removeCallbacks(scrubSettleRunnable)
+                    isTimelineScrubbing = false
+                    scrubSeekScheduled = false
+                    seekTimelinePosition(0L)
+                }
                 player.play()
             }
             updatePlayButton()
@@ -2669,6 +2807,7 @@ class MainActivity : AppCompatActivity() {
             pixelsPerMs = prefs.getFloat(
                 "timeline_zoom_$timelineProjectId", 0.0005f
             ).takeIf { it.isFinite() && it > 0f }?.coerceIn(0.00005f, 0.05f) ?: 0.0005f
+            onDiagnostic = { message -> recordPlaybackDiagnostic(message) }
             onZoomChanged = { zoom ->
                 currentProject?.let { project ->
                     prefs.edit()
@@ -2844,12 +2983,46 @@ class MainActivity : AppCompatActivity() {
                 if (videoClipManager.trimClipEdges(clipId, leftDeltaMs, rightDeltaMs)) {
                     selectedVideoClipId = clipId
                     timeline.selectClip(clipId)
-                    refreshEditedPreview(oldPosition.coerceAtMost(projectDurationMs()))
+                    val trimmedClip = videoClipManager.clips.firstOrNull { it.id == clipId }
+                    val targetPosition = when {
+                        leftDeltaMs != 0L -> trimmedClip?.timelineStartMs
+                        rightDeltaMs != 0L -> trimmedClip?.timelineEndMs
+                        else -> null
+                    } ?: oldPosition.coerceAtMost(projectDurationMs())
+                    timelineController.positionMs = targetPosition
+                    timelineController.centerPlayhead()
+                    refreshEditedPreview(targetPosition.coerceAtMost(projectDurationMs()))
                     saveCurrentProject()
                     updateToolMenu()
                 }
             }
         )
+
+        // Auto-scroll dari layer harus menggambar ulang timeline utama dan
+        // seluruh layer karena semuanya memakai offset controller yang sama.
+        timelineController.onViewportChanged = {
+            // Ketika auto-scroll layer menggeser timeline utama, waktu di bawah
+            // playhead tengah ikut berubah. Perbarui posisi dan preview pada frame
+            // tersebut; jangan biarkan controller/player memakai frame sebelum scroll.
+            if (timelineController.shouldHoldPlayheadForLayerDrag() && timeline.width > 0) {
+                val viewportPosition = timelineController.xToTime(timeline.width / 2f)
+                    .coerceIn(0L, projectDurationMs())
+                timelineController.positionMs = viewportPosition
+                pendingScrubPositionMs = viewportPosition
+                beginTimelineScrubbing()
+                requestScrubSeek(viewportPosition)
+                handler.removeCallbacks(scrubFinishRunnable)
+                handler.postDelayed(scrubFinishRunnable, 180L)
+                updateTime()
+            }
+
+            timeline.postInvalidateOnAnimation()
+            updateTimelineLayerLockPositions()
+            audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
+            invalidateTextTrackViews()
+            invalidateEffectTrackViews()
+            viewInvalidateOverlayTracks()
+        }
 
         timeline.updateSelection(videoSelected)
 
@@ -3127,6 +3300,7 @@ class MainActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         audioTimelineFrame.addView(genericLayerPlaceholder, FrameLayout.LayoutParams(-1, dp(36)))
+
         val audioPlayheadLine = object : View(this) {
             private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
@@ -3957,9 +4131,9 @@ class MainActivity : AppCompatActivity() {
         // agar seek lama tidak datang setelah animasi navigasi selesai.
         handler.removeCallbacks(scrubFinishRunnable)
         handler.removeCallbacks(scrubSeekRunnable)
+        handler.removeCallbacks(scrubSettleRunnable)
         scrubSeekScheduled = false
         if (isTimelineScrubbing) {
-            player.setScrubbingModeEnabled(false)
             player.setSeekParameters(SeekParameters.EXACT)
             isTimelineScrubbing = false
         }
@@ -3969,12 +4143,22 @@ class MainActivity : AppCompatActivity() {
 
     /** Mulai scrubbing dengan preview langsung mengikuti gerakan jari. */
     private fun beginTimelineScrubbing() {
+        // Sesi baru mengambil alih seluruh callback penutup/settle sesi sebelumnya.
+        // Ini penting saat gesture baru dimulai tepat setelah seek presisi.
+        handler.removeCallbacks(scrubFinishRunnable)
+        handler.removeCallbacks(scrubSettleRunnable)
+
         if (isTimelineScrubbing) return
+
         // Hentikan jam virtual sebelum scrub; posisi tail tetap dipertahankan.
         if (isLayerTailPlaying) pauseLayerTailPlayback()
         isTimelineScrubbing = true
+        lastScrubSeekElapsedMs = 0L
+        scrubSettleStartedAtMs = 0L
         if (player.isPlaying) player.pause()
-        player.setScrubbingModeEnabled(true)
+        // Gunakan keyframe terdekat selama jari bergerak; seek presisi hanya
+        // dilakukan sekali setelah jari dilepas.
+        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         updatePlayButton()
     }
 
@@ -4587,6 +4771,7 @@ class MainActivity : AppCompatActivity() {
                 "✧" to "Effect",
                 "▣" to "Rasio",
                 "CC" to "Subtitles",
+                "♫" to "Normalisasi",
                 "☆" to "Filter",
                 "◉" to "Sesuaikan",
                 "☺" to "Sticker",
@@ -4627,6 +4812,7 @@ class MainActivity : AppCompatActivity() {
         names.forEach { pair ->
 
             val item = createToolItem(pair.first, pair.second)
+            if (pair.second == "Normalisasi") item.tag = "tool:Normalisasi"
 
             item.setOnClickListener {
 
@@ -4944,6 +5130,8 @@ class MainActivity : AppCompatActivity() {
                         // atau pengguna memang sedang berada di kelompok Effect.
                         if (effectClipManager.clips.isEmpty() || !switchingGroup) showEffectPicker()
                     }
+
+                    "Normalisasi" -> normalizeAllAudioClips()
 
                     "Audio" -> {
                         val switchingGroup = activeLayerGroup != "AUDIO"
@@ -5353,6 +5541,9 @@ class MainActivity : AppCompatActivity() {
      * melalui PreviewState; perubahan intensitas tidak membangun ulang pipeline.
      */
     private var previewVisualPipelineSignature: String = "OFF"
+    // Perubahan SurfaceProcessor ditunda saat scrub/BUFFERING agar tidak
+    // mengganggu proses seek dan membuat decoder tertahan di BUFFERING.
+    private var previewVisualPipelineUpdatePending = false
     private val effectPreviewStates = linkedMapOf<String, DreamyPreviewState>()
 
     /**
@@ -5410,7 +5601,16 @@ class MainActivity : AppCompatActivity() {
         }
         val baseShaderActive = gradeActive || transitionActive || zoomActive
         val signature = "base=" + baseShaderActive + ";effects=" + activeIds.joinToString(",")
-        if (signature == previewVisualPipelineSignature) return
+        if (signature == previewVisualPipelineSignature) {
+            previewVisualPipelineUpdatePending = false
+            return
+        }
+        // Jangan mengganti efek SurfaceProcessor saat decoder sedang seek,
+        // BUFFERING, atau jari masih menggeser timeline. Terapkan sekali setelah READY.
+        if (isTimelineScrubbing || player.playbackState != Player.STATE_READY) {
+            previewVisualPipelineUpdatePending = true
+            return
+        }
 
         val effects = ArrayList<androidx.media3.common.Effect>(activeEffects.size + 1)
         if (baseShaderActive) {
@@ -10364,6 +10564,41 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun normalizeAllAudioClips() {
+        val clips = audioClipManager.clips.toList()
+        if (clips.isEmpty()) {
+            showMessage("Belum ada clip audio untuk dinormalisasi.")
+            return
+        }
+        val button = toolsContainer.findViewWithTag<View>("tool:Normalisasi")
+        button?.isEnabled = false
+        button?.alpha = 0.55f
+        Toast.makeText(this, "Menganalisis " + clips.size + " clip audio…", Toast.LENGTH_SHORT).show()
+        audioLibraryExecutor.execute {
+            val results = clips.map { clip -> clip.id to AudioLoudnessAnalyzer.analyze(this, clip) }
+            runOnUiThread {
+                val stillPresent = audioClipManager.clips.associateBy { it.id }
+                val applicable = results.filter { (id, gain) -> gain != null && stillPresent.containsKey(id) }
+                if (applicable.isNotEmpty()) pushUndoSnapshot()
+                var applied = 0
+                applicable.forEach { (id, gain) ->
+                    val clip = stillPresent[id] ?: return@forEach
+                    clip.normalizationGain = gain!!.coerceIn(0.25f, 3f)
+                    audioGainProcessors[id]?.gain = (clip.volume * clip.normalizationGain).coerceIn(0f, 3f)
+                    applied++
+                }
+                button?.isEnabled = true
+                button?.alpha = 1f
+                if (applied > 0) {
+                    saveCurrentProject()
+                    syncAudioPlayback()
+                    Toast.makeText(this, applied.toString() + " clip audio berhasil dinormalisasi.", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this, "Audio tidak dapat dianalisis. Periksa file sumbernya.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
     private fun syncAudioPlayback() {
         if (!::player.isInitialized) return
 
@@ -10391,7 +10626,7 @@ class MainActivity : AppCompatActivity() {
 
             val gainProcessor = audioGainProcessors[clip.id]
                 ?: GainAudioProcessor().also { audioGainProcessors[clip.id] = it }
-            gainProcessor.gain = clip.volume.coerceIn(0f, 2f)
+            gainProcessor.gain = (clip.volume * clip.normalizationGain).coerceIn(0f, 3f)
 
             if (instance == null) {
                 val factory = createGainRenderersFactory(gainProcessor)
@@ -10648,7 +10883,9 @@ class MainActivity : AppCompatActivity() {
         // Layer dapat diperpanjang setelah durasi video utama ditetapkan.
         // Sinkronkan batas controller sebelum membaca/menampilkan posisi playhead.
         timelineController.setDuration(projectDurationMs())
-        val position = if (isRefreshingEditedPreview) {
+        val position = if (timelineController.shouldHoldPlayheadForLayerDrag()) {
+            timelineController.positionMs.coerceIn(0L, projectDurationMs())
+        } else if (isRefreshingEditedPreview) {
             // Pertahankan titik edit yang sudah dipasang di controller.
             timelineController.positionMs.coerceIn(0L, projectDurationMs())
         } else if (isTimelineScrubbing) {
@@ -12285,14 +12522,15 @@ class MainActivity : AppCompatActivity() {
                             add(SonicAudioProcessor().apply {
                                 setSpeed(clip.speed.coerceIn(0.25f, 4f))
                             })
-                            if (abs(clip.volume - 1f) > 0.001f) {
+                            val effectiveAudioGain = (clip.volume * clip.normalizationGain).coerceIn(0f, 3f)
+                            if (abs(effectiveAudioGain - 1f) > 0.001f) {
                                 val mixer = ChannelMixingAudioProcessor()
                                 for (channelCount in 1..6) {
                                     mixer.putChannelMixingMatrix(
                                         ChannelMixingMatrix.createForConstantPower(
                                             channelCount,
                                             channelCount
-                                        ).scaleBy(clip.volume.coerceIn(0f, 2f))
+                                        ).scaleBy(effectiveAudioGain)
                                     )
                                 }
                                 add(mixer)
@@ -12944,7 +13182,17 @@ class TimelineView(
     private var trimDeltaMs: Long = 0L
     private var trimDownX: Float = 0f
     private var trimOriginOffsetPx = 0f
-    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { onViewportChanged() }
+    private var lastTrimDrawDiagnosticMs = 0L
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller, onScrolled = { fingerX ->
+        trimDeltaMs = ((fingerX - trimDownX + controller.offsetPx - trimOriginOffsetPx) /
+            pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
+        controller.onDiagnostic?.invoke(
+            "TRIM_VIEWPORT_UPDATE fingerX=$fingerX offset=${controller.offsetPx} " +
+                "deltaMs=$trimDeltaMs width=$width shown=$isShown visibility=$visibility"
+        )
+        invalidate()
+        onViewportChanged()
+    })
     private val dragLongPress = Runnable {
         if (pointerDown && pressedClip != null) {
             isDraggingClip = true
@@ -13029,7 +13277,12 @@ class TimelineView(
         if (width > 0 && duration > 0) {
             // Jangan reset zoom ketika undo/redo atau durasi klip berubah.
             if (!initialized) initializeScale()
-            controller.centerPlayhead()
+            // Selama trim, perubahan durasi harus mempertahankan offset yang
+            // sedang digerakkan auto-scroll; centerPlayhead akan menariknya
+            // kembali ke posisi playhead dan membuat timeline tampak bergetar.
+            if (!controller.trimAutoScrollActive) {
+                controller.centerPlayhead()
+            }
         }
 
         invalidate()
@@ -13239,7 +13492,10 @@ class TimelineView(
         // jari (onChange). Callback player bisa datang terlambat dari seek
         // sebelumnya; jika diterapkan, controller.centerPlayhead() akan
         // mengembalikan offset ke waktu lama dan timeline tampak meloncat.
-        if (isDraggingClip || isScrubbingTimeline || isNavigatingToClip) return
+        if (isDraggingClip || isScrubbingTimeline || isNavigatingToClip ||
+            trimClipId != null || controller.trimAutoScrollActive ||
+            controller.shouldHoldPlayheadForLayerDrag()
+        ) return
 
         controller.setPosition(value)
 
@@ -13397,6 +13653,23 @@ class TimelineView(
     override fun onDraw(canvas: Canvas) {
 
         super.onDraw(canvas)
+
+        // Diagnosis: pastikan offset auto-scroll benar-benar sampai ke View
+        // timeline utama dan dipakai saat menggambar, bukan hanya berubah di controller.
+        val diagnosticNow = android.os.SystemClock.uptimeMillis()
+        if (controller.trimAutoScrollActive && diagnosticNow - lastTrimDrawDiagnosticMs >= 250L) {
+            lastTrimDrawDiagnosticMs = diagnosticNow
+            val activeTrimClip = videoClips.clips.firstOrNull { it.id == trimClipId }
+            val clipStart = activeTrimClip?.timelineStartMs ?: -1L
+            val clipEnd = if (activeTrimClip != null) activeTrimClip.timelineEndMs else -1L
+            controller.onDiagnostic?.invoke(
+                "TRIM_VIEWPORT_DRAW offset=${controller.offsetPx} pps=$pixelsPerMs " +
+                    "width=$width height=$height shown=$isShown visibility=$visibility " +
+                    "scrollX=$scrollX translationX=$translationX duration=$duration " +
+                    "clipStart=$clipStart clipEnd=$clipEnd clipLeft=${if (clipStart >= 0L) timeToX(clipStart) else -1f} " +
+                    "clipRight=${if (clipEnd >= 0L) timeToX(clipEnd) else -1f}"
+            )
+        }
 
         if (duration <= 0) {
 

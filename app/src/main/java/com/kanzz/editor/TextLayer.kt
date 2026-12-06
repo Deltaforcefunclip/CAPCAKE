@@ -137,7 +137,23 @@ class TextTrackView(
     private var originDuration = 0L
     private var trimOriginOffsetPx = 0f
     private var lastTrimNotifyAt = 0L
-    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller) { invalidate() }
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller, onScrolled = { _ -> invalidate() })
+    private val clipDragController = ClipDragController()
+    private val dragAutoScroller = TimelineEdgeAutoScroller(this, controller, replayTouchMoves = false, onScrolled = { fingerX ->
+        val clip = touched
+        if (longPressTriggered && clip != null && controller.pixelsPerMs > 0f && !verticalFloatingActive) {
+            val rawStart = clipDragController.proposedStartMs(fingerX, controller.offsetPx, controller.pixelsPerMs)
+            val snap = snapTime(clip, rawStart)
+            val candidate = if (snap.snapped && !hasCollision(clip, snap.timeMs)) snap.timeMs else rawStart
+            if (!hasCollision(clip, candidate)) {
+                clip.startTimeMs = candidate
+                snapGuideTimeMs = if (snap.snapped && candidate == snap.timeMs) snap.targetTimeMs else null
+                onChanged()
+            }
+        }
+        invalidate()
+    })
+    private var dragOriginOffsetPx = 0f
     private var longPressTriggered = false
     private var verticalFloatingActive = false
     private var floatingClip: TimelineFloatingClip? = null
@@ -183,8 +199,11 @@ class TextTrackView(
     private val longPressRunnable = Runnable {
         touched?.let { clip ->
             longPressTriggered = true
+            controller.beginLayerClipDrag()
             dragOriginX = downX
             dragOriginTimeMs = clip.startTimeMs
+            dragOriginOffsetPx = controller.offsetPx
+            clipDragController.begin(clip.startTimeMs, downX, controller.offsetPx)
             parent?.requestDisallowInterceptTouchEvent(true)
             invalidate()
         }
@@ -309,6 +328,7 @@ class TextTrackView(
 
                 val clip = touched ?: return true
                 if (controller.pixelsPerMs <= 0f) return true
+                if (longPressTriggered && mode == 1) dragAutoScroller.update(event.x, event.y, event.downTime)
                 if (mode == 2 || mode == 3) {
                     trimAutoScroller.update(event.x, event.y, event.downTime)
                     val deltaMs = ((event.x - downX + controller.offsetPx - trimOriginOffsetPx) / controller.pixelsPerMs).toLong()
@@ -356,9 +376,15 @@ class TextTrackView(
                 }
                 val location = IntArray(2)
                 getLocationOnScreen(location)
+                val horizontalEdgeZone = event.x <= 44f * density || event.x >= width - 44f * density
+                if (horizontalEdgeZone && verticalFloatingActive) {
+                    floatingClip?.remove()
+                    floatingClip = null
+                    verticalFloatingActive = false
+                }
                 val verticalDelta = event.rawY - (downY + location[1])
                 val horizontalDelta = event.x - downX
-                if (!verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
+                if (!horizontalEdgeZone && !verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
                     abs(verticalDelta) > abs(horizontalDelta) * 0.65f
                 ) {
                     verticalFloatingActive = true
@@ -370,8 +396,7 @@ class TextTrackView(
                         0xFFE5674E.toInt(), clip.text
                     )
                 }
-                val deltaMs = ((event.x - dragOriginX) / controller.pixelsPerMs).toLong()
-                val rawStart = (dragOriginTimeMs + deltaMs).coerceAtLeast(0L)
+                val rawStart = clipDragController.proposedStartMs(event.x, controller.offsetPx, controller.pixelsPerMs)
                 val snap = snapTime(clip, rawStart)
                 val snappedStart = snap.timeMs.coerceAtLeast(0L)
                 val useSnap = snap.snapped && (verticalFloatingActive || !hasCollision(clip, snappedStart))
@@ -390,7 +415,9 @@ class TextTrackView(
             }
 
             MotionEvent.ACTION_UP -> {
-                trimAutoScroller.stop()
+                val preserveDragViewport = longPressTriggered
+                trimAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
+                dragAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
                 panVelocityTracker?.addMovement(event)
                 handler.removeCallbacks(longPressRunnable)
                 if (isScrollingTimeline) {
@@ -403,16 +430,25 @@ class TextTrackView(
                 if (longPressTriggered) {
                     floatingClip?.remove(); floatingClip = null
                     touched?.let { onClipDropped(it, event.rawY) }
+                    controller.endLayerClipDrag()
                 } else if (!isScrollingTimeline && touched != null) {
-                    // Perubahan trim sudah diterapkan langsung selama jari bergerak.
-                    if (mode == 2 || mode == 3) onChanged()
+                    // Setelah trim, playhead mengikuti tepi clip yang baru diubah.
+                    if (mode == 2 || mode == 3) {
+                        val target = if (mode == 2) touched!!.startTimeMs else touched!!.endTimeMs
+                        controller.positionMs = target
+                        controller.centerPlayhead()
+                        onTimelineScrolled(target)
+                        onChanged()
+                    }
                 }
                 val tappedClip = touched
                 val isCleanTap = tappedClip != null && !isScrollingTimeline &&
                     !longPressTriggered && abs(event.x - downX) <= 8f * density
                 if (isCleanTap) tappedClip?.let { onClipTapped(it) }
                 isScrollingTimeline = false
+                if (longPressTriggered) controller.endLayerClipDrag()
                 longPressTriggered = false
+                clipDragController.reset()
                 verticalFloatingActive = false
                 floatingClip?.remove(); floatingClip = null
                 touched = null
@@ -423,14 +459,18 @@ class TextTrackView(
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                trimAutoScroller.stop()
+                val preserveDragViewport = longPressTriggered
+                trimAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
+                dragAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
                 panFlingAnimator?.cancel()
                 panFlingAnimator = null
                 panVelocityTracker?.recycle()
                 panVelocityTracker = null
                 handler.removeCallbacks(longPressRunnable)
                 isScrollingTimeline = false
+                if (longPressTriggered) controller.endLayerClipDrag()
                 longPressTriggered = false
+                clipDragController.reset()
                 verticalFloatingActive = false
                 floatingClip?.remove(); floatingClip = null
                 parent?.requestDisallowInterceptTouchEvent(false)
