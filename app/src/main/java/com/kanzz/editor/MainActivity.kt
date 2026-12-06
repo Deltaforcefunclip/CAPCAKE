@@ -143,6 +143,8 @@ class MainActivity : AppCompatActivity() {
         ScrubPreviewCache(this).also { scrubPreviewCacheIfCreated = it }
     }
     private var scrubPreviewRequestId = 0
+    private var lastScrubPreviewRequestKey: String? = null
+    private var lastScrubPreviewClipId: String? = null
     private val mainStillImageExecutor = Executors.newSingleThreadExecutor()
     private val mainStillImageCache = object : android.util.LruCache<String, Bitmap>(
         (Runtime.getRuntime().maxMemory() / 8L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
@@ -555,6 +557,12 @@ class MainActivity : AppCompatActivity() {
                 (SystemClock.elapsedRealtime() - lastTransitionElapsedMs).toString() + "ms after transition"
             } else {
                 "no matching transition timestamp"
+            }
+            if (groupIsVideo(index) && isTimelineScrubbing &&
+                kotlin.math.abs(player.currentPosition - pendingScrubPositionMs) <= 250L
+            ) {
+                hideScrubPreviewFrame()
+                recordPlaybackDiagnostic("SCRUB_CACHE_HANDOFF item=$index position=${player.currentPosition}ms")
             }
             if (groupIsVideo(index) && ::playerView.isInitialized) {
                 // Media3 PlayerView menampilkan still image pada exo_image di atas TextureView.
@@ -4306,6 +4314,7 @@ class MainActivity : AppCompatActivity() {
         // Hentikan jam virtual sebelum scrub; posisi tail tetap dipertahankan.
         if (isLayerTailPlaying) pauseLayerTailPlayback()
         isTimelineScrubbing = true
+        hideScrubPreviewFrame()
         lastScrubSeekElapsedMs = 0L
         lastScrubInputPositionMs = pendingScrubPositionMs
         lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
@@ -4332,62 +4341,109 @@ class MainActivity : AppCompatActivity() {
      * Cache miss tidak menahan Proxy Preview: player tetap mencari frame aslinya.
      */
     private fun requestScrubPreviewFrame(positionMs: Long) {
-        val requestId = ++scrubPreviewRequestId
         val imageView = scrubPreviewImageView ?: return
-        imageView.setImageDrawable(null)
-        imageView.visibility = View.GONE
-
         val clip = videoClipManager.clips.firstOrNull {
             positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
-        } ?: return
-        if (clip.isImage) return
+        }
+        if (clip == null || clip.isImage) {
+            if (lastScrubPreviewRequestKey != null) {
+                scrubPreviewRequestId++
+                lastScrubPreviewRequestKey = null
+                lastScrubPreviewClipId = null
+                imageView.setImageDrawable(null)
+                imageView.visibility = View.GONE
+                recordPlaybackDiagnostic("SCRUB_CACHE_HIDE reason=" + if (clip?.isImage == true) "image-clip" else "no-video-clip")
+            }
+            return
+        }
 
         val localTimelineMs = (positionMs - clip.timelineStartMs).coerceAtLeast(0L)
         val sourceTimeMs = clip.sourceStartMs +
             (localTimelineMs * clip.speed.coerceIn(0.25f, 4f)).toLong()
         val projectId = currentProject?.id ?: return
+        val bucketMs = (((sourceTimeMs.coerceAtLeast(0L) + 125L) / 250L) * 250L)
+        val requestKey = "$projectId/${clip.id}/$bucketMs"
+
+        // Pertahankan frame lama sampai frame cache untuk bucket terbaru siap.
+        if (requestKey == lastScrubPreviewRequestKey) return
+        if (lastScrubPreviewClipId != null && lastScrubPreviewClipId != clip.id) {
+            imageView.setImageDrawable(null)
+            imageView.visibility = View.GONE
+        }
+
+        lastScrubPreviewRequestKey = requestKey
+        lastScrubPreviewClipId = clip.id
+        val requestId = ++scrubPreviewRequestId
+        recordPlaybackDiagnostic(
+            "SCRUB_CACHE_REQUEST clip=${clip.id.take(8)} source=${bucketMs}ms " +
+                "visible=${imageView.visibility == View.VISIBLE}"
+        )
         scrubPreviewCache.request(
             projectId = projectId,
             clipId = clip.id,
             sourceUri = clip.sourceUri,
             sourceTimeMs = sourceTimeMs
         ) { bitmap ->
-            if (bitmap == null || requestId != scrubPreviewRequestId ||
-                !isTimelineScrubbing || isDestroyed
-            ) return@request
+            if (requestId != scrubPreviewRequestId || !isTimelineScrubbing || isDestroyed) return@request
+            if (bitmap == null) {
+                recordPlaybackDiagnostic("SCRUB_CACHE_MISS clip=${clip.id.take(8)} source=${bucketMs}ms")
+                return@request
+            }
             val currentClip = videoClipManager.clips.firstOrNull {
-                positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
+                pendingScrubPositionMs >= it.timelineStartMs &&
+                    pendingScrubPositionMs < it.timelineEndMs
             }
             if (currentClip?.id != clip.id) return@request
             imageView.setImageBitmap(bitmap)
             imageView.visibility = View.VISIBLE
             applyPreviewTransform()
+            recordPlaybackDiagnostic(
+                "SCRUB_CACHE_DISPLAY clip=${clip.id.take(8)} source=${bucketMs}ms " +
+                    "size=${bitmap.width}x${bitmap.height}"
+            )
         }
     }
 
     private fun hideScrubPreviewFrame() {
         scrubPreviewRequestId++
+        lastScrubPreviewRequestKey = null
+        lastScrubPreviewClipId = null
         scrubPreviewImageView?.apply {
             setImageDrawable(null)
             visibility = View.GONE
         }
     }
 
-    /** Simpan posisi terbaru dan sesuaikan kerapatan preview dengan kecepatan geser. */
+    /** Cache preview dan seek Media3 berjalan terpisah; seek hanya dikirim terjadwal. */
     private fun requestScrubSeek(positionMs: Long) {
         val target = positionMs.coerceIn(0L, projectDurationMs())
+        val now = SystemClock.elapsedRealtime()
+        val inputElapsed = (now - lastScrubInputElapsedMs).coerceAtLeast(1L)
+        val inputDistance = kotlin.math.abs(target - lastScrubInputPositionMs)
+        val timelineSpeed = inputDistance.toFloat() / inputElapsed.toFloat()
         pendingScrubPositionMs = target
         requestScrubPreviewFrame(target)
 
+        if (!isTimelineScrubbing || scrubFinishing) {
+            lastScrubInputPositionMs = target
+            lastScrubInputElapsedMs = now
+            return
+        }
+
+        scrubFrameIntervalMs = when {
+            timelineSpeed >= 6f -> 160L
+            timelineSpeed >= 2f -> 110L
+            else -> 70L
+        }
         lastScrubInputPositionMs = target
-        lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
+        lastScrubInputElapsedMs = now
 
-        if (!isTimelineScrubbing || scrubFinishing) return
-
-        // Scrubbing Mode memang dirancang untuk menerima seekTo beruntun.
-        // Jangan antrekan/serialisasi seek: kirim posisi terbaru langsung agar
-        // Media3 dapat menggabungkan target lama tanpa reset decoder setiap gerakan.
-        seekTimelinePosition(target)
+        if (!scrubSeekScheduled && !scrubSeekInFlight) {
+            scrubSeekScheduled = true
+            val waitMs = (scrubFrameIntervalMs - (now - lastScrubSeekElapsedMs))
+                .coerceAtLeast(0L)
+            handler.postDelayed(scrubSeekRunnable, waitMs)
+        }
     }
 
     /** Memetakan waktu timeline ke grup playback dan offset sumber yang benar. */
