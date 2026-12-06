@@ -80,10 +80,10 @@ class ScrubPreviewCache(context: Context) {
                 } else {
                     callbacks[key] = mutableListOf(callback)
                     val clipGeneration = clipGenerations["$projectId/$clipId"] ?: 0L
-                    queue.addLast(Request(projectId, clipId, sourceUri, bucketMs, key, clipGeneration))
+                    queue.addFirst(Request(projectId, clipId, sourceUri, bucketMs, key, clipGeneration))
                     // Bound backlog during fast finger movement; newest requests win.
                     while (queue.size > MAX_PENDING_REQUESTS) {
-                        val dropped = queue.removeFirst()
+                        val dropped = queue.removeLast()
                         rejectedCallbacks += callbacks.remove(dropped.key).orEmpty()
                     }
                     if (!workerRunning) {
@@ -104,28 +104,47 @@ class ScrubPreviewCache(context: Context) {
     }
 
     private fun drainQueue() {
-        while (!closed) {
-            val request = synchronized(lock) {
-                if (queue.isEmpty()) {
-                    workerRunning = false
-                    null
-                } else queue.removeFirst()
-            } ?: return
+        val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
+        try {
+            while (!closed) {
+                val request = synchronized(lock) {
+                    if (queue.isEmpty()) null else queue.removeFirst()
+                } ?: break
 
-            val bitmap = loadOrExtract(request)
-            val listeners = synchronized(lock) { callbacks.remove(request.key).orEmpty() }
-            if (listeners.isNotEmpty()) {
-                mainHandler.post {
-                    listeners.forEach { callback ->
-                        if (!closed) callback(bitmap)
+                val bitmap = runCatching {
+                    loadOrExtract(request, retrievers)
+                }.getOrNull()
+                val listeners = synchronized(lock) { callbacks.remove(request.key).orEmpty() }
+                if (listeners.isNotEmpty()) {
+                    mainHandler.post {
+                        listeners.forEach { callback ->
+                            if (!closed) callback(bitmap)
+                        }
                     }
                 }
             }
+        } finally {
+            retrievers.values.forEach { retriever ->
+                runCatching { retriever.release() }
+            }
+            var restartWorker = false
+            synchronized(lock) {
+                workerRunning = false
+                if (!closed && queue.isNotEmpty()) {
+                    workerRunning = true
+                    restartWorker = true
+                }
+            }
+            if (restartWorker) {
+                runCatching { executor.execute { drainQueue() } }
+            }
         }
-        synchronized(lock) { workerRunning = false }
     }
 
-    private fun loadOrExtract(request: Request): Bitmap? {
+    private fun loadOrExtract(
+        request: Request,
+        retrievers: MutableMap<String, MediaMetadataRetriever>
+    ): Bitmap? {
         if (isDeleted(request)) return null
         val file = frameFile(request.projectId, request.clipId, request.timeMs)
         if (file.isFile && file.length() > 0L) {
@@ -141,10 +160,12 @@ class ScrubPreviewCache(context: Context) {
             }
         }
 
-        var retriever: MediaMetadataRetriever? = null
         return try {
-            retriever = MediaMetadataRetriever()
-            retriever.setDataSource(appContext, Uri.parse(request.sourceUri))
+            val retriever = retrievers.getOrPut(request.sourceUri) {
+                MediaMetadataRetriever().apply {
+                    setDataSource(appContext, Uri.parse(request.sourceUri))
+                }
+            }
             val sourceWidth = retriever.extractMetadata(
                 MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH
             )?.toIntOrNull()?.coerceAtLeast(1) ?: 854
@@ -186,8 +207,6 @@ class ScrubPreviewCache(context: Context) {
             extracted
         } catch (_: Exception) {
             null
-        } finally {
-            runCatching { retriever?.release() }
         }
     }
 
