@@ -14041,7 +14041,11 @@ class TimelineView(
         if (tileTime + tileDurationMs <= visibleStart) tileTime += tileDurationMs
 
         val imageSet = thumbnailSets[clip.sourceUri]
-        val sourceDuration = thumbnailDurations[clip.sourceUri] ?: imageSet?.durationMs ?: 0L
+        // Durasi dari metadata bisa belum terdaftar untuk clip selain sumber awal.
+        // sourceDurationMs pada model clip menjadi fallback agar permintaan tidak terblokir.
+        val sourceDuration = thumbnailDurations[clip.sourceUri]
+            ?: imageSet?.durationMs
+            ?: clip.sourceDurationMs
         val sourceUri = Uri.parse(clip.sourceUri)
 
         while (tileTime < clipEndMs && tileTime <= visibleEnd) {
@@ -14049,6 +14053,9 @@ class TimelineView(
             val sourceTime = clip.sourceStartMs +
                 ((sampleTime - clipStartMs).coerceAtLeast(0L) *
                     clip.speed.coerceIn(0.25f, 4f)).toLong()
+            // Sampling time dibulatkan ke bucket 500 ms. Zoom yang berubah-ubah
+            // tidak membuat key cache baru untuk setiap selisih beberapa milidetik.
+            val cacheTime = ((sourceTime.coerceAtLeast(0L) + 250L) / 500L) * 500L
             val tileEnd = minOf(clipEndMs, tileTime + tileDurationMs)
             thumbnailDestinationRect.set(timeToX(tileTime), trackTop, timeToX(tileEnd), trackBottom)
             paint.alpha = alpha
@@ -14060,10 +14067,10 @@ class TimelineView(
                     .toInt().coerceIn(0, imageFrames.lastIndex)
                 imageFrames[index]
             } else {
-                val frameKey = "${clip.id}#${sourceTime.coerceAtLeast(0L)}"
+                val frameKey = "${clip.id}#${cacheTime}"
                 thumbnailFrameCache[frameKey] ?: run {
                     if (sourceDuration > 0L && sourceTime < sourceDuration) {
-                        requestVideoThumbnail(clip.id, sourceUri, sourceTime)
+                        requestVideoThumbnail(clip.id, sourceUri, cacheTime.coerceAtMost(sourceDuration - 1L))
                     }
                     null
                 }
