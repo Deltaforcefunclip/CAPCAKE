@@ -810,7 +810,10 @@ class MainActivity : AppCompatActivity() {
                     lastScrubSeekElapsedMs = now
                     scrubSeekInFlight = true
                     handler.removeCallbacks(scrubSeekWatchdogRunnable)
-                    handler.postDelayed(scrubSeekWatchdogRunnable, 650L)
+                    // Beri decoder waktu menghasilkan frame setelah seek.
+                    // 650ms terlalu cepat pada decoder MediaTek: watchdog sebelumnya
+                    // melepas slot lalu mengirim seek baru sebelum frame tersedia.
+                    handler.postDelayed(scrubSeekWatchdogRunnable, 1400L)
                     recordPlaybackDiagnostic("SCRUB_SEEK_DISPATCH target=${target}ms")
                     seekTimelinePosition(target)
                 }
