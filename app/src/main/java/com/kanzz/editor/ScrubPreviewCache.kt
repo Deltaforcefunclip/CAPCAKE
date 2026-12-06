@@ -150,12 +150,19 @@ class ScrubPreviewCache(context: Context) {
         if (file.isFile && file.length() > 0L) {
             val diskBitmap = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
             if (diskBitmap != null) {
-                if (isDeleted(request)) {
+                val accepted = synchronized(lock) {
+                    if (isDeletedLocked(request)) {
+                        false
+                    } else {
+                        file.setLastModified(System.currentTimeMillis())
+                        memoryCache.put(request.key, diskBitmap)
+                        true
+                    }
+                }
+                if (!accepted) {
                     if (!diskBitmap.isRecycled) diskBitmap.recycle()
                     return null
                 }
-                file.setLastModified(System.currentTimeMillis())
-                memoryCache.put(request.key, diskBitmap)
                 return diskBitmap
             }
         }
@@ -187,23 +194,26 @@ class ScrubPreviewCache(context: Context) {
                 targetHeight
             ) ?: return null
 
-            if (isDeleted(request)) {
-                if (!extracted.isRecycled) extracted.recycle()
-                return null
-            }
-
-            runCatching {
-                file.parentFile?.mkdirs()
-                file.outputStream().use { output ->
-                    extracted.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)
+            var shouldTrimDisk = false
+            synchronized(lock) {
+                if (isDeletedLocked(request)) {
+                    if (!extracted.isRecycled) extracted.recycle()
+                    return null
                 }
-                writesSinceTrim++
-                if (writesSinceTrim >= TRIM_EVERY_WRITES) {
-                    writesSinceTrim = 0
-                    trimProjectDiskCache(request.projectId)
+                runCatching {
+                    file.parentFile?.mkdirs()
+                    file.outputStream().use { output ->
+                        extracted.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, output)
+                    }
+                    writesSinceTrim++
+                    if (writesSinceTrim >= TRIM_EVERY_WRITES) {
+                        writesSinceTrim = 0
+                        shouldTrimDisk = true
+                    }
                 }
+                memoryCache.put(request.key, extracted)
             }
-            if (!isDeleted(request)) memoryCache.put(request.key, extracted)
+            if (shouldTrimDisk) trimProjectDiskCache(request.projectId)
             extracted
         } catch (_: Exception) {
             null
@@ -211,9 +221,12 @@ class ScrubPreviewCache(context: Context) {
     }
 
     private fun isDeleted(request: Request): Boolean = synchronized(lock) {
+        isDeletedLocked(request)
+    }
+
+    private fun isDeletedLocked(request: Request): Boolean =
         closed || request.projectId in deletedProjects ||
             request.generation != (clipGenerations["${request.projectId}/${request.clipId}"] ?: 0L)
-    }
 
     private fun frameFile(projectId: String, clipId: String, timeMs: Long): File =
         File(File(File(rootDirectory, safe(projectId)), safe(clipId)), "$timeMs.jpg")
