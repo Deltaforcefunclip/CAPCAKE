@@ -832,7 +832,8 @@ class MainActivity : AppCompatActivity() {
                 handler.postDelayed(scrubSeekRunnable, interval - elapsed)
             } else {
                 val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-                if (kotlin.math.abs(player.currentPosition - target) > 120L) {
+                val proxyNeedsSeek = dedicatedScrubProxyActive
+                if (proxyNeedsSeek || kotlin.math.abs(player.currentPosition - target) > 120L) {
                     lastScrubSeekElapsedMs = now
                     scrubSeekInFlight = true
                     handler.removeCallbacks(scrubSeekWatchdogRunnable)
@@ -4327,10 +4328,23 @@ class MainActivity : AppCompatActivity() {
             it.addListener(object : Player.Listener {
                 override fun onRenderedFirstFrame() {
                     if (dedicatedScrubProxyActive && isTimelineScrubbing) {
-                        val delta = kotlin.math.abs(it.currentPosition - dedicatedScrubProxyPositionInClip())
-                        if (delta <= 350L) {
-                            handoffScrubPreviewFrame()
-                            recordPlaybackDiagnostic("SCRUB_PROXY_FRAME_HANDOFF clip=${dedicatedScrubProxyClipId?.take(8)} position=${it.currentPosition}ms")
+                        handoffScrubPreviewFrame()
+                        recordPlaybackDiagnostic("SCRUB_PROXY_FRAME_HANDOFF clip=${dedicatedScrubProxyClipId?.take(8)} position=${it.currentPosition}ms")
+                    }
+                }
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int
+                ) {
+                    if (!dedicatedScrubProxyActive || !isTimelineScrubbing || !scrubSeekInFlight) return
+                    handler.post {
+                        if (!dedicatedScrubProxyActive || !isTimelineScrubbing || !scrubSeekInFlight) return@post
+                        scrubSeekInFlight = false
+                        handler.removeCallbacks(scrubSeekWatchdogRunnable)
+                        if (!scrubFinishing && !scrubSeekScheduled) {
+                            scrubSeekScheduled = true
+                            handler.postDelayed(scrubSeekRunnable, 24L)
                         }
                     }
                 }
@@ -4429,6 +4443,10 @@ class MainActivity : AppCompatActivity() {
      */
     private fun requestScrubPreviewFrame(positionMs: Long) {
         val imageView = scrubPreviewImageView ?: return
+        if (dedicatedScrubProxyActive) {
+            imageView.visibility = View.GONE
+            return
+        }
         val clip = videoClipManager.clips.firstOrNull {
             positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
         }
