@@ -697,6 +697,10 @@ class MainActivity : AppCompatActivity() {
     private var scrubFpsWindowStartMs = 0L
     private var scrubFpsWindowFrameCount = 0
     private var scrubLastFramePresentationTimeUs = 0L
+    // Pengukuran terpisah untuk frame yang dikirim decoder proxy ke renderer.
+    private var dedicatedScrubFpsWindowStartMs = 0L
+    private var dedicatedScrubFpsWindowFrameCount = 0
+    private var dedicatedScrubLastFramePresentationTimeUs = 0L
 
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
     private val scrubSeekWatchdogRunnable = Runnable {
@@ -760,6 +764,40 @@ class MainActivity : AppCompatActivity() {
                 )
                 scrubFpsWindowStartMs = now
                 scrubFpsWindowFrameCount = 0
+            }
+        }
+    }
+
+    // Callback ini dipasang khusus pada decoder proxy. Tidak mengubah alur seek,
+    // hanya menghitung frame yang diserahkan ke renderer selama gesture scrub.
+    private val dedicatedScrubVideoFrameMetadataListener = object : VideoFrameMetadataListener {
+        override fun onVideoFrameAboutToBeRendered(
+            presentationTimeUs: Long,
+            releaseTimeNs: Long,
+            format: Format,
+            mediaFormat: MediaFormat?
+        ) {
+            if (!isTimelineScrubbing || !dedicatedScrubProxyActive) return
+
+            val now = SystemClock.elapsedRealtime()
+            if (dedicatedScrubFpsWindowStartMs == 0L) {
+                dedicatedScrubFpsWindowStartMs = now
+                dedicatedScrubFpsWindowFrameCount = 0
+            }
+            dedicatedScrubFpsWindowFrameCount++
+            dedicatedScrubLastFramePresentationTimeUs = presentationTimeUs
+
+            val elapsed = now - dedicatedScrubFpsWindowStartMs
+            if (elapsed >= 500L) {
+                val fps = dedicatedScrubFpsWindowFrameCount * 1000f / elapsed.coerceAtLeast(1L)
+                recordPlaybackDiagnostic(
+                    "SCRUB_PROXY_FRAME_RATE fps=${"%.1f".format(Locale.US, fps)} " +
+                        "frames=$dedicatedScrubFpsWindowFrameCount window=${elapsed}ms " +
+                        "target=${pendingScrubPositionMs}ms pts=${dedicatedScrubLastFramePresentationTimeUs}us " +
+                        "size=${format.width}x${format.height}"
+                )
+                dedicatedScrubFpsWindowStartMs = now
+                dedicatedScrubFpsWindowFrameCount = 0
             }
         }
     }
@@ -4327,6 +4365,7 @@ class MainActivity : AppCompatActivity() {
             }
         val scrubPlayer = dedicatedScrubPlayer ?: ExoPlayer.Builder(this).build().also {
             dedicatedScrubPlayer = it
+            it.setVideoFrameMetadataListener(dedicatedScrubVideoFrameMetadataListener)
             it.addListener(object : Player.Listener {
                 override fun onRenderedFirstFrame() {
                     if (dedicatedScrubProxyActive && isTimelineScrubbing) {
@@ -4431,6 +4470,9 @@ class MainActivity : AppCompatActivity() {
         scrubFpsWindowStartMs = 0L
         scrubFpsWindowFrameCount = 0
         scrubLastFramePresentationTimeUs = 0L
+        dedicatedScrubFpsWindowStartMs = 0L
+        dedicatedScrubFpsWindowFrameCount = 0
+        dedicatedScrubLastFramePresentationTimeUs = 0L
         if (player.isPlaying) player.pause()
         startDedicatedScrubProxy(pendingScrubPositionMs)
         // Media3 Scrubbing Mode mempertahankan pipeline video untuk seek beruntun.
