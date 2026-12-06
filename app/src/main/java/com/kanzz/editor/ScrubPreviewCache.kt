@@ -25,7 +25,8 @@ class ScrubPreviewCache(context: Context) {
         val clipId: String,
         val sourceUri: String,
         val timeMs: Long,
-        val key: String
+        val key: String,
+        val generation: Long
     )
 
     private val appContext = context.applicationContext
@@ -35,7 +36,7 @@ class ScrubPreviewCache(context: Context) {
     private val lock = Any()
     private val queue = ArrayDeque<Request>()
     private val callbacks = mutableMapOf<String, MutableList<(Bitmap?) -> Unit>>()
-    private val deletedClips = mutableSetOf<String>()
+    private val clipGenerations = mutableMapOf<String, Long>()
     private val deletedProjects = mutableSetOf<String>()
     private var workerRunning = false
     @Volatile private var closed = false
@@ -70,9 +71,7 @@ class ScrubPreviewCache(context: Context) {
         var startWorker = false
         var rejectedCallbacks: List<(Bitmap?) -> Unit> = emptyList()
         synchronized(lock) {
-            if (closed || projectId in deletedProjects ||
-                "$projectId/$clipId" in deletedClips
-            ) {
+            if (closed || projectId in deletedProjects) {
                 rejectedCallbacks = listOf(callback)
             } else {
                 val existing = callbacks[key]
@@ -80,7 +79,8 @@ class ScrubPreviewCache(context: Context) {
                     existing.add(callback)
                 } else {
                     callbacks[key] = mutableListOf(callback)
-                    queue.addLast(Request(projectId, clipId, sourceUri, bucketMs, key))
+                    val clipGeneration = clipGenerations["$projectId/$clipId"] ?: 0L
+                    queue.addLast(Request(projectId, clipId, sourceUri, bucketMs, key, clipGeneration))
                     // Bound backlog during fast finger movement; newest requests win.
                     while (queue.size > MAX_PENDING_REQUESTS) {
                         val dropped = queue.removeFirst()
@@ -131,6 +131,10 @@ class ScrubPreviewCache(context: Context) {
         if (file.isFile && file.length() > 0L) {
             val diskBitmap = runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
             if (diskBitmap != null) {
+                if (isDeleted(request)) {
+                    if (!diskBitmap.isRecycled) diskBitmap.recycle()
+                    return null
+                }
                 file.setLastModified(System.currentTimeMillis())
                 memoryCache.put(request.key, diskBitmap)
                 return diskBitmap
@@ -189,7 +193,7 @@ class ScrubPreviewCache(context: Context) {
 
     private fun isDeleted(request: Request): Boolean = synchronized(lock) {
         closed || request.projectId in deletedProjects ||
-            "${request.projectId}/${request.clipId}" in deletedClips
+            request.generation != (clipGenerations["${request.projectId}/${request.clipId}"] ?: 0L)
     }
 
     private fun frameFile(projectId: String, clipId: String, timeMs: Long): File =
@@ -211,7 +215,7 @@ class ScrubPreviewCache(context: Context) {
         val key = "$projectId/$clipId"
         val droppedCallbacks = mutableListOf<(Bitmap?) -> Unit>()
         synchronized(lock) {
-            deletedClips.add(key)
+            clipGenerations[key] = (clipGenerations[key] ?: 0L) + 1L
             val iterator = queue.iterator()
             while (iterator.hasNext()) {
                 val request = iterator.next()
