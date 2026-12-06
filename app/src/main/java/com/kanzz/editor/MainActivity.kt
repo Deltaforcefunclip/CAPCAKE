@@ -133,6 +133,11 @@ class MainActivity : AppCompatActivity() {
     private val green = Color.rgb(24, 213, 138)
 
     private lateinit var player: ExoPlayer
+    // Decoder terpisah khusus scrub; tidak mengambil alih audio/player utama.
+    private var dedicatedScrubPlayer: ExoPlayer? = null
+    private var dedicatedScrubProxyActive = false
+    private var dedicatedScrubProxyClipId: String? = null
+    private var dedicatedScrubProxyUri: String? = null
     private lateinit var playerView: PlayerView
     // Preview gambar timeline memakai ImageView mandiri, bukan ImageRenderer Media3.
     private var mainStillImageView: ImageView? = null
@@ -836,7 +841,7 @@ class MainActivity : AppCompatActivity() {
                     // melepas slot lalu mengirim seek baru sebelum frame tersedia.
                     handler.postDelayed(scrubSeekWatchdogRunnable, 1400L)
                     recordPlaybackDiagnostic("SCRUB_SEEK_DISPATCH target=${target}ms")
-                    seekTimelinePosition(target)
+                    if (!seekDedicatedScrubProxy(target)) seekTimelinePosition(target)
                 }
             }
         }
@@ -849,6 +854,7 @@ class MainActivity : AppCompatActivity() {
             scrubSeekScheduled = false
 
             val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+            stopDedicatedScrubProxy()
             player.setSeekParameters(SeekParameters.EXACT)
             if (kotlin.math.abs(player.currentPosition - finalTarget) > 120L) {
                 // Pastikan posisi terakhir yang dilepas jari menjadi target final.
@@ -4302,6 +4308,86 @@ class MainActivity : AppCompatActivity() {
         timeline.navigateToTimeRange(startTimeMs, endTimeMs)
     }
 
+    /**
+     * Decoder video kedua untuk scrub. Hanya aktif jika proxy klip sudah tersedia;
+     * player utama tetap pause dan menjadi sumber final seek/audio.
+     */
+    private fun startDedicatedScrubProxy(positionMs: Long) {
+        if (!::playerView.isInitialized || mainPreviewSuspendedForExport) return
+        val clip = videoClipManager.clips.firstOrNull {
+            positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs && !it.isImage
+        } ?: return
+        val proxy = previewProxyFile(clip, previewQualityShortSide, previewProxyFps)
+            .takeIf { it.exists() && it.length() >= 1024L } ?: run {
+                recordPlaybackDiagnostic("SCRUB_PROXY_UNAVAILABLE clip=${clip.id.take(8)}")
+                return
+            }
+        val scrubPlayer = dedicatedScrubPlayer ?: ExoPlayer.Builder(this).build().also {
+            dedicatedScrubPlayer = it
+            it.addListener(object : Player.Listener {
+                override fun onRenderedFirstFrame() {
+                    if (dedicatedScrubProxyActive && isTimelineScrubbing) {
+                        val delta = kotlin.math.abs(it.currentPosition - dedicatedScrubProxyPositionInClip())
+                        if (delta <= 350L) {
+                            handoffScrubPreviewFrame()
+                            recordPlaybackDiagnostic("SCRUB_PROXY_FRAME_HANDOFF clip=${dedicatedScrubProxyClipId?.take(8)} position=${it.currentPosition}ms")
+                        }
+                    }
+                }
+            })
+        }
+        val changedClip = dedicatedScrubProxyClipId != clip.id || dedicatedScrubProxyUri != proxy.absolutePath
+        dedicatedScrubProxyActive = true
+        dedicatedScrubProxyClipId = clip.id
+        dedicatedScrubProxyUri = proxy.absolutePath
+        playerView.player = scrubPlayer
+        scrubPlayer.volume = 0f
+        scrubPlayer.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        val localMs = (positionMs - clip.timelineStartMs).coerceAtLeast(0L)
+        if (changedClip) {
+            scrubPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(proxy)), localMs)
+            scrubPlayer.prepare()
+        } else {
+            scrubPlayer.seekTo(localMs)
+        }
+        recordPlaybackDiagnostic("SCRUB_PROXY_START clip=${clip.id.take(8)} size=${proxy.length()} local=${localMs}ms dedicated=true")
+    }
+
+    private fun dedicatedScrubProxyPositionInClip(): Long {
+        val clip = videoClipManager.clips.firstOrNull { it.id == dedicatedScrubProxyClipId } ?: return -1L
+        return (pendingScrubPositionMs - clip.timelineStartMs).coerceAtLeast(0L)
+    }
+
+    /** true bila target berhasil dikirim ke decoder proxy khusus. */
+    private fun seekDedicatedScrubProxy(positionMs: Long): Boolean {
+        if (!dedicatedScrubProxyActive) return false
+        val clip = videoClipManager.clips.firstOrNull {
+            positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs && !it.isImage
+        } ?: return false
+        val proxy = previewProxyFile(clip, previewQualityShortSide, previewProxyFps)
+            .takeIf { it.exists() && it.length() >= 1024L } ?: return false
+        val scrubPlayer = dedicatedScrubPlayer ?: return false
+        val localMs = (positionMs - clip.timelineStartMs).coerceAtLeast(0L)
+        if (dedicatedScrubProxyClipId != clip.id || dedicatedScrubProxyUri != proxy.absolutePath) {
+            dedicatedScrubProxyClipId = clip.id
+            dedicatedScrubProxyUri = proxy.absolutePath
+            scrubPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(proxy)), localMs)
+            scrubPlayer.prepare()
+            recordPlaybackDiagnostic("SCRUB_PROXY_SWITCH clip=${clip.id.take(8)} local=${localMs}ms")
+        } else {
+            scrubPlayer.seekTo(localMs)
+        }
+        return true
+    }
+
+    private fun stopDedicatedScrubProxy() {
+        if (!dedicatedScrubProxyActive) return
+        dedicatedScrubProxyActive = false
+        if (::playerView.isInitialized && ::player.isInitialized) playerView.player = player
+        dedicatedScrubPlayer?.pause()
+        recordPlaybackDiagnostic("SCRUB_PROXY_STOP restoredMainPlayer=true")
+    }
+
     /** Mulai scrubbing dengan preview adaptif mengikuti kecepatan gerakan jari. */
     private fun beginTimelineScrubbing() {
         // Sesi baru mengambil alih seluruh callback penutup/settle sesi sebelumnya.
@@ -4327,6 +4413,7 @@ class MainActivity : AppCompatActivity() {
         scrubFpsWindowFrameCount = 0
         scrubLastFramePresentationTimeUs = 0L
         if (player.isPlaying) player.pause()
+        startDedicatedScrubProxy(pendingScrubPositionMs)
         // Media3 Scrubbing Mode mempertahankan pipeline video untuk seek beruntun.
         // Aktifkan hanya selama gesture; audio/metadata non-visual ditangani Media3.
         player.setSeekParameters(SeekParameters.EXACT)
@@ -13472,6 +13559,8 @@ class MainActivity : AppCompatActivity() {
         scrubPreviewImageView?.setImageDrawable(null)
         scrubPreviewImageView = null
         scrubPreviewCacheIfCreated?.close()
+        dedicatedScrubPlayer?.release()
+        dedicatedScrubPlayer = null
 
         playbackListener?.let {
             player.removeListener(it)
