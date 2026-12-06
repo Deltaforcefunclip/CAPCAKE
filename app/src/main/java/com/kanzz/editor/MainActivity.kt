@@ -701,6 +701,7 @@ class MainActivity : AppCompatActivity() {
     private var dedicatedScrubFpsWindowStartMs = 0L
     private var dedicatedScrubFpsWindowFrameCount = 0
     private var dedicatedScrubLastFramePresentationTimeUs = 0L
+    private var dedicatedScrubExpectedFramePositionMs = -1L
 
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
     private val scrubSeekWatchdogRunnable = Runnable {
@@ -783,7 +784,7 @@ class MainActivity : AppCompatActivity() {
             // Lepaskan antrean hanya ketika decoder benar-benar menyerahkan frame
             // yang waktunya mendekati target scrub terbaru.
             if (scrubSeekInFlight) {
-                val expectedMs = dedicatedScrubProxyPositionInClip()
+                val expectedMs = dedicatedScrubExpectedFramePositionMs
                 val frameMs = presentationTimeUs / 1000L
                 if (expectedMs >= 0L && kotlin.math.abs(frameMs - expectedMs) <= 650L) {
                     handler.post {
@@ -905,7 +906,16 @@ class MainActivity : AppCompatActivity() {
                     // melepas slot lalu mengirim seek baru sebelum frame tersedia.
                     handler.postDelayed(scrubSeekWatchdogRunnable, 1400L)
                     recordPlaybackDiagnostic("SCRUB_SEEK_DISPATCH target=${target}ms")
-                    if (!seekDedicatedScrubProxy(target)) seekTimelinePosition(target)
+                    val targetClip = videoClipManager.clips.firstOrNull {
+                        target >= it.timelineStartMs && target < it.timelineEndMs && !it.isImage
+                    }
+                    dedicatedScrubExpectedFramePositionMs = targetClip?.let {
+                        (target - it.timelineStartMs).coerceAtLeast(0L)
+                    } ?: -1L
+                    if (!seekDedicatedScrubProxy(target)) {
+                        dedicatedScrubExpectedFramePositionMs = -1L
+                        seekTimelinePosition(target)
+                    }
                 }
             }
         }
@@ -4557,6 +4567,7 @@ class MainActivity : AppCompatActivity() {
         dedicatedScrubFpsWindowStartMs = 0L
         dedicatedScrubFpsWindowFrameCount = 0
         dedicatedScrubLastFramePresentationTimeUs = 0L
+        dedicatedScrubExpectedFramePositionMs = -1L
         if (player.isPlaying) player.pause()
         startDedicatedScrubProxy(pendingScrubPositionMs)
         // Media3 Scrubbing Mode mempertahankan pipeline video untuk seek beruntun.
