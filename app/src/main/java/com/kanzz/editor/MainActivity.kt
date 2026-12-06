@@ -661,6 +661,7 @@ class MainActivity : AppCompatActivity() {
     private var scrubSeekScheduled = false
     // Hanya satu seek scrub boleh berjalan; gerakan berikutnya digabung ke target terbaru.
     private var scrubSeekInFlight = false
+    private var scrubFinishing = false
     private var lastScrubSeekElapsedMs = 0L
     private var lastScrubInputPositionMs = 0L
     private var lastScrubInputElapsedMs = 0L
@@ -679,7 +680,7 @@ class MainActivity : AppCompatActivity() {
                 "SCRUB_SEEK_WATCHDOG state=${player.playbackState} " +
                     "target=${pendingScrubPositionMs}ms position=${player.currentPosition}ms"
             )
-            if (!scrubSeekScheduled) {
+            if (!scrubFinishing && !scrubSeekScheduled) {
                 scrubSeekScheduled = true
                 handler.post(scrubSeekRunnable)
             }
@@ -706,7 +707,7 @@ class MainActivity : AppCompatActivity() {
                             "SCRUB_SEEK_FRAME pts=${presentationTimeUs}us " +
                                 "target=${pendingScrubPositionMs}ms"
                         )
-                        if (!scrubSeekScheduled) {
+                        if (!scrubFinishing && !scrubSeekScheduled) {
                             scrubSeekScheduled = true
                             handler.postDelayed(scrubSeekRunnable, 24L)
                         }
@@ -782,6 +783,9 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             isTimelineScrubbing = false
+            scrubFinishing = false
+            scrubSeekInFlight = false
+            handler.removeCallbacks(scrubSeekWatchdogRunnable)
             updateTime()
             if (previewVisualPipelineUpdatePending) updatePreviewVisualPipeline()
         }
@@ -789,7 +793,7 @@ class MainActivity : AppCompatActivity() {
 
     private val scrubSeekRunnable: Runnable = Runnable {
         scrubSeekScheduled = false
-        if (!isTimelineScrubbing || scrubSeekInFlight) return@Runnable
+        if (!isTimelineScrubbing || scrubFinishing || scrubSeekInFlight) return@Runnable
         if (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED) {
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - lastScrubSeekElapsedMs
@@ -815,6 +819,7 @@ class MainActivity : AppCompatActivity() {
 
     private val scrubFinishRunnable: Runnable = Runnable {
         if (isTimelineScrubbing) {
+            scrubFinishing = true
             handler.removeCallbacks(scrubSeekRunnable)
             scrubSeekScheduled = false
 
@@ -1167,7 +1172,7 @@ class MainActivity : AppCompatActivity() {
                             "item=$currentMediaItemIndex position=${currentPosition}ms"
                     )
                     if (state == Player.STATE_READY && isTimelineScrubbing &&
-                        !scrubSeekScheduled && !scrubSeekInFlight) {
+                        !scrubFinishing && !scrubSeekScheduled && !scrubSeekInFlight) {
                         // Seek yang tertahan ketika BUFFERING harus dilanjutkan memakai target terbaru.
                         val latestTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
                         if (kotlin.math.abs(currentPosition - latestTarget) > 120L) {
@@ -4230,6 +4235,7 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(scrubSeekWatchdogRunnable)
         scrubSeekScheduled = false
         scrubSeekInFlight = false
+        scrubFinishing = false
         if (isTimelineScrubbing) {
             player.setSeekParameters(SeekParameters.EXACT)
             isTimelineScrubbing = false
@@ -4255,6 +4261,7 @@ class MainActivity : AppCompatActivity() {
         lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
         scrubFrameIntervalMs = 100L
         scrubSeekInFlight = false
+        scrubFinishing = false
         handler.removeCallbacks(scrubSeekWatchdogRunnable)
         scrubSettleStartedAtMs = 0L
         scrubFpsWindowStartMs = 0L
