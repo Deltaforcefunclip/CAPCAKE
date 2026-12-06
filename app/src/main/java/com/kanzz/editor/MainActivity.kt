@@ -10570,34 +10570,129 @@ class MainActivity : AppCompatActivity() {
             showMessage("Belum ada clip audio untuk dinormalisasi.")
             return
         }
-        val button = toolsContainer.findViewWithTag<View>("tool:Normalisasi")
-        button?.isEnabled = false
-        button?.alpha = 0.55f
-        Toast.makeText(this, "Menganalisis " + clips.size + " clip audio…", Toast.LENGTH_SHORT).show()
-        audioLibraryExecutor.execute {
-            val results = clips.map { clip -> clip.id to AudioLoudnessAnalyzer.analyze(this, clip) }
-            runOnUiThread {
-                val stillPresent = audioClipManager.clips.associateBy { it.id }
-                val applicable = results.filter { (id, gain) -> gain != null && stillPresent.containsKey(id) }
-                if (applicable.isNotEmpty()) pushUndoSnapshot()
-                var applied = 0
-                applicable.forEach { (id, gain) ->
-                    val clip = stillPresent[id] ?: return@forEach
-                    clip.normalizationGain = gain!!.coerceIn(0.25f, 3f)
-                    audioGainProcessors[id]?.gain = (clip.volume * clip.normalizationGain).coerceIn(0f, 3f)
-                    applied++
+        val prefs = getSharedPreferences("AUDIO_NORMALIZATION", MODE_PRIVATE)
+        val presets = listOf("Lembut", "Sedang", "Kuat", "Kustom")
+        val values = arrayOf(
+            AudioLoudnessAnalyzer.Settings(0.11, 0.85, 2.0),
+            AudioLoudnessAnalyzer.Settings(0.14, 0.89, 3.0),
+            AudioLoudnessAnalyzer.Settings(0.18, 0.94, 4.5),
+            AudioLoudnessAnalyzer.Settings(
+                prefs.getFloat("targetRms", 0.14f).toDouble(),
+                prefs.getFloat("peakCeiling", 0.89f).toDouble(),
+                prefs.getFloat("maxGain", 3f).toDouble()
+            )
+        )
+        val savedPreset = prefs.getInt("preset", 1).coerceIn(0, 3)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(8))
+        }
+        val presetGroup = android.widget.RadioGroup(this).apply {
+            orientation = android.widget.RadioGroup.VERTICAL
+        }
+        val radios = presets.mapIndexed { index, label ->
+            android.widget.RadioButton(this).apply {
+                text = label
+                id = View.generateViewId()
+                isChecked = index == savedPreset
+                presetGroup.addView(this)
+            }
+        }
+        val targetLabel = TextView(this).apply { setTextColor(Color.WHITE); textSize = 13f }
+        val peakLabel = TextView(this).apply { setTextColor(Color.WHITE); textSize = 13f }
+        val gainLabel = TextView(this).apply { setTextColor(Color.WHITE); textSize = 13f }
+        val targetSeek = SeekBar(this).apply { max = 250; progress = ((values[savedPreset].targetRms - 0.05) / 0.25 * 250).toInt().coerceIn(0,250) }
+        val peakSeek = SeekBar(this).apply { max = 140; progress = ((values[savedPreset].peakCeiling - 0.70) / 0.28 * 140).toInt().coerceIn(0,140) }
+        val gainSeek = SeekBar(this).apply { max = 40; progress = ((values[savedPreset].maxGain - 1.0) / 4.0 * 40).toInt().coerceIn(0,40) }
+        fun currentSettings() = AudioLoudnessAnalyzer.Settings(
+            0.05 + targetSeek.progress / 1000.0,
+            0.70 + peakSeek.progress * 0.002,
+            1.0 + gainSeek.progress * 0.1
+        ).safe()
+        fun updateLabels() {
+            val s = currentSettings()
+            targetLabel.text = "Target RMS  •  %.3f".format(java.util.Locale.US, s.targetRms)
+            peakLabel.text = "Peak Ceiling  •  %.2f".format(java.util.Locale.US, s.peakCeiling)
+            gainLabel.text = "Maximum Gain  •  %.1fx".format(java.util.Locale.US, s.maxGain)
+        }
+        root.addView(TextView(this).apply { text = "Pilih karakter normalisasi"; setTextColor(Color.LTGRAY); textSize = 13f })
+        root.addView(presetGroup)
+        root.addView(targetLabel); root.addView(targetSeek)
+        root.addView(peakLabel); root.addView(peakSeek)
+        root.addView(gainLabel); root.addView(gainSeek)
+        fun setSliders(s: AudioLoudnessAnalyzer.Settings) {
+            targetSeek.progress = ((s.targetRms - 0.05) * 1000).toInt().coerceIn(0,250)
+            peakSeek.progress = ((s.peakCeiling - 0.70) / 0.002).toInt().coerceIn(0,140)
+            gainSeek.progress = ((s.maxGain - 1.0) * 10).toInt().coerceIn(0,40)
+            updateLabels()
+        }
+        setSliders(values[savedPreset])
+        var activePreset = savedPreset
+        presetGroup.setOnCheckedChangeListener { _, checkedId ->
+            activePreset = radios.indexOfFirst { it.id == checkedId }.coerceAtLeast(0)
+            if (activePreset < 3) setSliders(values[activePreset])
+        }
+        val customListener = object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) { activePreset = 3; radios[3].isChecked = true }
+                updateLabels()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        }
+        targetSeek.setOnSeekBarChangeListener(customListener)
+        peakSeek.setOnSeekBarChangeListener(customListener)
+        gainSeek.setOnSeekBarChangeListener(customListener)
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Normalisasi clip audio")
+            .setView(root)
+            .setNegativeButton("Batal", null)
+            .setNeutralButton("Reset Normalisasi") { _, _ ->
+                pushUndoSnapshot()
+                audioClipManager.clips.forEach { clip ->
+                    clip.normalizationGain = 1f
+                    audioGainProcessors[clip.id]?.gain = clip.volume.coerceIn(0f, 3f)
                 }
-                button?.isEnabled = true
-                button?.alpha = 1f
-                if (applied > 0) {
-                    saveCurrentProject()
-                    syncAudioPlayback()
-                    Toast.makeText(this, applied.toString() + " clip audio berhasil dinormalisasi.", Toast.LENGTH_LONG).show()
-                } else {
-                    Toast.makeText(this, "Audio tidak dapat dianalisis. Periksa file sumbernya.", Toast.LENGTH_LONG).show()
+                saveCurrentProject(); syncAudioPlayback()
+                Toast.makeText(this, "Normalisasi semua clip audio direset.", Toast.LENGTH_SHORT).show()
+            }
+            .setPositiveButton("Terapkan", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val settings = currentSettings()
+                prefs.edit()
+                    .putInt("preset", activePreset)
+                    .putFloat("targetRms", settings.targetRms.toFloat())
+                    .putFloat("peakCeiling", settings.peakCeiling.toFloat())
+                    .putFloat("maxGain", settings.maxGain.toFloat()).apply()
+                val button = toolsContainer.findViewWithTag<View>("tool:Normalisasi")
+                button?.isEnabled = false; button?.alpha = 0.55f
+                dialog.dismiss()
+                Toast.makeText(this, "Menganalisis ${clips.size} clip audio…", Toast.LENGTH_SHORT).show()
+                audioLibraryExecutor.execute {
+                    val results = clips.map { clip -> clip.id to AudioLoudnessAnalyzer.analyze(this, clip, settings) }
+                    runOnUiThread {
+                        val stillPresent = audioClipManager.clips.associateBy { it.id }
+                        val applicable = results.filter { (id, gain) -> gain != null && stillPresent.containsKey(id) }
+                        if (applicable.isNotEmpty()) pushUndoSnapshot()
+                        var applied = 0
+                        applicable.forEach { (id, gain) ->
+                            val clip = stillPresent[id] ?: return@forEach
+                            clip.normalizationGain = gain!!.coerceIn(0.25f, 5f)
+                            audioGainProcessors[id]?.gain = (clip.volume * clip.normalizationGain).coerceIn(0f, 3f)
+                            applied++
+                        }
+                        button?.isEnabled = true; button?.alpha = 1f
+                        if (applied > 0) {
+                            saveCurrentProject(); syncAudioPlayback()
+                            Toast.makeText(this, "$applied clip audio berhasil dinormalisasi.", Toast.LENGTH_LONG).show()
+                        } else Toast.makeText(this, "Audio tidak dapat dianalisis. Periksa file sumbernya.", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }
+        dialog.show()
     }
     private fun syncAudioPlayback() {
         if (!::player.isInitialized) return
