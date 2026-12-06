@@ -143,6 +143,8 @@ class MainActivity : AppCompatActivity() {
         ScrubPreviewCache(this).also { scrubPreviewCacheIfCreated = it }
     }
     private var scrubPreviewRequestId = 0
+    // Berubah per gesture, bukan per frame, agar callback cache yang masih relevan tidak terbuang.
+    private var scrubPreviewGestureId = 0
     private var lastScrubPreviewRequestKey: String? = null
     private var lastScrubPreviewClipId: String? = null
     private val mainStillImageExecutor = Executors.newSingleThreadExecutor()
@@ -4304,6 +4306,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Mulai scrubbing dengan preview adaptif mengikuti kecepatan gerakan jari. */
     private fun beginTimelineScrubbing() {
+        scrubPreviewGestureId++
         // Sesi baru mengambil alih seluruh callback penutup/settle sesi sebelumnya.
         // Ini penting saat gesture baru dimulai tepat setelah seek presisi.
         handler.removeCallbacks(scrubFinishRunnable)
@@ -4374,7 +4377,7 @@ class MainActivity : AppCompatActivity() {
 
         lastScrubPreviewRequestKey = requestKey
         lastScrubPreviewClipId = clip.id
-        val requestId = ++scrubPreviewRequestId
+        val gestureId = scrubPreviewGestureId
         recordPlaybackDiagnostic(
             "SCRUB_CACHE_REQUEST clip=${clip.id.take(8)} source=${bucketMs}ms " +
                 "visible=${imageView.visibility == View.VISIBLE}"
@@ -4385,7 +4388,14 @@ class MainActivity : AppCompatActivity() {
             sourceUri = clip.sourceUri,
             sourceTimeMs = sourceTimeMs
         ) { bitmap ->
-            if (requestId != scrubPreviewRequestId || !isTimelineScrubbing || isDestroyed) return@request
+            if (gestureId != scrubPreviewGestureId || !isTimelineScrubbing || isDestroyed) return@request
+            val currentLocalMs = (pendingScrubPositionMs - clip.timelineStartMs).coerceAtLeast(0L)
+            val currentSourceMs = clip.sourceStartMs +
+                (currentLocalMs * clip.speed.coerceIn(0.25f, 4f)).toLong()
+            val currentBucketMs = (((currentSourceMs.coerceAtLeast(0L) + 41L) / 83L) * 83L)
+            // Terima hasil ekstraksi yang sedikit tertinggal agar preview tetap bergerak.
+            // Frame yang terlalu jauh dari posisi jari tetap ditolak.
+            if (kotlin.math.abs(bucketMs - currentBucketMs) > 249L) return@request
             if (bitmap == null) {
                 recordPlaybackDiagnostic("SCRUB_CACHE_MISS clip=${clip.id.take(8)} source=${bucketMs}ms")
                 return@request
