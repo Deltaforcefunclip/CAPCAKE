@@ -103,7 +103,8 @@ class AudioClipManager {
             speed = clip.speed,
             sourceDurationMs = clip.sourceDurationMs,
             fadeInMs = 0L,
-            fadeOutMs = clip.fadeOutMs
+            fadeOutMs = clip.fadeOutMs,
+            normalizationGain = clip.normalizationGain
         )
 
         clip.durationMs = firstDuration
