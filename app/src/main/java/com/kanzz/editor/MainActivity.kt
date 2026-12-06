@@ -1538,7 +1538,7 @@ class MainActivity : AppCompatActivity() {
                 // berdasarkan ID project agar duplikat/project lain aman.
                 File(cacheDir, "preview_proxies/${project.id}").deleteRecursively()
                 File(filesDir, "timeline_thumbnails/${project.id}").deleteRecursively()
-                scrubPreviewCacheIfCreated?.deleteProjectCache(project.id)
+                scrubPreviewCache.deleteProjectCache(project.id)
 
                 // Hapus data timeline tersimpan agar project yang dihapus
                 // tidak meninggalkan data yatim di SharedPreferences.
@@ -4899,7 +4899,7 @@ class MainActivity : AppCompatActivity() {
         if (!copy) {
             videoClipManager.remove(clip.id)
             timeline.deleteClipThumbnailCache(clip.id)
-            scrubPreviewCacheIfCreated?.deleteClipCache(currentProject?.id.orEmpty(), clip.id)
+            scrubPreviewCache.deleteClipCache(currentProject?.id.orEmpty(), clip.id)
             selectedVideoClipId = null
             videoSelected = false
             selectedAudioClipId = null
@@ -5197,7 +5197,7 @@ class MainActivity : AppCompatActivity() {
                                 if (videoClipManager.remove(selectedVideoClipId)) {
                                     // Cache persisten hanya milik clip yang benar-benar dihapus.
                                     timeline.deleteClipThumbnailCache(selectedVideoClipId)
-                                    scrubPreviewCacheIfCreated?.deleteClipCache(
+                                    scrubPreviewCache.deleteClipCache(
                                         currentProject?.id.orEmpty(), selectedVideoClipId.orEmpty()
                                     )
                                     // Ripple delete berlaku serentak untuk seluruh layer.
