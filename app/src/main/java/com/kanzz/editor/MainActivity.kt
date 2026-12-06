@@ -13708,7 +13708,6 @@ class TimelineView(
     private val deletedThumbnailClipIds = mutableSetOf<String>()
     private var thumbnailWorkerScheduled = false
     private val maxCachedVideoThumbnails = 360
-    private val maxPendingThumbnailRequests = 360
 
     private val transitionHitBoxes = mutableListOf<Pair<RectF, VideoTransition>>()
     private var pressedTransition: VideoTransition? = null
@@ -13964,9 +13963,17 @@ class TimelineView(
             // Batasi antrean agar perubahan zoom cepat tidak menyimpan ribuan
             // permintaan lama. Prioritaskan permintaan viewport; preload dibuang dulu.
             while (thumbnailRequests.size > MAX_PENDING_THUMBNAILS) {
-                val lastPreload = thumbnailRequests.indexOfLast { !it.prioritize }
-                val dropIndex = if (lastPreload >= 0) lastPreload else thumbnailRequests.lastIndex
-                val dropped = thumbnailRequests.removeAt(dropIndex)
+                var dropped: ThumbnailRequest? = null
+                val reverseIterator = thumbnailRequests.descendingIterator()
+                while (reverseIterator.hasNext()) {
+                    val candidate = reverseIterator.next()
+                    if (!candidate.prioritize) {
+                        dropped = candidate
+                        reverseIterator.remove()
+                        break
+                    }
+                }
+                if (dropped == null) dropped = thumbnailRequests.removeLast()
                 thumbnailPendingKeys.remove(dropped.key)
             }
 
