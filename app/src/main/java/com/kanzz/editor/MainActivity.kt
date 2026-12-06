@@ -831,23 +831,26 @@ class MainActivity : AppCompatActivity() {
             handler.removeCallbacks(scrubSeekRunnable)
             scrubSeekScheduled = false
 
-            // Bila seek antara masih BUFFERING, jangan menimpanya dengan seek lain.
-            // Tunggu decoder READY; pengiriman seek berulang justru membuatnya
-            // terus-menerus kembali BUFFERING (terlihat pada log perangkat).
-            if (scrubSeekInFlight || player.playbackState == Player.STATE_BUFFERING) {
-                handler.postDelayed(scrubFinishRunnable, 50L)
-                return@Runnable
-            }
-
             val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
             player.setSeekParameters(SeekParameters.EXACT)
-            if ((player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED) &&
-                kotlin.math.abs(player.currentPosition - finalTarget) > 120L
-            ) {
-                // Seek presisi terakhir dilakukan setelah antrean scrub kosong.
+            if (kotlin.math.abs(player.currentPosition - finalTarget) > 120L) {
+                // Pastikan posisi terakhir yang dilepas jari menjadi target final.
                 seekTimelinePosition(finalTarget)
             }
 
+            // Akhiri mode setelah seek final dikirim. Playback tetap pause karena
+            // beginTimelineScrubbing menghentikan playback normal saat gesture mulai.
+            if (player.isScrubbingModeEnabled) {
+                player.setScrubbingModeEnabled(false)
+            }
+            recordPlaybackDiagnostic(
+                "SCRUB_SEEK_MODE mode=MEDIA3 enabled=false finalTarget=${finalTarget}ms"
+            )
+
+            handler.removeCallbacks(scrubSeekRunnable)
+            handler.removeCallbacks(scrubSeekWatchdogRunnable)
+            scrubSeekScheduled = false
+            scrubSeekInFlight = false
             handler.removeCallbacks(scrubSettleRunnable)
             scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
             handler.postDelayed(scrubSettleRunnable, 150L)
@@ -4261,7 +4264,9 @@ class MainActivity : AppCompatActivity() {
         scrubSeekInFlight = false
         scrubFinishing = false
         if (isTimelineScrubbing) {
+            if (player.isScrubbingModeEnabled) player.setScrubbingModeEnabled(false)
             player.setSeekParameters(SeekParameters.EXACT)
+            recordPlaybackDiagnostic("SCRUB_SEEK_MODE mode=MEDIA3 enabled=false reason=navigate")
             isTimelineScrubbing = false
         }
 
@@ -4292,14 +4297,11 @@ class MainActivity : AppCompatActivity() {
         scrubFpsWindowFrameCount = 0
         scrubLastFramePresentationTimeUs = 0L
         if (player.isPlaying) player.pause()
-        // Gunakan seek EXACT juga selama jari bergerak.
-        // CLOSEST_SYNC terbukti membuat preview selalu melompat ke keyframe
-        // sekitar 1 detik (mis. target 36.762s menjadi frame 37.000s).
-        // EXACT meminta Media3 mendekode dari sync frame sebelumnya sampai
-        // frame terdekat dengan target, sehingga posisi preview tidak dibulatkan
-        // ke keyframe. Ini eksperimen terisolasi khusus jalur scrub.
+        // Media3 Scrubbing Mode mempertahankan pipeline video untuk seek beruntun.
+        // Aktifkan hanya selama gesture; audio/metadata non-visual ditangani Media3.
         player.setSeekParameters(SeekParameters.EXACT)
-        recordPlaybackDiagnostic("SCRUB_SEEK_MODE mode=EXACT")
+        player.setScrubbingModeEnabled(true)
+        recordPlaybackDiagnostic("SCRUB_SEEK_MODE mode=MEDIA3 enabled=true seek=EXACT")
         updatePlayButton()
     }
 
@@ -4308,23 +4310,15 @@ class MainActivity : AppCompatActivity() {
         val target = positionMs.coerceIn(0L, projectDurationMs())
         pendingScrubPositionMs = target
 
-        val now = SystemClock.elapsedRealtime()
-        val sampleElapsed = now - lastScrubInputElapsedMs
-        if (isTimelineScrubbing && lastScrubInputElapsedMs > 0L && sampleElapsed > 0L) {
-            val movementPerSecond =
-                kotlin.math.abs(target - lastScrubInputPositionMs) * 1000L / sampleElapsed
-            scrubFrameIntervalMs = when {
-                movementPerSecond < 2_000L -> 50L
-                movementPerSecond < 7_000L -> 100L
-                else -> 180L
-            }
-        }
         lastScrubInputPositionMs = target
-        lastScrubInputElapsedMs = now
+        lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
 
-        if (!isTimelineScrubbing || scrubSeekScheduled) return
-        scrubSeekScheduled = true
-        handler.postDelayed(scrubSeekRunnable, scrubFrameIntervalMs)
+        if (!isTimelineScrubbing || scrubFinishing) return
+
+        // Scrubbing Mode memang dirancang untuk menerima seekTo beruntun.
+        // Jangan antrekan/serialisasi seek: kirim posisi terbaru langsung agar
+        // Media3 dapat menggabungkan target lama tanpa reset decoder setiap gerakan.
+        seekTimelinePosition(target)
     }
 
     /** Memetakan waktu timeline ke grup playback dan offset sumber yang benar. */
