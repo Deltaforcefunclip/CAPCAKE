@@ -826,7 +826,12 @@ class MainActivity : AppCompatActivity() {
                                 handler.postDelayed(scrubSettleRunnable, 150L)
                             } else if (!scrubSeekScheduled) {
                                 scrubSeekScheduled = true
-                                handler.postDelayed(scrubSeekRunnable, 24L)
+                                // Proxy 30 FPS: setelah frame target tiba, lanjutkan
+                                // lebih cepat agar gerakan jari pelan tidak terasa tertinggal.
+                                handler.postDelayed(
+                                    scrubSeekRunnable,
+                                    if (dedicatedScrubProxyActive) 12L else 24L
+                                )
                             }
                         }
                     }
@@ -4780,13 +4785,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Proxy 30 FPS memiliki frame setiap ~33 ms. Kurangi jeda seek agar
-        // gerakan lambat lebih rapat; saat gerakan cepat tetap coalesce target
-        // supaya decoder tidak dibanjiri seek yang tidak sempat ditampilkan.
+        // Proxy Ekstrem 30 FPS: gerakan sangat pelan mendapat sampling
+        // hampir per frame. Target yang datang saat decoder sibuk tetap digabung
+        // sehingga antrean seek tidak menumpuk dan preview tetap mengikuti jari.
         scrubFrameIntervalMs = when {
-            timelineSpeed >= 6f -> 90L
-            timelineSpeed >= 2f -> 60L
-            else -> 40L
+            timelineSpeed >= 6f -> 75L
+            timelineSpeed >= 2f -> 40L
+            else -> 24L
         }
         lastScrubInputPositionMs = target
         lastScrubInputElapsedMs = now
