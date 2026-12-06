@@ -13774,7 +13774,12 @@ class TimelineView(
         }
     }
 
-    private fun requestVideoThumbnail(clipId: String, uri: Uri, sourceTimeMs: Long) {
+    private fun requestVideoThumbnail(
+        clipId: String,
+        uri: Uri,
+        sourceTimeMs: Long,
+        prioritize: Boolean = true
+    ) {
         val safeTimeMs = sourceTimeMs.coerceAtLeast(0L)
         // Identitas cache mengikuti project + clip, bukan URI sumber.
         val key = "$clipId#$safeTimeMs"
@@ -13784,13 +13789,58 @@ class TimelineView(
         synchronized(thumbnailRequestLock) {
             if (key in thumbnailPendingKeys) return
             thumbnailPendingKeys.add(key)
-            thumbnailRequests.addLast(ThumbnailRequest(clipId, uri, safeTimeMs, key))
+            val request = ThumbnailRequest(clipId, uri, safeTimeMs, key)
+            // Thumbnail viewport selalu mendahului pekerjaan preload di luar layar.
+            if (prioritize) thumbnailRequests.addFirst(request)
+            else thumbnailRequests.addLast(request)
             if (!thumbnailWorkerScheduled) {
                 thumbnailWorkerScheduled = true
                 startWorker = true
             }
         }
         if (startWorker) executor.execute { processVideoThumbnailRequests() }
+    }
+
+    /**
+     * Siapkan thumbnail di luar viewport. Jarak preload adalah dua kali durasi
+     * layar pada setiap sisi, sehingga saat timeline digeser area berikutnya
+     * biasanya sudah memiliki frame. Sampling memakai skala zoom yang aktif.
+     */
+    private fun preloadThumbnailRange(
+        clip: VideoClip,
+        clipStartMs: Long,
+        rangeStartMs: Long,
+        rangeEndMs: Long,
+        tileDurationMs: Long,
+        sourceDurationMs: Long,
+        sourceUri: Uri
+    ) {
+        val clipEndMs = clipStartMs + clip.timelineDurationMs
+        var tileTime = maxOf(rangeStartMs, clipStartMs)
+        val end = minOf(rangeEndMs, clipEndMs)
+        if (tileTime >= end) return
+
+        // Selaraskan grid ke awal klip agar cache tetap dapat dipakai saat viewport bergerak.
+        val relative = (tileTime - clipStartMs).coerceAtLeast(0L)
+        tileTime = clipStartMs + (relative / tileDurationMs) * tileDurationMs
+        while (tileTime < end) {
+            val sampleTime = minOf(clipEndMs - 1L, tileTime + tileDurationMs / 2L)
+            val sourceTime = clip.sourceStartMs +
+                ((sampleTime - clipStartMs).coerceAtLeast(0L) *
+                    clip.speed.coerceIn(0.25f, 4f)).toLong()
+            val cacheStepMs = minOf(500L, maxOf(100L, tileDurationMs / 2L))
+            val cacheTime = ((sourceTime.coerceAtLeast(0L) + cacheStepMs / 2L) /
+                cacheStepMs) * cacheStepMs
+            if (sourceDurationMs > 0L && sourceTime < sourceDurationMs) {
+                requestVideoThumbnail(
+                    clip.id,
+                    sourceUri,
+                    cacheTime.coerceAtMost(sourceDurationMs - 1L),
+                    prioritize = false
+                )
+            }
+            tileTime += tileDurationMs
+        }
     }
 
     /** Reuse retrievers per URI while draining the background request queue. */
@@ -14041,6 +14091,32 @@ class TimelineView(
         if (tileTime + tileDurationMs <= visibleStart) tileTime += tileDurationMs
 
         val imageSet = thumbnailSets[clip.sourceUri]
+        // Preload dua layar ke kiri dan kanan. Batas dipotong pada klip ini;
+        // klip tetangga akan ikut dipersiapkan begitu masuk area gambar timeline.
+        val viewportDurationMs = (width.toFloat() /
+            pixelsPerMs.coerceAtLeast(0.000001f)).toLong().coerceAtLeast(1L)
+        val preloadDistanceMs = viewportDurationMs * 2L
+        val preloadLeftStart = (visibleStart - preloadDistanceMs).coerceAtLeast(clipStartMs)
+        val preloadRightEnd = minOf(
+            clipStartMs + clip.timelineDurationMs,
+            visibleEnd + preloadDistanceMs
+        )
+        // Durasi metadata menjadi fallback agar permintaan preload tidak terblokir.
+        val preloadSourceDuration = thumbnailDurations[clip.sourceUri]
+            ?: imageSet?.durationMs
+            ?: clip.sourceDurationMs
+        val preloadUri = Uri.parse(clip.sourceUri)
+        if (imageSet == null && preloadSourceDuration > 0L) {
+            preloadThumbnailRange(
+                clip, clipStartMs, preloadLeftStart, minOf(visibleStart, clipStartMs +
+                    clip.timelineDurationMs), tileDurationMs, preloadSourceDuration, preloadUri
+            )
+            preloadThumbnailRange(
+                clip, clipStartMs, maxOf(visibleEnd, clipStartMs), preloadRightEnd,
+                tileDurationMs, preloadSourceDuration, preloadUri
+            )
+        }
+
         // Durasi dari metadata bisa belum terdaftar untuk clip selain sumber awal.
         // sourceDurationMs pada model clip menjadi fallback agar permintaan tidak terblokir.
         val sourceDuration = thumbnailDurations[clip.sourceUri]
@@ -14055,7 +14131,9 @@ class TimelineView(
                     clip.speed.coerceIn(0.25f, 4f)).toLong()
             // Sampling time dibulatkan ke bucket 500 ms. Zoom yang berubah-ubah
             // tidak membuat key cache baru untuk setiap selisih beberapa milidetik.
-            val cacheTime = ((sourceTime.coerceAtLeast(0L) + 250L) / 500L) * 500L
+            val cacheStepMs = minOf(500L, maxOf(100L, tileDurationMs / 2L))
+            val cacheTime = ((sourceTime.coerceAtLeast(0L) + cacheStepMs / 2L) /
+                cacheStepMs) * cacheStepMs
             val tileEnd = minOf(clipEndMs, tileTime + tileDurationMs)
             thumbnailDestinationRect.set(timeToX(tileTime), trackTop, timeToX(tileEnd), trackBottom)
             paint.alpha = alpha
