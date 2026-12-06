@@ -6627,13 +6627,6 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putString("preview_ratio_$projectKey", ratio).apply()
         }
         previewRatioOverlay?.isEnabled = ratio.isNotBlank()
-        scrubPreviewImageView?.apply {
-            scaleX = content.scaleX
-            scaleY = content.scaleY
-            rotation = content.rotation
-            translationX = content.translationX
-            translationY = content.translationY
-        }
         previewRatioOverlay?.invalidate()
         if (::playerView.isInitialized) playerView.invalidate()
         applyPreviewTransform()
