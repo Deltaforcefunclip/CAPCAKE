@@ -4367,6 +4367,28 @@ class MainActivity : AppCompatActivity() {
             dedicatedScrubPlayer = it
             it.setVideoFrameMetadataListener(dedicatedScrubVideoFrameMetadataListener)
             it.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(state: Int) {
+                    val stateName = when (state) {
+                        Player.STATE_IDLE -> "IDLE"
+                        Player.STATE_BUFFERING -> "BUFFERING"
+                        Player.STATE_READY -> "READY"
+                        Player.STATE_ENDED -> "ENDED"
+                        else -> state.toString()
+                    }
+                    recordPlaybackDiagnostic(
+                        "SCRUB_PROXY_STATE state=$stateName playWhenReady=$playWhenReady " +
+                            "isPlaying=$isPlaying position=${currentPosition}ms " +
+                            "clip=${dedicatedScrubProxyClipId?.take(8)}"
+                    )
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    recordPlaybackDiagnostic(
+                        "SCRUB_PROXY_ERROR code=${error.errorCodeName} " +
+                            "message=${error.message?.take(180)}"
+                    )
+                }
+
                 override fun onRenderedFirstFrame() {
                     if (dedicatedScrubProxyActive && isTimelineScrubbing) {
                         handoffScrubPreviewFrame()
