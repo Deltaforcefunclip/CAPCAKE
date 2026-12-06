@@ -5196,6 +5196,9 @@ class MainActivity : AppCompatActivity() {
                                 if (videoClipManager.remove(selectedVideoClipId)) {
                                     // Cache persisten hanya milik clip yang benar-benar dihapus.
                                     timeline.deleteClipThumbnailCache(selectedVideoClipId)
+                                    scrubPreviewCacheIfCreated?.deleteClipCache(
+                                        currentProject?.id.orEmpty(), selectedVideoClipId.orEmpty()
+                                    )
                                     // Ripple delete berlaku serentak untuk seluruh layer.
                                     // Clip yang menyentuh rentang waktu terhapus dibuang utuh,
                                     // sedangkan clip setelahnya bergeser ke kiri sebesar durasi
