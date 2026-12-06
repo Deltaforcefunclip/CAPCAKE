@@ -790,7 +790,7 @@ class MainActivity : AppCompatActivity() {
             if (scrubSeekInFlight) {
                 val expectedMs = dedicatedScrubExpectedFramePositionMs
                 val frameMs = presentationTimeUs / 1000L
-                if (expectedMs >= 0L && kotlin.math.abs(frameMs - expectedMs) <= 50L) {
+                if (expectedMs >= 0L && kotlin.math.abs(frameMs - expectedMs) <= 100L) {
                     handler.post {
                         if (isTimelineScrubbing && dedicatedScrubProxyActive && scrubSeekInFlight) {
                             scrubSeekInFlight = false
@@ -14482,9 +14482,10 @@ class TimelineView(
      * scrub/trim lama setelah ACTION_UP tidak boleh menghentikan auto-scroll.
      */
     fun updatePositionFromPlayback(value: Long) {
-        if (pointerDown || isNavigatingToClip || controller.trimAutoScrollActive ||
-            controller.shouldHoldPlayheadForLayerDrag()
-        ) return
+        // Saat playback dimulai, auto-scroll harus mengambil alih dari mode trim.
+        // trimAutoScrollActive dapat tertinggal setelah gesture trim selesai dan
+        // tidak boleh membekukan viewport selama video sedang diputar.
+        if (pointerDown || isNavigatingToClip || controller.shouldHoldPlayheadForLayerDrag()) return
 
         controller.setPosition(value)
         postInvalidateOnAnimation()
