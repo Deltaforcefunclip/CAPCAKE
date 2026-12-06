@@ -561,7 +561,7 @@ class MainActivity : AppCompatActivity() {
             if (groupIsVideo(index) && isTimelineScrubbing &&
                 kotlin.math.abs(player.currentPosition - pendingScrubPositionMs) <= 250L
             ) {
-                hideScrubPreviewFrame()
+                handoffScrubPreviewFrame()
                 recordPlaybackDiagnostic("SCRUB_CACHE_HANDOFF item=$index position=${player.currentPosition}ms")
             }
             if (groupIsVideo(index) && ::playerView.isInitialized) {
@@ -4401,6 +4401,16 @@ class MainActivity : AppCompatActivity() {
                 "SCRUB_CACHE_DISPLAY clip=${clip.id.take(8)} source=${bucketMs}ms " +
                     "size=${bitmap.width}x${bitmap.height}"
             )
+        }
+    }
+
+    private fun handoffScrubPreviewFrame() {
+        // Batalkan callback lama tetapi simpan bucket terakhir agar frame cache
+        // yang sama tidak langsung menutupi kembali frame video yang baru tampil.
+        scrubPreviewRequestId++
+        scrubPreviewImageView?.apply {
+            setImageDrawable(null)
+            visibility = View.GONE
         }
     }
 
