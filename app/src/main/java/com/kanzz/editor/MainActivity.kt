@@ -60,6 +60,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoFrameAggregationParameters
+import androidx.media3.transformer.VideoEncoderSettings
 import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.effect.Presentation
@@ -3753,7 +3754,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun previewProxyFile(clip: VideoClip, quality: Int, fps: Int): File {
-        val identity = "${clip.id}| ${clip.sourceUri}|${clip.sourceStartMs}|${clip.durationMs}|$quality|$fps"
+        val identity = "${clip.id}| ${clip.sourceUri}|${clip.sourceStartMs}|${clip.durationMs}|$quality|$fps|gop=0.5"
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(identity.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -3904,7 +3905,23 @@ class MainActivity : AppCompatActivity() {
                     startNextPreviewProxy()
                 }
             }
-            proxyTransformer = Transformer.Builder(this).addListener(listener).build()
+            // Proxy memakai GOP lebih rapat daripada default Media3 (1 detik).
+            // Ini mengurangi jumlah frame yang perlu didekode setelah seek acak.
+            // Pengaturan ini hanya berlaku untuk proxy, bukan video ekspor final.
+            val proxyVideoEncoderSettings = VideoEncoderSettings.Builder()
+                .setiFrameIntervalSeconds(0.5f)
+                .build()
+            val proxyEncoderFactory = DefaultEncoderFactory.Builder(this)
+                .setRequestedVideoEncoderSettings(proxyVideoEncoderSettings)
+                .build()
+            recordPlaybackDiagnostic(
+                "PROXY_ENCODER_CONFIG fps=$proxyTargetFps sizeShortSide=$proxyTargetQuality " +
+                    "iFrameInterval=0.5s"
+            )
+            proxyTransformer = Transformer.Builder(this)
+                .setEncoderFactory(proxyEncoderFactory)
+                .addListener(listener)
+                .build()
             proxyTransformer?.start(composition, temp.absolutePath)
             handler.post(proxyProgressRunnable)
         } catch (_: Exception) {
