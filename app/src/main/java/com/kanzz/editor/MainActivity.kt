@@ -4595,7 +4595,12 @@ class MainActivity : AppCompatActivity() {
         // Ketika Proxy tersedia, player utama tetap diam: tidak ada decode/seek
         // sumber asli di belakang preview. Scrub memakai decoder proxy persisten.
         player.setSeekParameters(SeekParameters.EXACT)
-        if (player.isScrubbingModeEnabled) player.setScrubbingModeEnabled(false)
+        if (dedicatedScrubProxyActive) {
+            if (player.isScrubbingModeEnabled) player.setScrubbingModeEnabled(false)
+        } else {
+            // Jika proxy belum tersedia, pertahankan jalur scrub Media3 sebagai fallback.
+            player.setScrubbingModeEnabled(true)
+        }
         recordPlaybackDiagnostic(
             "SCRUB_SEEK_MODE mode=${if (dedicatedScrubProxyActive) "PROXY_ONLY" else "MEDIA3_FALLBACK"}"
         )
