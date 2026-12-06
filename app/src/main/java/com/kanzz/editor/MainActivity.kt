@@ -659,15 +659,55 @@ class MainActivity : AppCompatActivity() {
     private var isTimelineScrubbing = false
     private var scrubSeekScheduled = false
     private var lastScrubSeekElapsedMs = 0L
+    private var scrubSettleStartedAtMs = 0L
     // Satu percobaan pemulihan untuk kegagalan AudioTrack per sesi editor.
     private var audioInitRecoveryAttempted = false
 
-    // Callback settle harus bisa dibatalkan. Callback anonim sebelumnya dapat
-    // berjalan setelah sesi scrub baru dimulai dan mematikan status sesi yang baru.
-    private val scrubSettleRunnable = Runnable {
-        isTimelineScrubbing = false
-        updateTime()
-        if (previewVisualPipelineUpdatePending) updatePreviewVisualPipeline()
+    // Jangan lepaskan kunci posisi hanya berdasarkan jeda waktu tetap.
+    // Seek Media3 bisa selesai lebih lambat saat auto-scroll/drag berlangsung lama;
+    // jika kunci dilepas terlalu cepat, posisi player lama menarik playhead mundur.
+    private val scrubSettleRunnable = object : Runnable {
+        override fun run() {
+            if (!isTimelineScrubbing) return
+
+            val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+            val now = SystemClock.elapsedRealtime()
+            val elapsed = (now - scrubSettleStartedAtMs).coerceAtLeast(0L)
+            val isMainVideoTarget = videoClipManager.clips.isNotEmpty() &&
+                target < videoClipManager.durationMs
+            val actualTimelinePosition = runCatching {
+                currentTimelinePosition()
+            }.getOrDefault(timelineController.positionMs)
+            val playerStillCatchingUp = isMainVideoTarget && (
+                player.playbackState == Player.STATE_BUFFERING ||
+                    kotlin.math.abs(actualTimelinePosition - target) > 220L
+                )
+
+            if (playerStillCatchingUp && elapsed < 2_500L) {
+                if (elapsed < 250L || elapsed / 500L != (elapsed - 100L).coerceAtLeast(0L) / 500L) {
+                    recordPlaybackDiagnostic(
+                        "SCRUB_SETTLE_WAIT target=${target}ms actual=${actualTimelinePosition}ms " +
+                            "state=${player.playbackState} elapsed=${elapsed}ms"
+                    )
+                }
+                handler.postDelayed(this, 100L)
+                return
+            }
+
+            if (playerStillCatchingUp) {
+                recordPlaybackDiagnostic(
+                    "SCRUB_SETTLE_TIMEOUT target=${target}ms actual=${actualTimelinePosition}ms " +
+                        "state=${player.playbackState} elapsed=${elapsed}ms"
+                )
+            } else {
+                recordPlaybackDiagnostic(
+                    "SCRUB_SETTLE_DONE target=${target}ms actual=${actualTimelinePosition}ms"
+                )
+            }
+            isTimelineScrubbing = false
+            updateTime()
+            if (previewVisualPipelineUpdatePending) updatePreviewVisualPipeline()
+        }
     }
 
     private val scrubSeekRunnable: Runnable = Runnable {
@@ -711,6 +751,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             handler.removeCallbacks(scrubSettleRunnable)
+            scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
             handler.postDelayed(scrubSettleRunnable, 150L)
         }
     }
@@ -4102,6 +4143,7 @@ class MainActivity : AppCompatActivity() {
         if (isLayerTailPlaying) pauseLayerTailPlayback()
         isTimelineScrubbing = true
         lastScrubSeekElapsedMs = 0L
+        scrubSettleStartedAtMs = 0L
         if (player.isPlaying) player.pause()
         // Gunakan keyframe terdekat selama jari bergerak; seek presisi hanya
         // dilakukan sekali setelah jari dilepas.
