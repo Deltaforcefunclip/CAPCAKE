@@ -1007,7 +1007,7 @@ class MainActivity : AppCompatActivity() {
     // Dipisah dari sinkronisasi audio/properti agar pekerjaan berat tetap 10 kali/detik.
     private val timelineFrameUpdater = object : Runnable {
         override fun run() {
-            if (::timeLabel.isInitialized && (player.isPlaying || isLayerTailPlaying)) updateTime()
+            if (::timeLabel.isInitialized && (player.isPlaying || player.playWhenReady || isLayerTailPlaying)) updateTime()
             viewInvalidateOverlayTracks()
             overlaySelectionOverlay?.postInvalidateOnAnimation()
             if (isTimelineScrubbing) syncOverlayVideoPreview()
@@ -3974,7 +3974,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun previewProxyFile(clip: VideoClip, quality: Int, fps: Int): File {
-        val identity = "${clip.id}| ${clip.sourceUri}|${clip.sourceStartMs}|${clip.durationMs}|$quality|$fps|gop=0.5"
+        val identity = "${clip.id}| ${clip.sourceUri}|${clip.sourceStartMs}|${clip.durationMs}|$quality|$fps|gop=0.1"
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(identity.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -4125,18 +4125,18 @@ class MainActivity : AppCompatActivity() {
                     startNextPreviewProxy()
                 }
             }
-            // Proxy memakai GOP lebih rapat daripada default Media3 (1 detik).
-            // Ini mengurangi jumlah frame yang perlu didekode setelah seek acak.
-            // Pengaturan ini hanya berlaku untuk proxy, bukan video ekspor final.
+            // Proxy memakai GOP 0,1 detik (sekitar 3 frame pada 30 FPS).
+            // Seek EXACT kini hanya perlu mendekode sedikit frame setelah keyframe,
+            // sehingga scrubbing proxy lebih responsif. Hanya berlaku untuk proxy.
             val proxyVideoEncoderSettings = VideoEncoderSettings.Builder()
-                .setiFrameIntervalSeconds(0.5f)
+                .setiFrameIntervalSeconds(0.1f)
                 .build()
             val proxyEncoderFactory = DefaultEncoderFactory.Builder(this)
                 .setRequestedVideoEncoderSettings(proxyVideoEncoderSettings)
                 .build()
             recordPlaybackDiagnostic(
                 "PROXY_ENCODER_CONFIG fps=$proxyTargetFps sizeShortSide=$proxyTargetQuality " +
-                    "iFrameInterval=0.5s"
+                    "iFrameInterval=0.1s"
             )
             proxyTransformer = Transformer.Builder(this)
                 .setEncoderFactory(proxyEncoderFactory)
@@ -4757,10 +4757,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        // Proxy 30 FPS memiliki frame setiap ~33 ms. Kurangi jeda seek agar
+        // gerakan lambat lebih rapat; saat gerakan cepat tetap coalesce target
+        // supaya decoder tidak dibanjiri seek yang tidak sempat ditampilkan.
         scrubFrameIntervalMs = when {
-            timelineSpeed >= 6f -> 160L
-            timelineSpeed >= 2f -> 110L
-            else -> 70L
+            timelineSpeed >= 6f -> 90L
+            timelineSpeed >= 2f -> 60L
+            else -> 40L
         }
         lastScrubInputPositionMs = target
         lastScrubInputElapsedMs = now
@@ -11712,7 +11715,13 @@ class MainActivity : AppCompatActivity() {
             "${format(position)} / ${format(duration)}"
 
         if (::timeline.isInitialized) {
-            timeline.updatePositionFromPlayer(position)
+            if (player.isPlaying || player.playWhenReady) {
+                // Playback adalah pemilik posisi saat video berjalan. Jangan biarkan
+                // flag gesture yang tertinggal setelah ACTION_UP membekukan auto-scroll.
+                timeline.updatePositionFromPlayback(position)
+            } else {
+                timeline.updatePositionFromPlayer(position)
+            }
             updateTimelineLayerLockPositions()
         }
         // Audio track memakai controller waktu yang sama; gambar ulang setiap frame
@@ -14465,6 +14474,19 @@ class TimelineView(
 
         // Jadwalkan gambar pada frame layar berikutnya agar gerakan playhead
         // mengikuti VSYNC dan tidak menumpuk invalidate di main thread.
+        postInvalidateOnAnimation()
+    }
+
+    /**
+     * Jalur khusus playback. Gesture aktif tetap memegang viewport, tetapi flag
+     * scrub/trim lama setelah ACTION_UP tidak boleh menghentikan auto-scroll.
+     */
+    fun updatePositionFromPlayback(value: Long) {
+        if (pointerDown || isNavigatingToClip || controller.trimAutoScrollActive ||
+            controller.shouldHoldPlayheadForLayerDrag()
+        ) return
+
+        controller.setPosition(value)
         postInvalidateOnAnimation()
     }
 
