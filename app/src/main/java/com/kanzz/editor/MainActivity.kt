@@ -779,6 +779,30 @@ class MainActivity : AppCompatActivity() {
         ) {
             if (!isTimelineScrubbing || !dedicatedScrubProxyActive) return
 
+            // Posisi player yang berubah belum berarti frame baru sudah siap.
+            // Lepaskan antrean hanya ketika decoder benar-benar menyerahkan frame
+            // yang waktunya mendekati target scrub terbaru.
+            if (scrubSeekInFlight) {
+                val expectedMs = dedicatedScrubProxyPositionInClip()
+                val frameMs = presentationTimeUs / 1000L
+                if (expectedMs >= 0L && kotlin.math.abs(frameMs - expectedMs) <= 650L) {
+                    handler.post {
+                        if (isTimelineScrubbing && dedicatedScrubProxyActive && scrubSeekInFlight) {
+                            scrubSeekInFlight = false
+                            handler.removeCallbacks(scrubSeekWatchdogRunnable)
+                            recordPlaybackDiagnostic(
+                                "SCRUB_PROXY_SEEK_FRAME pts=${presentationTimeUs}us " +
+                                    "target=${expectedMs}ms"
+                            )
+                            if (!scrubFinishing && !scrubSeekScheduled) {
+                                scrubSeekScheduled = true
+                                handler.postDelayed(scrubSeekRunnable, 24L)
+                            }
+                        }
+                    }
+                }
+            }
+
             val now = SystemClock.elapsedRealtime()
             if (dedicatedScrubFpsWindowStartMs == 0L) {
                 dedicatedScrubFpsWindowStartMs = now
@@ -4440,15 +4464,13 @@ class MainActivity : AppCompatActivity() {
                     newPosition: Player.PositionInfo,
                     reason: Int
                 ) {
-                    if (!dedicatedScrubProxyActive || !isTimelineScrubbing || !scrubSeekInFlight) return
-                    handler.post {
-                        if (!dedicatedScrubProxyActive || !isTimelineScrubbing || !scrubSeekInFlight) return@post
-                        scrubSeekInFlight = false
-                        handler.removeCallbacks(scrubSeekWatchdogRunnable)
-                        if (!scrubFinishing && !scrubSeekScheduled) {
-                            scrubSeekScheduled = true
-                            handler.postDelayed(scrubSeekRunnable, 24L)
-                        }
+                    // Callback ini hanya menandakan posisi seek berubah, bukan frame
+                    // baru selesai didekode. Slot seek dilepas oleh frame metadata listener.
+                    if (dedicatedScrubProxyActive && isTimelineScrubbing && scrubSeekInFlight) {
+                        recordPlaybackDiagnostic(
+                            "SCRUB_PROXY_POSITION_CHANGED position=${newPosition.positionMs}ms " +
+                                "waitingForFrame=true"
+                        )
                     }
                 }
             })
