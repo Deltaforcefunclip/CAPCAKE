@@ -4327,11 +4327,12 @@ class MainActivity : AppCompatActivity() {
         scrubFpsWindowFrameCount = 0
         scrubLastFramePresentationTimeUs = 0L
         if (player.isPlaying) player.pause()
-        // Media3 Scrubbing Mode mempertahankan pipeline video untuk seek beruntun.
-        // Aktifkan hanya selama gesture; audio/metadata non-visual ditangani Media3.
+        // Selama jari bergerak, preview berasal dari ScrubPreviewCache.
+        // Jangan seek Media3 berulang kali: pada decoder perangkat ini setiap seek
+        // memicu BUFFERING/DECODER_RELEASE dan membuat preview tersendat.
+        // Media3 hanya menerima satu seek presisi setelah gesture selesai.
         player.setSeekParameters(SeekParameters.EXACT)
-        player.setScrubbingModeEnabled(true)
-        recordPlaybackDiagnostic("SCRUB_SEEK_MODE mode=MEDIA3 enabled=true seek=EXACT")
+        recordPlaybackDiagnostic("SCRUB_SEEK_MODE mode=CACHE_ONLY media3Seek=deferred")
         updatePlayButton()
     }
 
@@ -4440,19 +4441,15 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        scrubFrameIntervalMs = when {
-            timelineSpeed >= 6f -> 160L
-            timelineSpeed >= 2f -> 110L
-            else -> 70L
-        }
+        // CACHE-ONLY: jangan mengirim seek saat jari masih bergerak.
+        // requestScrubPreviewFrame() di atas memperbarui gambar sementara; posisi
+        // final akan dikirim sekali oleh scrubFinishRunnable setelah jari dilepas.
         lastScrubInputPositionMs = target
         lastScrubInputElapsedMs = now
-
-        if (!scrubSeekScheduled && !scrubSeekInFlight) {
-            scrubSeekScheduled = true
-            val waitMs = (scrubFrameIntervalMs - (now - lastScrubSeekElapsedMs))
-                .coerceAtLeast(0L)
-            handler.postDelayed(scrubSeekRunnable, waitMs)
+        if (!scrubSeekScheduled) {
+            recordPlaybackDiagnostic(
+                "SCRUB_CACHE_ONLY position=${target}ms speed=${"%.2f".format(Locale.US, timelineSpeed)}"
+            )
         }
     }
 
