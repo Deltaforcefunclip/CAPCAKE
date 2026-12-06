@@ -10571,18 +10571,23 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val prefs = getSharedPreferences("AUDIO_NORMALIZATION", MODE_PRIVATE)
+        val projectSettingsKey = currentProject?.id?.toString() ?: "default"
+        val targetKey = "targetRms_$projectSettingsKey"
+        val peakKey = "peakCeiling_$projectSettingsKey"
+        val gainKey = "maxGain_$projectSettingsKey"
+        val presetKey = "preset_$projectSettingsKey"
         val presets = listOf("Lembut", "Sedang", "Kuat", "Kustom")
         val values = arrayOf(
             AudioLoudnessAnalyzer.Settings(0.11, 0.85, 2.0),
             AudioLoudnessAnalyzer.Settings(0.14, 0.89, 3.0),
             AudioLoudnessAnalyzer.Settings(0.18, 0.94, 4.5),
             AudioLoudnessAnalyzer.Settings(
-                prefs.getFloat("targetRms", 0.14f).toDouble(),
-                prefs.getFloat("peakCeiling", 0.89f).toDouble(),
-                prefs.getFloat("maxGain", 3f).toDouble()
+                prefs.getFloat(targetKey, 0.14f).toDouble(),
+                prefs.getFloat(peakKey, 0.89f).toDouble(),
+                prefs.getFloat(gainKey, 3f).toDouble()
             )
         )
-        val savedPreset = prefs.getInt("preset", 1).coerceIn(0, 3)
+        val savedPreset = prefs.getInt(presetKey, 1).coerceIn(0, 3)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(10), dp(20), dp(8))
@@ -10662,10 +10667,10 @@ class MainActivity : AppCompatActivity() {
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val settings = currentSettings()
                 prefs.edit()
-                    .putInt("preset", activePreset)
-                    .putFloat("targetRms", settings.targetRms.toFloat())
-                    .putFloat("peakCeiling", settings.peakCeiling.toFloat())
-                    .putFloat("maxGain", settings.maxGain.toFloat()).apply()
+                    .putInt(presetKey, activePreset)
+                    .putFloat(targetKey, settings.targetRms.toFloat())
+                    .putFloat(peakKey, settings.peakCeiling.toFloat())
+                    .putFloat(gainKey, settings.maxGain.toFloat()).apply()
                 val button = toolsContainer.findViewWithTag<View>("tool:Normalisasi")
                 button?.isEnabled = false; button?.alpha = 0.55f
                 dialog.dismiss()
@@ -10680,7 +10685,7 @@ class MainActivity : AppCompatActivity() {
                         applicable.forEach { (id, gain) ->
                             val clip = stillPresent[id] ?: return@forEach
                             clip.normalizationGain = gain!!.coerceIn(0.25f, 5f)
-                            audioGainProcessors[id]?.gain = (clip.volume * clip.normalizationGain).coerceIn(0f, 3f)
+                            audioGainProcessors[id]?.gain = (clip.volume * clip.normalizationGain).coerceIn(0f, 5f)
                             applied++
                         }
                         button?.isEnabled = true; button?.alpha = 1f
@@ -10721,7 +10726,7 @@ class MainActivity : AppCompatActivity() {
 
             val gainProcessor = audioGainProcessors[clip.id]
                 ?: GainAudioProcessor().also { audioGainProcessors[clip.id] = it }
-            gainProcessor.gain = (clip.volume * clip.normalizationGain).coerceIn(0f, 3f)
+            gainProcessor.gain = (clip.volume * clip.normalizationGain).coerceIn(0f, 5f)
 
             if (instance == null) {
                 val factory = createGainRenderersFactory(gainProcessor)
@@ -12617,7 +12622,7 @@ class MainActivity : AppCompatActivity() {
                             add(SonicAudioProcessor().apply {
                                 setSpeed(clip.speed.coerceIn(0.25f, 4f))
                             })
-                            val effectiveAudioGain = (clip.volume * clip.normalizationGain).coerceIn(0f, 3f)
+                            val effectiveAudioGain = (clip.volume * clip.normalizationGain).coerceIn(0f, 5f)
                             if (abs(effectiveAudioGain - 1f) > 0.001f) {
                                 val mixer = ChannelMixingAudioProcessor()
                                 for (channelCount in 1..6) {
