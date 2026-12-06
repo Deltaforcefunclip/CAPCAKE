@@ -4288,9 +4288,14 @@ class MainActivity : AppCompatActivity() {
         scrubFpsWindowFrameCount = 0
         scrubLastFramePresentationTimeUs = 0L
         if (player.isPlaying) player.pause()
-        // Gunakan keyframe terdekat selama jari bergerak; seek presisi hanya
-        // dilakukan sekali setelah jari dilepas.
-        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        // Gunakan seek EXACT juga selama jari bergerak.
+        // CLOSEST_SYNC terbukti membuat preview selalu melompat ke keyframe
+        // sekitar 1 detik (mis. target 36.762s menjadi frame 37.000s).
+        // EXACT meminta Media3 mendekode dari sync frame sebelumnya sampai
+        // frame terdekat dengan target, sehingga posisi preview tidak dibulatkan
+        // ke keyframe. Ini eksperimen terisolasi khusus jalur scrub.
+        player.setSeekParameters(SeekParameters.EXACT)
+        recordPlaybackDiagnostic("SCRUB_SEEK_MODE mode=EXACT")
         updatePlayButton()
     }
 
