@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.LruCache
+import android.util.Log
 import java.io.File
 import java.util.ArrayDeque
 import java.util.concurrent.Executors
@@ -64,6 +65,7 @@ class ScrubPreviewCache(context: Context) {
         val key = "${safe(projectId)}/${safe(clipId)}/$bucketMs"
         val cached = memoryCache.get(key)
         if (cached != null && !cached.isRecycled) {
+            Log.d("CAPCAKE_RENDER", "SCRUB_CACHE_HIT source=RAM clip=${clipId.take(8)} time=${bucketMs}ms")
             callback(cached)
             return
         }
@@ -163,6 +165,7 @@ class ScrubPreviewCache(context: Context) {
                     if (!diskBitmap.isRecycled) diskBitmap.recycle()
                     return null
                 }
+                Log.d("CAPCAKE_RENDER", "SCRUB_CACHE_HIT source=DISK clip=${request.clipId.take(8)} time=${request.timeMs}ms")
                 return diskBitmap
             }
         }
@@ -214,8 +217,10 @@ class ScrubPreviewCache(context: Context) {
                 memoryCache.put(request.key, extracted)
             }
             if (shouldTrimDisk) trimProjectDiskCache(request.projectId)
+            Log.d("CAPCAKE_RENDER", "SCRUB_CACHE_EXTRACT clip=${request.clipId.take(8)} time=${request.timeMs}ms size=${extracted.width}x${extracted.height}")
             extracted
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            Log.w("CAPCAKE_RENDER", "SCRUB_CACHE_EXTRACT_FAILED clip=${request.clipId.take(8)} time=${request.timeMs}ms", error)
             null
         }
     }
