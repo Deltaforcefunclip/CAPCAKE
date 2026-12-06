@@ -720,7 +720,7 @@ class MainActivity : AppCompatActivity() {
             format: Format,
             mediaFormat: MediaFormat?
         ) {
-            if (!isTimelineScrubbing) return
+            if (!isTimelineScrubbing || dedicatedScrubProxyActive) return
 
             // Frame yang masuk ke renderer menandakan seek sebelumnya telah menghasilkan
             // frame. Lepaskan satu slot seek, lalu proses hanya posisi terbaru.
