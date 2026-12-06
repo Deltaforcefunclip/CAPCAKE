@@ -856,9 +856,10 @@ class MainActivity : AppCompatActivity() {
             scrubSeekScheduled = false
 
             val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+            val usedDedicatedProxy = dedicatedScrubProxyActive
             stopDedicatedScrubProxy()
             player.setSeekParameters(SeekParameters.EXACT)
-            if (kotlin.math.abs(player.currentPosition - finalTarget) > 120L) {
+            if (usedDedicatedProxy || kotlin.math.abs(player.currentPosition - finalTarget) > 120L) {
                 // Pastikan posisi terakhir yang dilepas jari menjadi target final.
                 seekTimelinePosition(finalTarget)
             }
