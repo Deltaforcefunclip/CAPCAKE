@@ -832,6 +832,7 @@ class MainActivity : AppCompatActivity() {
                 handler.postDelayed(scrubSeekRunnable, interval - elapsed)
             } else {
                 val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+                if (!dedicatedScrubProxyActive) startDedicatedScrubProxy(target)
                 val proxyNeedsSeek = dedicatedScrubProxyActive
                 if (proxyNeedsSeek || kotlin.math.abs(player.currentPosition - target) > 120L) {
                     lastScrubSeekElapsedMs = now
@@ -4377,9 +4378,12 @@ class MainActivity : AppCompatActivity() {
         if (!dedicatedScrubProxyActive) return false
         val clip = videoClipManager.clips.firstOrNull {
             positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs && !it.isImage
-        } ?: return false
+        } ?: run { stopDedicatedScrubProxy(); return false }
         val proxy = previewProxyFile(clip, previewQualityShortSide, previewProxyFps)
-            .takeIf { it.exists() && it.length() >= 1024L } ?: return false
+            .takeIf { it.exists() && it.length() >= 1024L } ?: run {
+                stopDedicatedScrubProxy()
+                return false
+            }
         val scrubPlayer = dedicatedScrubPlayer ?: return false
         val localMs = (positionMs - clip.timelineStartMs).coerceAtLeast(0L)
         if (dedicatedScrubProxyClipId != clip.id || dedicatedScrubProxyUri != proxy.absolutePath) {
