@@ -13533,6 +13533,17 @@ class TimelineView(
 
     private data class ThumbnailSet(val frames: List<Bitmap>, val durationMs: Long)
     private val thumbnailSets = mutableMapOf<String, ThumbnailSet>()
+
+    // Video frames are requested only for tiles currently drawn in the viewport.
+    private data class ThumbnailRequest(val uri: Uri, val timeMs: Long, val key: String)
+    private val thumbnailFrameCache = object : java.util.LinkedHashMap<String, Bitmap>(256, 0.75f, true) {}
+    private val thumbnailDurations = mutableMapOf<String, Long>()
+    private val thumbnailRequestLock = Any()
+    private val thumbnailRequests = java.util.ArrayDeque<ThumbnailRequest>()
+    private val thumbnailPendingKeys = mutableSetOf<String>()
+    private var thumbnailWorkerScheduled = false
+    private val maxCachedVideoThumbnails = 240
+
     private val transitionHitBoxes = mutableListOf<Pair<RectF, VideoTransition>>()
     private var pressedTransition: VideoTransition? = null
     // Kotak tombol transisi dipakai ulang setiap onDraw agar tidak membuat RectF baru.
@@ -13707,88 +13718,99 @@ class TimelineView(
         }
     }
 
-    fun loadThumbnails(
-        uri: Uri,
-        videoDuration: Long
-    ) {
-        executor.execute {
-            val retriever = MediaMetadataRetriever()
+    /** Register duration; video frames are extracted on demand from visible tiles. */
+    fun loadThumbnails(uri: Uri, videoDuration: Long) {
+        post {
+            thumbnailDurations[uri.toString()] = videoDuration.coerceAtLeast(1L)
+            invalidate()
+        }
+    }
 
-            val newFrames = mutableListOf<Bitmap>()
+    private fun requestVideoThumbnail(uri: Uri, sourceTimeMs: Long) {
+        val safeTimeMs = sourceTimeMs.coerceAtLeast(0L)
+        val uriKey = uri.toString()
+        val key = "$uriKey#$safeTimeMs"
+        if (thumbnailFrameCache.containsKey(key)) return
 
-            try {
+        var startWorker = false
+        synchronized(thumbnailRequestLock) {
+            if (key in thumbnailPendingKeys) return
+            thumbnailPendingKeys.add(key)
+            thumbnailRequests.addLast(ThumbnailRequest(uri, safeTimeMs, key))
+            if (!thumbnailWorkerScheduled) {
+                thumbnailWorkerScheduled = true
+                startWorker = true
+            }
+        }
+        if (startWorker) executor.execute { processVideoThumbnailRequests() }
+    }
 
-                retriever.setDataSource(context, uri)
+    /** Reuse retrievers per URI while draining the background request queue. */
+    private fun processVideoThumbnailRequests() {
+        val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
+        try {
+            while (true) {
+                val request = synchronized(thumbnailRequestLock) {
+                    if (thumbnailRequests.isEmpty()) {
+                        thumbnailWorkerScheduled = false
+                        null
+                    } else thumbnailRequests.removeFirst()
+                } ?: break
 
-                val frameCount = 12
-
-                for (i in 0 until frameCount) {
-
-                    val timeMs =
-                        if (videoDuration > 0) {
-                            videoDuration * i / frameCount
-                        } else {
-                            0L
-                        }
-
-                    // Ambil frame langsung pada ukuran thumbnail agar tidak
-                    // menyimpan bitmap resolusi penuh sebelum diperkecil.
-                    val thumbnailWidth = dp(80).coerceAtLeast(1)
-                    val thumbnailHeight = dp(48).coerceAtLeast(1)
-                    val bitmap = if (android.os.Build.VERSION.SDK_INT >= 27) {
+                var resultBitmap: Bitmap? = null
+                try {
+                    val uriKey = request.uri.toString()
+                    val retriever = retrievers.getOrPut(uriKey) {
+                        MediaMetadataRetriever().apply { setDataSource(context, request.uri) }
+                    }
+                    val thumbW = dp(80).coerceAtLeast(1)
+                    val thumbH = dp(48).coerceAtLeast(1)
+                    val extracted = if (android.os.Build.VERSION.SDK_INT >= 27) {
                         retriever.getScaledFrameAtTime(
-                            timeMs * 1000,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
-                            thumbnailWidth,
-                            thumbnailHeight
+                            request.timeMs * 1000L,
+                            MediaMetadataRetriever.OPTION_CLOSEST,
+                            thumbW, thumbH
                         )
                     } else {
-                        retriever.getFrameAtTime(
-                            timeMs * 1000,
-                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC
-                        )
+                        retriever.getFrameAtTime(request.timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                     }
-
-                    if (bitmap != null) {
-                        val thumbnail = if (
-                            bitmap.width != thumbnailWidth ||
-                            bitmap.height != thumbnailHeight
-                        ) {
-                            Bitmap.createScaledBitmap(
-                                bitmap,
-                                thumbnailWidth,
-                                thumbnailHeight,
-                                true
-                            ).also {
-                                if (it !== bitmap && !bitmap.isRecycled) bitmap.recycle()
+                    if (extracted != null) {
+                        resultBitmap = if (extracted.width != thumbW || extracted.height != thumbH) {
+                            Bitmap.createScaledBitmap(extracted, thumbW, thumbH, true).also {
+                                if (it !== extracted && !extracted.isRecycled) extracted.recycle()
                             }
-                        } else {
-                            bitmap
-                        }
-                        newFrames.add(thumbnail)
+                        } else extracted
                     }
+                } catch (_: Exception) {
+                    // One bad frame must not stop other viewport requests.
                 }
 
-            } catch (_: Exception) {
-
-            } finally {
-
-                try {
-                    retriever.release()
-                } catch (_: Exception) {}
-            }
-
-            post {
-                val key = uri.toString()
-                thumbnailSets.put(
-                    key,
-                    ThumbnailSet(newFrames, videoDuration.coerceAtLeast(1L))
-                )?.frames?.forEach { oldFrame ->
-                    if (!oldFrame.isRecycled) oldFrame.recycle()
+                val completedBitmap = resultBitmap
+                post {
+                    synchronized(thumbnailRequestLock) { thumbnailPendingKeys.remove(request.key) }
+                    if (completedBitmap != null && !completedBitmap.isRecycled) {
+                        thumbnailFrameCache[request.key] = completedBitmap
+                        while (thumbnailFrameCache.size > maxCachedVideoThumbnails) {
+                            val oldestKey = thumbnailFrameCache.entries.iterator().next().key
+                            val removed = thumbnailFrameCache.remove(oldestKey)
+                            if (removed != null && !removed.isRecycled) removed.recycle()
+                        }
+                    }
+                    invalidate()
                 }
-
-                invalidate()
             }
+        } finally {
+            retrievers.values.forEach { try { it.release() } catch (_: Exception) {} }
+            val restart = synchronized(thumbnailRequestLock) {
+                if (thumbnailRequests.isNotEmpty() && !thumbnailWorkerScheduled) {
+                    thumbnailWorkerScheduled = true
+                    true
+                } else {
+                    if (thumbnailRequests.isEmpty()) thumbnailWorkerScheduled = false
+                    false
+                }
+            }
+            if (restart) executor.execute { processVideoThumbnailRequests() }
         }
     }
 
@@ -13927,44 +13949,49 @@ class TimelineView(
             5f * density, 5f * density, paint
         )
 
-        val thumbnailSet = thumbnailSets[clip.sourceUri]
-        val frames = thumbnailSet?.frames.orEmpty()
-        val framesSourceDurationMs = thumbnailSet?.durationMs ?: 0L
-        if (frames.isNotEmpty() && framesSourceDurationMs > 0L) {
-            val tileWidth = dp(70).toFloat().coerceAtLeast(1f)
-            val tileDurationMs = (tileWidth / pixelsPerMs.coerceAtLeast(0.000001f))
-                .toLong().coerceAtLeast(1L)
-            val visibleStart = controller.xToTime(0f)
-            val visibleEnd = controller.xToTime(width.toFloat())
-            val localVisibleStart = (visibleStart - clipStartMs).coerceAtLeast(0L)
-            val firstTile = localVisibleStart / tileDurationMs
-            var tileTime = clipStartMs + firstTile * tileDurationMs
-            if (tileTime + tileDurationMs <= visibleStart) tileTime += tileDurationMs
+        val tileWidth = dp(70).toFloat().coerceAtLeast(1f)
+        // Tile interval follows pixelsPerMs: zooming in requests denser samples.
+        val tileDurationMs = (tileWidth / pixelsPerMs.coerceAtLeast(0.000001f))
+            .toLong().coerceAtLeast(1L)
+        val visibleStart = controller.xToTime(0f)
+        val visibleEnd = controller.xToTime(width.toFloat())
+        val localVisibleStart = (visibleStart - clipStartMs).coerceAtLeast(0L)
+        val firstTile = localVisibleStart / tileDurationMs
+        var tileTime = clipStartMs + firstTile * tileDurationMs
+        if (tileTime + tileDurationMs <= visibleStart) tileTime += tileDurationMs
 
-            while (tileTime < clipEndMs && tileTime <= visibleEnd) {
-                val sampleTime = minOf(
-                    clipEndMs - 1L,
-                    tileTime + tileDurationMs / 2L
-                )
-                val sourceTime = clip.sourceStartMs +
-                    ((sampleTime - clipStartMs).coerceAtLeast(0L) *
-                        clip.speed.coerceIn(0.25f, 4f)).toLong()
-                val frameIndex = (
-                    sourceTime.coerceAtLeast(0L) * frames.size /
-                        framesSourceDurationMs
-                    ).toInt().coerceIn(0, frames.lastIndex)
-                val bitmap = frames[frameIndex]
-                val tileEnd = minOf(clipEndMs, tileTime + tileDurationMs)
-                thumbnailDestinationRect.set(
-                    timeToX(tileTime),
-                    trackTop,
-                    timeToX(tileEnd),
-                    trackBottom
-                )
-                paint.alpha = alpha
-                canvas.drawBitmap(bitmap, null, thumbnailDestinationRect, paint)
-                tileTime += tileDurationMs
+        val imageSet = thumbnailSets[clip.sourceUri]
+        val sourceDuration = thumbnailDurations[clip.sourceUri] ?: imageSet?.durationMs ?: 0L
+        val sourceUri = Uri.parse(clip.sourceUri)
+
+        while (tileTime < clipEndMs && tileTime <= visibleEnd) {
+            val sampleTime = minOf(clipEndMs - 1L, tileTime + tileDurationMs / 2L)
+            val sourceTime = clip.sourceStartMs +
+                ((sampleTime - clipStartMs).coerceAtLeast(0L) *
+                    clip.speed.coerceIn(0.25f, 4f)).toLong()
+            val tileEnd = minOf(clipEndMs, tileTime + tileDurationMs)
+            thumbnailDestinationRect.set(timeToX(tileTime), trackTop, timeToX(tileEnd), trackBottom)
+            paint.alpha = alpha
+
+            val imageFrames = imageSet?.frames.orEmpty()
+            val bitmap = if (imageFrames.isNotEmpty()) {
+                val imageDuration = imageSet?.durationMs?.coerceAtLeast(1L) ?: 1L
+                val index = (sourceTime.coerceAtLeast(0L) * imageFrames.size / imageDuration)
+                    .toInt().coerceIn(0, imageFrames.lastIndex)
+                imageFrames[index]
+            } else {
+                val frameKey = "${clip.sourceUri}#${sourceTime.coerceAtLeast(0L)}"
+                thumbnailFrameCache[frameKey] ?: run {
+                    if (sourceDuration > 0L && sourceTime < sourceDuration) {
+                        requestVideoThumbnail(sourceUri, sourceTime)
+                    }
+                    null
+                }
             }
+            if (bitmap != null && !bitmap.isRecycled) {
+                canvas.drawBitmap(bitmap, null, thumbnailDestinationRect, paint)
+            }
+            tileTime += tileDurationMs
         }
 
         paint.alpha = 255
