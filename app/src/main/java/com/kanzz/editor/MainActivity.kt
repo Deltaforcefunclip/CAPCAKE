@@ -516,8 +516,12 @@ class MainActivity : AppCompatActivity() {
             eventTime: AnalyticsListener.EventTime,
             decoderName: String
         ) {
+            val activeIndex = if (::player.isInitialized) player.currentMediaItemIndex else eventTime.windowIndex
             recordPlaybackDiagnostic(
-                "DECODER_RELEASE item=${eventTime.windowIndex} name=$decoderName position=${eventTime.eventPlaybackPositionMs}ms"
+                "DECODER_RELEASE eventItem=${eventTime.windowIndex} activeItem=$activeIndex " +
+                    "name=$decoderName eventPosition=${eventTime.eventPlaybackPositionMs}ms " +
+                    "playerPosition=${if (::player.isInitialized) player.currentPosition else -1L}ms " +
+                    "state=${if (::player.isInitialized) player.playbackState else -1}"
             )
         }
 
@@ -4377,6 +4381,15 @@ class MainActivity : AppCompatActivity() {
         val playerOffset = if (group.usesProxy) sourceOffset else {
             (clip.sourceStartMs + sourceOffset - group.sourceStartMs).coerceAtLeast(0L)
         }
+        val currentItemIndex = player.currentMediaItemIndex
+        val samePlaybackItem = currentItemIndex == groupIndex
+        recordPlaybackDiagnostic(
+            "SEEK_MAP target=${target}ms clip=${clip.id.take(8)} " +
+                "targetItem=$groupIndex currentItem=$currentItemIndex sameItem=$samePlaybackItem " +
+                "proxy=${group.usesProxy} sourceOffset=${sourceOffset}ms playerOffset=${playerOffset}ms " +
+                "itemCount=${playbackGroups.size} " +
+                "groupClipCount=${group.clips.size} source=${Uri.parse(group.mediaUri).lastPathSegment}"
+        )
         player.seekTo(groupIndex, playerOffset)
     }
 
