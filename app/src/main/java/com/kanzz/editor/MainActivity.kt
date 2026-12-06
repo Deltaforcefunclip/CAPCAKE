@@ -14060,7 +14060,7 @@ class TimelineView(
                     .toInt().coerceIn(0, imageFrames.lastIndex)
                 imageFrames[index]
             } else {
-                val frameKey = "${clip.sourceUri}#${sourceTime.coerceAtLeast(0L)}"
+                val frameKey = "${clip.id}#${sourceTime.coerceAtLeast(0L)}"
                 thumbnailFrameCache[frameKey] ?: run {
                     if (sourceDuration > 0L && sourceTime < sourceDuration) {
                         requestVideoThumbnail(clip.id, sourceUri, sourceTime)
