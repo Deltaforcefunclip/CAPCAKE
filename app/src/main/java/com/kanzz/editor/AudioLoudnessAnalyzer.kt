@@ -15,11 +15,20 @@ import kotlin.math.sqrt
  * This is a practical RMS loudness match, not a standards-certified LUFS meter.
  */
 object AudioLoudnessAnalyzer {
-    private const val TARGET_RMS = 0.14
-    private const val PEAK_CEILING = 0.89
-    private const val MAX_GAIN = 3.0
+    data class Settings(
+        val targetRms: Double = 0.14,
+        val peakCeiling: Double = 0.89,
+        val maxGain: Double = 3.0
+    ) {
+        fun safe() = copy(
+            targetRms = targetRms.coerceIn(0.05, 0.30),
+            peakCeiling = peakCeiling.coerceIn(0.70, 0.98),
+            maxGain = maxGain.coerceIn(1.0, 5.0)
+        )
+    }
 
-    fun analyze(context: Context, clip: AudioClip): Float? {
+    fun analyze(context: Context, clip: AudioClip, settings: Settings = Settings()): Float? {
+        val config = settings.safe()
         var extractor: MediaExtractor? = null
         var decoder: MediaCodec? = null
         return try {
@@ -122,9 +131,9 @@ object AudioLoudnessAnalyzer {
             }
             if (sampleCount == 0L || peak <= 0.00001) return null
             val rms = sqrt(squareSum / sampleCount)
-            val desired = TARGET_RMS / rms
-            val peakLimited = PEAK_CEILING / peak
-            min(MAX_GAIN, min(desired, peakLimited)).coerceIn(0.25, MAX_GAIN).toFloat()
+            val desired = config.targetRms / rms
+            val peakLimited = config.peakCeiling / peak
+            min(config.maxGain, min(desired, peakLimited)).coerceIn(0.25, config.maxGain).toFloat()
         } catch (_: Exception) {
             null
         } finally {

@@ -653,12 +653,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Scrubbing memakai latest-position-wins dengan batas 20 seek/detik.
-    // Gerakan jari tetap halus, tetapi decoder tidak dipaksa seek setiap 16 ms.
+    // Scrubbing adaptif: gerakan pelan mendapat preview lebih rapat,
+    // gerakan cepat mengurangi frekuensi seek. Selalu gunakan posisi terbaru.
     private var pendingScrubPositionMs = 0L
     private var isTimelineScrubbing = false
     private var scrubSeekScheduled = false
     private var lastScrubSeekElapsedMs = 0L
+    private var lastScrubInputPositionMs = 0L
+    private var lastScrubInputElapsedMs = 0L
+    private var scrubFrameIntervalMs = 100L
     private var scrubSettleStartedAtMs = 0L
     // Satu percobaan pemulihan untuk kegagalan AudioTrack per sesi editor.
     private var audioInitRecoveryAttempted = false
@@ -715,10 +718,12 @@ class MainActivity : AppCompatActivity() {
         if (isTimelineScrubbing && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED)) {
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - lastScrubSeekElapsedMs
-            // Jangan kirim seek baru sebelum decoder selesai memproses seek sebelumnya.
-            if (elapsed < 180L) {
+            // Interval mengikuti kecepatan gerakan: pelan 50 ms,
+            // sedang 100 ms, cepat 180 ms. Posisi yang diproses selalu terbaru.
+            val interval = scrubFrameIntervalMs
+            if (elapsed < interval) {
                 scrubSeekScheduled = true
-                handler.postDelayed(scrubSeekRunnable, 180L - elapsed)
+                handler.postDelayed(scrubSeekRunnable, interval - elapsed)
             } else {
                 val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
                 if (kotlin.math.abs(player.currentPosition - target) > 120L) {
@@ -4141,7 +4146,7 @@ class MainActivity : AppCompatActivity() {
         timeline.navigateToTimeRange(startTimeMs, endTimeMs)
     }
 
-    /** Mulai scrubbing dengan preview langsung mengikuti gerakan jari. */
+    /** Mulai scrubbing dengan preview adaptif mengikuti kecepatan gerakan jari. */
     private fun beginTimelineScrubbing() {
         // Sesi baru mengambil alih seluruh callback penutup/settle sesi sebelumnya.
         // Ini penting saat gesture baru dimulai tepat setelah seek presisi.
@@ -4154,6 +4159,9 @@ class MainActivity : AppCompatActivity() {
         if (isLayerTailPlaying) pauseLayerTailPlayback()
         isTimelineScrubbing = true
         lastScrubSeekElapsedMs = 0L
+        lastScrubInputPositionMs = pendingScrubPositionMs
+        lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
+        scrubFrameIntervalMs = 100L
         scrubSettleStartedAtMs = 0L
         if (player.isPlaying) player.pause()
         // Gunakan keyframe terdekat selama jari bergerak; seek presisi hanya
@@ -4162,12 +4170,28 @@ class MainActivity : AppCompatActivity() {
         updatePlayButton()
     }
 
-    /** Kirim posisi terbaru maksimal setiap 50 ms; posisi akhir tetap di-seek presisi. */
+    /** Simpan posisi terbaru dan sesuaikan kerapatan preview dengan kecepatan geser. */
     private fun requestScrubSeek(positionMs: Long) {
-        pendingScrubPositionMs = positionMs.coerceIn(0L, projectDurationMs())
+        val target = positionMs.coerceIn(0L, projectDurationMs())
+        pendingScrubPositionMs = target
+
+        val now = SystemClock.elapsedRealtime()
+        val sampleElapsed = now - lastScrubInputElapsedMs
+        if (isTimelineScrubbing && lastScrubInputElapsedMs > 0L && sampleElapsed > 0L) {
+            val movementPerSecond =
+                kotlin.math.abs(target - lastScrubInputPositionMs) * 1000L / sampleElapsed
+            scrubFrameIntervalMs = when {
+                movementPerSecond < 2_000L -> 50L
+                movementPerSecond < 7_000L -> 100L
+                else -> 180L
+            }
+        }
+        lastScrubInputPositionMs = target
+        lastScrubInputElapsedMs = now
+
         if (!isTimelineScrubbing || scrubSeekScheduled) return
         scrubSeekScheduled = true
-        handler.postDelayed(scrubSeekRunnable, 50L)
+        handler.postDelayed(scrubSeekRunnable, scrubFrameIntervalMs)
     }
 
     /** Memetakan waktu timeline ke grup playback dan offset sumber yang benar. */
@@ -10570,35 +10594,204 @@ class MainActivity : AppCompatActivity() {
             showMessage("Belum ada clip audio untuk dinormalisasi.")
             return
         }
-        val button = toolsContainer.findViewWithTag<View>("tool:Normalisasi")
-        button?.isEnabled = false
-        button?.alpha = 0.55f
-        Toast.makeText(this, "Menganalisis " + clips.size + " clip audio…", Toast.LENGTH_SHORT).show()
-        audioLibraryExecutor.execute {
-            val results = clips.map { clip -> clip.id to AudioLoudnessAnalyzer.analyze(this, clip) }
-            runOnUiThread {
-                val stillPresent = audioClipManager.clips.associateBy { it.id }
-                val applicable = results.filter { (id, gain) -> gain != null && stillPresent.containsKey(id) }
-                if (applicable.isNotEmpty()) pushUndoSnapshot()
-                var applied = 0
-                applicable.forEach { (id, gain) ->
-                    val clip = stillPresent[id] ?: return@forEach
-                    clip.normalizationGain = gain!!.coerceIn(0.25f, 3f)
-                    audioGainProcessors[id]?.gain = (clip.volume * clip.normalizationGain).coerceIn(0f, 3f)
-                    applied++
+        val prefs = getSharedPreferences("AUDIO_NORMALIZATION", MODE_PRIVATE)
+        val projectSettingsKey = currentProject?.id?.toString() ?: "default"
+        val targetKey = "targetRms_$projectSettingsKey"
+        val peakKey = "peakCeiling_$projectSettingsKey"
+        val gainKey = "maxGain_$projectSettingsKey"
+        val presetKey = "preset_$projectSettingsKey"
+        val presets = listOf("Lembut", "Sedang", "Kuat", "Kustom")
+        val values = arrayOf(
+            AudioLoudnessAnalyzer.Settings(0.11, 0.85, 2.0),
+            AudioLoudnessAnalyzer.Settings(0.14, 0.89, 3.0),
+            AudioLoudnessAnalyzer.Settings(0.18, 0.94, 4.5),
+            AudioLoudnessAnalyzer.Settings(
+                prefs.getFloat(targetKey, 0.14f).toDouble(),
+                prefs.getFloat(peakKey, 0.89f).toDouble(),
+                prefs.getFloat(gainKey, 3f).toDouble()
+            )
+        )
+        val savedPreset = prefs.getInt(presetKey, 1).coerceIn(0, 3)
+        val panelBackground = android.graphics.drawable.GradientDrawable().apply {
+            setColor(Color.rgb(17, 17, 17))
+            setStroke(dp(1), Color.rgb(55, 55, 55))
+            cornerRadius = dp(16).toFloat()
+        }
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(12))
+            background = panelBackground
+        }
+        root.addView(TextView(this).apply {
+            text = "NORMALISASI AUDIO"
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            setPadding(0, 0, 0, dp(4))
+        })
+        root.addView(TextView(this).apply {
+            text = "Atur karakter dan batas penguatan volume"
+            textSize = 11f
+            setTextColor(Color.LTGRAY)
+            setPadding(0, 0, 0, dp(12))
+        })
+        val presetGroup = android.widget.RadioGroup(this).apply {
+            orientation = android.widget.RadioGroup.VERTICAL
+        }
+        val radios = presets.mapIndexed { index, label ->
+            android.widget.RadioButton(this).apply {
+                text = label
+                textSize = 13f
+                setTextColor(Color.WHITE)
+                buttonTintList = android.content.res.ColorStateList.valueOf(green)
+                id = View.generateViewId()
+                isChecked = index == savedPreset
+                presetGroup.addView(this, android.widget.RadioGroup.LayoutParams(-1, dp(38)))
+            }
+        }
+        val targetLabel = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; typeface = Typeface.DEFAULT_BOLD }
+        val peakLabel = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; typeface = Typeface.DEFAULT_BOLD }
+        val gainLabel = TextView(this).apply { setTextColor(Color.WHITE); textSize = 12f; typeface = Typeface.DEFAULT_BOLD }
+        fun styledSeekBar(maximum: Int) = SeekBar(this).apply {
+            max = maximum
+            progressTintList = android.content.res.ColorStateList.valueOf(green)
+            thumbTintList = android.content.res.ColorStateList.valueOf(green)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(70, 70, 70))
+        }
+        val targetSeek = styledSeekBar(250).apply {
+            progress = ((values[savedPreset].targetRms - 0.05) / 0.25 * 250).toInt().coerceIn(0, 250)
+        }
+        val peakSeek = styledSeekBar(140).apply {
+            progress = ((values[savedPreset].peakCeiling - 0.70) / 0.28 * 140).toInt().coerceIn(0, 140)
+        }
+        val gainSeek = styledSeekBar(40).apply {
+            progress = ((values[savedPreset].maxGain - 1.0) / 4.0 * 40).toInt().coerceIn(0, 40)
+        }
+        fun currentSettings() = AudioLoudnessAnalyzer.Settings(
+            0.05 + targetSeek.progress / 1000.0,
+            0.70 + peakSeek.progress * 0.002,
+            1.0 + gainSeek.progress * 0.1
+        ).safe()
+        fun updateLabels() {
+            val s = currentSettings()
+            targetLabel.text = "TARGET RMS       %.3f".format(java.util.Locale.US, s.targetRms)
+            peakLabel.text = "PEAK CEILING     %.2f".format(java.util.Locale.US, s.peakCeiling)
+            gainLabel.text = "MAXIMUM GAIN     %.1fx".format(java.util.Locale.US, s.maxGain)
+        }
+        fun addParameter(label: TextView, seek: SeekBar) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(8), dp(12), dp(5))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.rgb(29, 29, 29))
+                    setStroke(dp(1), Color.rgb(55, 55, 55))
+                    cornerRadius = dp(9).toFloat()
                 }
-                button?.isEnabled = true
-                button?.alpha = 1f
-                if (applied > 0) {
-                    saveCurrentProject()
-                    syncAudioPlayback()
-                    Toast.makeText(this, applied.toString() + " clip audio berhasil dinormalisasi.", Toast.LENGTH_LONG).show()
-                } else {
-                    Toast.makeText(this, "Audio tidak dapat dianalisis. Periksa file sumbernya.", Toast.LENGTH_LONG).show()
+                addView(label, LinearLayout.LayoutParams(-1, dp(22)))
+                addView(seek, LinearLayout.LayoutParams(-1, dp(38)))
+            }
+            root.addView(card, LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dp(7)
+            })
+        }
+        root.addView(TextView(this).apply {
+            text = "PRESET NORMALISASI"
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(green)
+            setPadding(0, 0, 0, dp(3))
+        })
+        root.addView(presetGroup)
+        addParameter(targetLabel, targetSeek)
+        addParameter(peakLabel, peakSeek)
+        addParameter(gainLabel, gainSeek)
+        fun setSliders(s: AudioLoudnessAnalyzer.Settings) {
+            targetSeek.progress = ((s.targetRms - 0.05) * 1000).toInt().coerceIn(0, 250)
+            peakSeek.progress = ((s.peakCeiling - 0.70) / 0.002).toInt().coerceIn(0, 140)
+            gainSeek.progress = ((s.maxGain - 1.0) * 10).toInt().coerceIn(0, 40)
+            updateLabels()
+        }
+        setSliders(values[savedPreset])
+        var activePreset = savedPreset
+        presetGroup.setOnCheckedChangeListener { _, checkedId ->
+            activePreset = radios.indexOfFirst { it.id == checkedId }.coerceAtLeast(0)
+            if (activePreset < 3) setSliders(values[activePreset])
+        }
+        val customListener = object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    activePreset = 3
+                    radios[3].isChecked = true
+                }
+                updateLabels()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+        }
+        targetSeek.setOnSeekBarChangeListener(customListener)
+        peakSeek.setOnSeekBarChangeListener(customListener)
+        gainSeek.setOnSeekBarChangeListener(customListener)
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setView(root)
+            .setNegativeButton("Batal", null)
+            .setNeutralButton("Reset Normalisasi") { _, _ ->
+                pushUndoSnapshot()
+                audioClipManager.clips.forEach { clip ->
+                    clip.normalizationGain = 1f
+                    audioGainProcessors[clip.id]?.gain = clip.volume.coerceIn(0f, 3f)
+                }
+                saveCurrentProject(); syncAudioPlayback()
+                Toast.makeText(this, "Normalisasi semua clip audio direset.", Toast.LENGTH_SHORT).show()
+            }
+            .setPositiveButton("Terapkan", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            dialog.window?.setLayout(
+                (resources.displayMetrics.widthPixels * 0.90f).toInt(),
+                android.view.WindowManager.LayoutParams.WRAP_CONTENT
+            )
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.LTGRAY)
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEUTRAL)?.setTextColor(0xFFE5674E.toInt())
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)?.apply {
+                setTextColor(green)
+                setOnClickListener {
+                    val settings = currentSettings()
+                    prefs.edit()
+                        .putInt(presetKey, activePreset)
+                        .putFloat(targetKey, settings.targetRms.toFloat())
+                        .putFloat(peakKey, settings.peakCeiling.toFloat())
+                        .putFloat(gainKey, settings.maxGain.toFloat()).apply()
+                    val button = toolsContainer.findViewWithTag<View>("tool:Normalisasi")
+                    button?.isEnabled = false; button?.alpha = 0.55f
+                    dialog.dismiss()
+                    Toast.makeText(this@MainActivity, "Menganalisis ${clips.size} clip audio…", Toast.LENGTH_SHORT).show()
+                    audioLibraryExecutor.execute {
+                        val results = clips.map { clip -> clip.id to AudioLoudnessAnalyzer.analyze(this@MainActivity, clip, settings) }
+                        runOnUiThread {
+                            val stillPresent = audioClipManager.clips.associateBy { it.id }
+                            val applicable = results.filter { (id, gain) -> gain != null && stillPresent.containsKey(id) }
+                            if (applicable.isNotEmpty()) pushUndoSnapshot()
+                            var applied = 0
+                            applicable.forEach { (id, gain) ->
+                                val clip = stillPresent[id] ?: return@forEach
+                                clip.normalizationGain = gain!!.coerceIn(0.25f, 5f)
+                                audioGainProcessors[id]?.gain = (clip.volume * clip.normalizationGain).coerceIn(0f, 5f)
+                                applied++
+                            }
+                            button?.isEnabled = true; button?.alpha = 1f
+                            if (applied > 0) {
+                                saveCurrentProject(); syncAudioPlayback()
+                                Toast.makeText(this@MainActivity, "$applied clip audio berhasil dinormalisasi.", Toast.LENGTH_LONG).show()
+                            } else Toast.makeText(this@MainActivity, "Audio tidak dapat dianalisis. Periksa file sumbernya.", Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
             }
         }
+        dialog.show()
     }
+
     private fun syncAudioPlayback() {
         if (!::player.isInitialized) return
 
@@ -10626,7 +10819,7 @@ class MainActivity : AppCompatActivity() {
 
             val gainProcessor = audioGainProcessors[clip.id]
                 ?: GainAudioProcessor().also { audioGainProcessors[clip.id] = it }
-            gainProcessor.gain = (clip.volume * clip.normalizationGain).coerceIn(0f, 3f)
+            gainProcessor.gain = (clip.volume * clip.normalizationGain).coerceIn(0f, 5f)
 
             if (instance == null) {
                 val factory = createGainRenderersFactory(gainProcessor)
@@ -12522,7 +12715,7 @@ class MainActivity : AppCompatActivity() {
                             add(SonicAudioProcessor().apply {
                                 setSpeed(clip.speed.coerceIn(0.25f, 4f))
                             })
-                            val effectiveAudioGain = (clip.volume * clip.normalizationGain).coerceIn(0f, 3f)
+                            val effectiveAudioGain = (clip.volume * clip.normalizationGain).coerceIn(0f, 5f)
                             if (abs(effectiveAudioGain - 1f) > 0.001f) {
                                 val mixer = ChannelMixingAudioProcessor()
                                 for (channelCount in 1..6) {
