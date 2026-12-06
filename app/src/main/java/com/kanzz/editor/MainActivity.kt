@@ -3804,10 +3804,43 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Resolusi proxy ditetapkan 720p; pengguna hanya memilih FPS.
-        previewQualityShortSide = 720
-        prefs.edit().putInt("preview_quality_short_side", 720).apply()
-        showProxyFpsDialog(720)
+        val modes = arrayOf(
+            "Proxy Normal • 720p",
+            "Proxy Ekstrem • 1080p / 30 FPS"
+        )
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Pilih Mode Proxy")
+            .setItems(modes) { _, which ->
+                when (which) {
+                    0 -> {
+                        previewQualityShortSide = 720
+                        prefs.edit().putInt("preview_quality_short_side", 720).apply()
+                        showProxyFpsDialog(720)
+                    }
+                    1 -> {
+                        androidx.appcompat.app.AlertDialog.Builder(this)
+                            .setTitle("Buat Proxy Ekstrem?")
+                            .setMessage(
+                                "Buat proxy 1080p dengan 30 FPS? " +
+                                    "Mode ini mengambil sekitar 1 dari setiap 2 frame " +
+                                    "video sumber 60 FPS untuk membantu penempatan sound effect."
+                            )
+                            .setNegativeButton("Batalkan", null)
+                            .setPositiveButton("Proses") { _, _ ->
+                                previewQualityShortSide = 1080
+                                previewProxyFps = 30
+                                prefs.edit()
+                                    .putInt("preview_quality_short_side", 1080)
+                                    .putInt("preview_proxy_fps", 30)
+                                    .apply()
+                                ensurePreviewProxies(1080, 30)
+                            }
+                            .show()
+                    }
+                }
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
     }
 
     private fun showProxyFpsDialog(quality: Int) {
@@ -3815,18 +3848,22 @@ class MainActivity : AppCompatActivity() {
         val fpsLabels = arrayOf("30 FPS", "60 FPS")
 
         androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Pilih FPS Proxy")
+            .setTitle("Pilih FPS Proxy Normal")
             .setItems(fpsLabels) { _, which ->
                 val selectedFps = fpsValues[which]
 
                 androidx.appcompat.app.AlertDialog.Builder(this)
-                    .setTitle("Proses Proxy?")
+                    .setTitle("Proses Proxy Normal?")
                     .setMessage("Buat proxy dengan resolusi 720p dan $selectedFps FPS?")
                     .setNegativeButton("Batalkan", null)
                     .setPositiveButton("Proses") { _, _ ->
+                        previewQualityShortSide = quality
                         previewProxyFps = selectedFps
-                        prefs.edit().putInt("preview_proxy_fps", selectedFps).apply()
-                        ensurePreviewProxies(720, selectedFps)
+                        prefs.edit()
+                            .putInt("preview_quality_short_side", quality)
+                            .putInt("preview_proxy_fps", selectedFps)
+                            .apply()
+                        ensurePreviewProxies(quality, selectedFps)
                     }
                     .show()
             }
