@@ -4760,6 +4760,7 @@ class MainActivity : AppCompatActivity() {
                 "✧" to "Effect",
                 "▣" to "Rasio",
                 "CC" to "Subtitles",
+                "♫" to "Normalisasi",
                 "☆" to "Filter",
                 "◉" to "Sesuaikan",
                 "☺" to "Sticker",
@@ -4800,6 +4801,7 @@ class MainActivity : AppCompatActivity() {
         names.forEach { pair ->
 
             val item = createToolItem(pair.first, pair.second)
+            if (pair.second == "Normalisasi") item.tag = "tool:Normalisasi"
 
             item.setOnClickListener {
 
@@ -5117,6 +5119,8 @@ class MainActivity : AppCompatActivity() {
                         // atau pengguna memang sedang berada di kelompok Effect.
                         if (effectClipManager.clips.isEmpty() || !switchingGroup) showEffectPicker()
                     }
+
+                    "Normalisasi" -> normalizeAllAudioClips()
 
                     "Audio" -> {
                         val switchingGroup = activeLayerGroup != "AUDIO"
@@ -10549,6 +10553,41 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun normalizeAllAudioClips() {
+        val clips = audioClipManager.clips.toList()
+        if (clips.isEmpty()) {
+            showMessage("Belum ada clip audio untuk dinormalisasi.")
+            return
+        }
+        val button = toolsContainer.findViewWithTag<View>("tool:Normalisasi")
+        button?.isEnabled = false
+        button?.alpha = 0.55f
+        Toast.makeText(this, "Menganalisis " + clips.size + " clip audio…", Toast.LENGTH_SHORT).show()
+        audioLibraryExecutor.execute {
+            val results = clips.map { clip -> clip.id to AudioLoudnessAnalyzer.analyze(this, clip) }
+            runOnUiThread {
+                val stillPresent = audioClipManager.clips.associateBy { it.id }
+                val applicable = results.filter { (id, gain) -> gain != null && stillPresent.containsKey(id) }
+                if (applicable.isNotEmpty()) pushUndoSnapshot()
+                var applied = 0
+                applicable.forEach { (id, gain) ->
+                    val clip = stillPresent[id] ?: return@forEach
+                    clip.normalizationGain = gain!!.coerceIn(0.25f, 3f)
+                    audioGainProcessors[id]?.gain = (clip.volume * clip.normalizationGain).coerceIn(0f, 3f)
+                    applied++
+                }
+                button?.isEnabled = true
+                button?.alpha = 1f
+                if (applied > 0) {
+                    saveCurrentProject()
+                    syncAudioPlayback()
+                    Toast.makeText(this, applied.toString() + " clip audio berhasil dinormalisasi.", Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this, "Audio tidak dapat dianalisis. Periksa file sumbernya.", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
     private fun syncAudioPlayback() {
         if (!::player.isInitialized) return
 
@@ -10576,7 +10615,7 @@ class MainActivity : AppCompatActivity() {
 
             val gainProcessor = audioGainProcessors[clip.id]
                 ?: GainAudioProcessor().also { audioGainProcessors[clip.id] = it }
-            gainProcessor.gain = clip.volume.coerceIn(0f, 2f)
+            gainProcessor.gain = (clip.volume * clip.normalizationGain).coerceIn(0f, 3f)
 
             if (instance == null) {
                 val factory = createGainRenderersFactory(gainProcessor)
@@ -12472,14 +12511,15 @@ class MainActivity : AppCompatActivity() {
                             add(SonicAudioProcessor().apply {
                                 setSpeed(clip.speed.coerceIn(0.25f, 4f))
                             })
-                            if (abs(clip.volume - 1f) > 0.001f) {
+                            val effectiveAudioGain = (clip.volume * clip.normalizationGain).coerceIn(0f, 3f)
+                            if (abs(effectiveAudioGain - 1f) > 0.001f) {
                                 val mixer = ChannelMixingAudioProcessor()
                                 for (channelCount in 1..6) {
                                     mixer.putChannelMixingMatrix(
                                         ChannelMixingMatrix.createForConstantPower(
                                             channelCount,
                                             channelCount
-                                        ).scaleBy(clip.volume.coerceIn(0f, 2f))
+                                        ).scaleBy(effectiveAudioGain)
                                     )
                                 }
                                 add(mixer)

@@ -206,6 +206,7 @@ object TimelineStateCodec {
                 put("speed", clip.speed.toDouble())
                 put("fadeInMs", clip.fadeInMs)
                 put("fadeOutMs", clip.fadeOutMs)
+                put("normalizationGain", clip.normalizationGain.toDouble())
             })
         }
         root.put("clips", clips)
@@ -230,7 +231,8 @@ object TimelineStateCodec {
                     volume = item.optDouble("volume", 1.0).toFloat(),
                     speed = item.optDouble("speed", 1.0).toFloat(),
                     fadeInMs = item.optLong("fadeInMs", 0L).coerceAtLeast(0L),
-                    fadeOutMs = item.optLong("fadeOutMs", 0L).coerceAtLeast(0L)
+                    fadeOutMs = item.optLong("fadeOutMs", 0L).coerceAtLeast(0L),
+                    normalizationGain = item.optDouble("normalizationGain", 1.0).toFloat().coerceIn(0.25f, 3f)
                 )
                 val laneIndex = item.optInt("laneIndex", -1)
                 if (laneIndex >= 0) {
