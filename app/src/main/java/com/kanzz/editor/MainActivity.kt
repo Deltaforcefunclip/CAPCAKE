@@ -13693,7 +13693,8 @@ class TimelineView(
         val clipId: String,
         val uri: Uri,
         val timeMs: Long,
-        val key: String
+        val key: String,
+        val prioritize: Boolean
     )
     private val thumbnailFrameCache = object : java.util.LinkedHashMap<String, Bitmap>(256, 0.75f, true) {}
     private val thumbnailDurations = mutableMapOf<String, Long>()
@@ -13706,7 +13707,8 @@ class TimelineView(
     private val thumbnailPendingKeys = mutableSetOf<String>()
     private val deletedThumbnailClipIds = mutableSetOf<String>()
     private var thumbnailWorkerScheduled = false
-    private val maxCachedVideoThumbnails = 240
+    private val maxCachedVideoThumbnails = 360
+    private val maxPendingThumbnailRequests = 360
 
     private val transitionHitBoxes = mutableListOf<Pair<RectF, VideoTransition>>()
     private var pressedTransition: VideoTransition? = null
@@ -13716,6 +13718,9 @@ class TimelineView(
     private val green = Color.rgb(24, 213, 138)
 
     private val executor = Executors.newSingleThreadExecutor()
+    private companion object {
+        const val MAX_PENDING_THUMBNAILS = 360
+    }
     // =====================================
     // PINCH ZOOM
     // =====================================
@@ -13937,10 +13942,34 @@ class TimelineView(
         synchronized(thumbnailRequestLock) {
             if (key in thumbnailPendingKeys) return
             thumbnailPendingKeys.add(key)
-            val request = ThumbnailRequest(clipId, uri, safeTimeMs, key)
-            // Thumbnail viewport selalu mendahului pekerjaan preload di luar layar.
+            // Ketika viewport berubah (terutama saat pinch zoom), pekerjaan preload
+            // lama tidak boleh menumpuk dan menahan thumbnail yang benar-benar terlihat.
+            // Buang preload yang belum diproses; frame tersebut akan diminta kembali
+            // bila area itu masih relevan pada viewport berikutnya.
+            if (prioritize && thumbnailRequests.isNotEmpty()) {
+                val iterator = thumbnailRequests.iterator()
+                while (iterator.hasNext()) {
+                    val queued = iterator.next()
+                    if (!queued.prioritize) {
+                        iterator.remove()
+                        thumbnailPendingKeys.remove(queued.key)
+                    }
+                }
+            }
+
+            val request = ThumbnailRequest(clipId, uri, safeTimeMs, key, prioritize)
             if (prioritize) thumbnailRequests.addFirst(request)
             else thumbnailRequests.addLast(request)
+
+            // Batasi antrean agar perubahan zoom cepat tidak menyimpan ribuan
+            // permintaan lama. Prioritaskan permintaan viewport; preload dibuang dulu.
+            while (thumbnailRequests.size > MAX_PENDING_THUMBNAILS) {
+                val lastPreload = thumbnailRequests.indexOfLast { !it.prioritize }
+                val dropIndex = if (lastPreload >= 0) lastPreload else thumbnailRequests.lastIndex
+                val dropped = thumbnailRequests.removeAt(dropIndex)
+                thumbnailPendingKeys.remove(dropped.key)
+            }
+
             if (!thumbnailWorkerScheduled) {
                 thumbnailWorkerScheduled = true
                 startWorker = true
