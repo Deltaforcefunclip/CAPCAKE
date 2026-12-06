@@ -4831,6 +4831,7 @@ class MainActivity : AppCompatActivity() {
 
         if (!copy) {
             videoClipManager.remove(clip.id)
+            timeline.deleteClipThumbnailCache(clip.id)
             selectedVideoClipId = null
             videoSelected = false
             selectedAudioClipId = null
@@ -13555,6 +13556,7 @@ class TimelineView(
     private val thumbnailRequestLock = Any()
     private val thumbnailRequests = java.util.ArrayDeque<ThumbnailRequest>()
     private val thumbnailPendingKeys = mutableSetOf<String>()
+    private val deletedThumbnailClipIds = mutableSetOf<String>()
     private var thumbnailWorkerScheduled = false
     private val maxCachedVideoThumbnails = 240
 
@@ -13740,6 +13742,17 @@ class TimelineView(
     /** Remove only the persistent and in-memory thumbnails belonging to a deleted clip. */
     fun deleteClipThumbnailCache(clipId: String?) {
         if (clipId.isNullOrBlank()) return
+        synchronized(thumbnailRequestLock) {
+            deletedThumbnailClipIds.add(clipId)
+            val iterator = thumbnailRequests.iterator()
+            while (iterator.hasNext()) {
+                val request = iterator.next()
+                if (request.clipId == clipId) {
+                    iterator.remove()
+                    thumbnailPendingKeys.remove(request.key)
+                }
+            }
+        }
         File(persistentThumbnailDirectory, clipId.replace(Regex("[^A-Za-z0-9_-]"), "_"))
             .deleteRecursively()
         val prefix = "$clipId#"
@@ -13765,7 +13778,7 @@ class TimelineView(
         val safeTimeMs = sourceTimeMs.coerceAtLeast(0L)
         // Identitas cache mengikuti project + clip, bukan URI sumber.
         val key = "$clipId#$safeTimeMs"
-        if (thumbnailFrameCache.containsKey(key)) return
+        if (clipId in deletedThumbnailClipIds || thumbnailFrameCache.containsKey(key)) return
 
         var startWorker = false
         synchronized(thumbnailRequestLock) {
@@ -13828,10 +13841,14 @@ class TimelineView(
                             } else extracted
                             // Simpan frame agar tetap tersedia setelah aplikasi ditutup.
                             resultBitmap?.let { bitmap ->
-                                runCatching {
-                                    diskFile.parentFile?.mkdirs()
-                                    diskFile.outputStream().use { output ->
-                                        bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)
+                                synchronized(thumbnailRequestLock) {
+                                    if (request.clipId !in deletedThumbnailClipIds) {
+                                        runCatching {
+                                            diskFile.parentFile?.mkdirs()
+                                            diskFile.outputStream().use { output ->
+                                                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -13843,7 +13860,14 @@ class TimelineView(
 
                 val completedBitmap = resultBitmap
                 post {
-                    synchronized(thumbnailRequestLock) { thumbnailPendingKeys.remove(request.key) }
+                    val clipWasDeleted = synchronized(thumbnailRequestLock) {
+                        thumbnailPendingKeys.remove(request.key)
+                        request.clipId in deletedThumbnailClipIds
+                    }
+                    if (clipWasDeleted) {
+                        completedBitmap?.let { if (!it.isRecycled) it.recycle() }
+                        return@post
+                    }
                     if (completedBitmap != null && !completedBitmap.isRecycled) {
                         thumbnailFrameCache[request.key] = completedBitmap
                         while (thumbnailFrameCache.size > maxCachedVideoThumbnails) {
