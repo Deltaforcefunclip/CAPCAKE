@@ -4361,7 +4361,7 @@ class MainActivity : AppCompatActivity() {
         val sourceTimeMs = clip.sourceStartMs +
             (localTimelineMs * clip.speed.coerceIn(0.25f, 4f)).toLong()
         val projectId = currentProject?.id ?: return
-        val bucketMs = (((sourceTimeMs.coerceAtLeast(0L) + 125L) / 250L) * 250L)
+        val bucketMs = (((sourceTimeMs.coerceAtLeast(0L) + 62L) / 125L) * 125L)
         val requestKey = "$projectId/${clip.id}/$bucketMs"
 
         // Pertahankan frame lama sampai frame cache untuk bucket terbaru siap.
