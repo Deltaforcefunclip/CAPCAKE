@@ -5819,7 +5819,7 @@ class MainActivity : AppCompatActivity() {
                         val merged = mutableListOf<AutoCutSpeechAnalyzer.Segment>()
                         ranges.forEach { range ->
                             val previous = merged.lastOrNull()
-                            if (previous != null && range.startMs <= previous.endMs + 100L) {
+                            if (previous != null && range.startMs <= previous.endMs + 160L) {
                                 merged[merged.lastIndex] = AutoCutSpeechAnalyzer.Segment(
                                     previous.startMs, maxOf(previous.endMs, range.endMs))
                             } else merged.add(range)
