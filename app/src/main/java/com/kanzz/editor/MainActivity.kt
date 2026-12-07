@@ -5145,6 +5145,27 @@ class MainActivity : AppCompatActivity() {
         // menggeser seluruh timeline sebelum seek ke titik edit selesai.
         isRefreshingEditedPreview = true
 
+        // Refresh hasil potong pada mode normal harus membatalkan seek scrub lama.
+        // Jika tidak, callback seek/settle dari playlist sebelumnya dapat datang
+        // setelah playlist baru siap dan membuat preview tertahan pada frame lama.
+        val normalRefresh = !dedicatedScrubProxyActive
+        if (normalRefresh) {
+            handler.removeCallbacks(scrubFinishRunnable)
+            handler.removeCallbacks(scrubSeekRunnable)
+            handler.removeCallbacks(scrubSettleRunnable)
+            handler.removeCallbacks(scrubSeekWatchdogRunnable)
+            scrubSeekScheduled = false
+            scrubSeekInFlight = false
+            scrubFinishing = false
+            isTimelineScrubbing = false
+            normalScrubExpectedFramePositionMs = -1L
+            if (player.isScrubbingModeEnabled) {
+                player.setScrubbingModeEnabled(false)
+                recordPlaybackDiagnostic("SCRUB_SEEK_MODE mode=MEDIA3 enabled=false reason=edit-refresh")
+            }
+            player.setSeekParameters(SeekParameters.EXACT)
+        }
+
         if (videoClipManager.clips.isEmpty()) {
             isRefreshingEditedPreview = false
             player.pause()
@@ -5183,11 +5204,28 @@ class MainActivity : AppCompatActivity() {
                 player.removeListener(this)
                 if (generation != previewRefreshGeneration) return
 
+                if (normalRefresh && ::playerView.isInitialized) {
+                    // Setelah beberapa kali split, Media3 kadang mempertahankan
+                    // output Surface lama walau playlist sudah READY. Pasang ulang
+                    // output utama sebelum seek final agar frame playlist baru tampil.
+                    playerView.player = null
+                    playerView.player = player
+                    playerView.setKeepContentOnPlayerReset(true)
+                    recordPlaybackDiagnostic(
+                        "EDIT_REFRESH_SURFACE_REATTACHED generation=$generation " +
+                            "itemCount=${player.mediaItemCount} surface=${playerView.videoSurfaceView?.javaClass?.simpleName}"
+                    )
+                }
                 seekTimelinePosition(safePosition)
                 syncVideoClipProperties()
                 updateTime()
                 isRefreshingEditedPreview = false
-                if (wasPlaying) player.play()
+                if (wasPlaying) {
+                    recordPlaybackDiagnostic(
+                        "EDIT_REFRESH_RESUME generation=$generation target=${safePosition}ms"
+                    )
+                    player.play()
+                }
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
