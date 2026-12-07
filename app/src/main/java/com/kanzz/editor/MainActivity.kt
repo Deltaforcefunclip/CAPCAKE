@@ -1467,6 +1467,7 @@ class MainActivity : AppCompatActivity() {
     // =====================================
 
     private fun showHome() {
+        resetScrubSessionForProjectSwitch("leave-editor")
         editorOpen = false
 
         val root = LinearLayout(this).apply {
@@ -1772,7 +1773,56 @@ class MainActivity : AppCompatActivity() {
     // OPEN PROJECT
     // =====================================
 
+    /**
+     * Akhiri sesi Proxy Ekstrem sebelum editor ditutup atau project lain dibuka.
+     * Player proxy boleh dipakai ulang, tetapi tidak boleh tetap menguasai PlayerView
+     * atau meninggalkan status scrub/Media3 Scrubbing Mode dari project sebelumnya.
+     * File proxy dan cache di disk sengaja tidak disentuh.
+     */
+    private fun resetScrubSessionForProjectSwitch(reason: String) {
+        handler.removeCallbacks(scrubSeekRunnable)
+        handler.removeCallbacks(scrubFinishRunnable)
+        handler.removeCallbacks(scrubSettleRunnable)
+        handler.removeCallbacks(scrubSeekWatchdogRunnable)
+
+        scrubSeekScheduled = false
+        scrubSeekInFlight = false
+        scrubFinishing = false
+        isTimelineScrubbing = false
+        scrubSettleStartedAtMs = 0L
+        dedicatedScrubExpectedFramePositionMs = -1L
+        pendingScrubPositionMs = 0L
+
+        hideScrubPreviewFrame()
+
+        if (::player.isInitialized) {
+            player.pause()
+            if (player.isScrubbingModeEnabled) {
+                player.setScrubbingModeEnabled(false)
+            }
+        }
+
+        // Kembalikan output video ke player utama sebelum melepas item Proxy.
+        if (::playerView.isInitialized && ::player.isInitialized) {
+            playerView.player = player
+        }
+
+        dedicatedScrubPlayer?.let { proxy ->
+            proxy.pause()
+            proxy.clearMediaItems()
+        }
+        dedicatedScrubProxyActive = false
+        dedicatedScrubProxyClipId = null
+        dedicatedScrubProxyUri = null
+
+        recordPlaybackDiagnostic(
+            "SCRUB_SESSION_RESET reason=$reason mainPlayerRestored=true proxyCachePreserved=true"
+        )
+    }
+
     private fun openProject(project: VideoProject) {
+
+        resetScrubSessionForProjectSwitch("open-project")
 
         currentProject = project
         lockedTimelineLayers.clear()
