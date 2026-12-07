@@ -1031,9 +1031,13 @@ class MainActivity : AppCompatActivity() {
             timelineController.setPosition(finalTarget)
             timeline.invalidate()
             player.setSeekParameters(SeekParameters.EXACT)
-            if (player.isScrubbingModeEnabled) player.setScrubbingModeEnabled(false)
+            // Dalam mode normal, pertahankan Media3 Scrubbing Mode saat jeda.
+            // Toggle OFF/ON setiap gesture dapat memicu setup ulang jalur decoder
+            // sehingga awal scrubbing berikutnya terasa lambat. Mode dimatikan
+            // ketika playback benar-benar dimulai atau navigasi non-scrub dilakukan.
             recordPlaybackDiagnostic(
-                "SCRUB_PROXY_HOLD finalTarget=${finalTarget}ms active=${dedicatedScrubProxyActive}"
+                "SCRUB_PROXY_HOLD finalTarget=${finalTarget}ms active=${dedicatedScrubProxyActive} " +
+                    "media3Scrubbing=${player.isScrubbingModeEnabled}"
             )
 
             handler.removeCallbacks(scrubSeekRunnable)
@@ -3168,6 +3172,10 @@ class MainActivity : AppCompatActivity() {
                     isTimelineScrubbing = false
                     scrubSeekScheduled = false
                     seekTimelinePosition(if (wasProxyPreview) resumeAt else 0L)
+                }
+                if (player.isScrubbingModeEnabled) {
+                    player.setScrubbingModeEnabled(false)
+                    recordPlaybackDiagnostic("SCRUB_SEEK_MODE mode=MEDIA3 enabled=false reason=play")
                 }
                 player.play()
             }
