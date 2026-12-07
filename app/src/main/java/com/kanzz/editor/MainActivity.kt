@@ -5657,7 +5657,9 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(18), dp(8), dp(18), dp(8))
             setBackgroundColor(Color.rgb(18, 18, 18))
         }
-        var toleranceMs = 50
+        // Slider bertanda: -200 ms memangkas tepi segmen, 0 ms tanpa padding,
+        // +200 ms mempertahankan tambahan sebelum dan sesudah ucapan.
+        var toleranceMs = 0
         var sensitivity = 55
         fun addSlider(title: String, description: String, maxValue: Int, initial: Int,
                       valueText: (Int) -> String, changed: (Int) -> Unit) {
@@ -5692,8 +5694,10 @@ class MainActivity : AppCompatActivity() {
             }, LinearLayout.LayoutParams(-1, dp(42)))
         }
         addSlider("JARAK SEBELUM / SESUDAH BICARA",
-            "0 ms di kiri • NORMAL 50 ms di tengah • 100 ms di kanan.", 100, toleranceMs,
-            { "$it ms" }) { toleranceMs = it }
+            "-200 ms memangkas • NORMAL 0 ms • +200 ms menambah bagian sebelum/sesudah.", 400, 200,
+            { p -> val ms = p - 200; if (ms > 0) "+$ms ms" else "$ms ms" }) {
+                toleranceMs = it - 200
+            }
         addSlider("KEPEKAAN DETEKSI",
             "Semakin tinggi, semakin mudah percakapan terdeteksi.", 100, sensitivity,
             { "$it%" }) { sensitivity = it }
@@ -5811,9 +5815,12 @@ class MainActivity : AppCompatActivity() {
                             val a = maxOf(segment.startMs, clip.sourceStartMs)
                             val b = minOf(segment.endMs, clip.sourceEndMs)
                             if (b <= a) null else {
+                                // Nilai positif menambah padding; nilai negatif memangkas
+                                // kedua ujung segmen sesuai angka slider yang ditampilkan.
                                 val start = (a - clip.sourceStartMs - toleranceMs).coerceAtLeast(0L)
                                 val end = (b - clip.sourceStartMs + toleranceMs).coerceAtMost(clip.durationMs)
-                                if (end - start < 280L) null else AutoCutSpeechAnalyzer.Segment(start, end)
+                                if (end <= start || end - start < 280L) null
+                                else AutoCutSpeechAnalyzer.Segment(start, end)
                             }
                         }.sortedBy { it.startMs }
                         val merged = mutableListOf<AutoCutSpeechAnalyzer.Segment>()
