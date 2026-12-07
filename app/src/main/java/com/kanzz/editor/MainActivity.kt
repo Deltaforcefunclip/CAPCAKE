@@ -6123,6 +6123,120 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+
+    private fun showTextMovePopup(sourceClip: TextClip) {
+        if (textClipManager.find(sourceClip.id) == null) return
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(12))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(18, 18, 18))
+                setStroke(dp(1), Color.rgb(55, 55, 55))
+                cornerRadius = dp(16).toFloat()
+            }
+        }
+        root.addView(TextView(this).apply {
+            text = "MOVE TEXT"; textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+        })
+        root.addView(TextView(this).apply {
+            text = "Salin transformasi dari teks terpilih ke target."
+            textSize = 11f; setTextColor(Color.LTGRAY)
+            setPadding(0, dp(4), 0, dp(10))
+        })
+        val targets = linkedMapOf<String, CheckBox>()
+        val properties = linkedMapOf<String, CheckBox>()
+        fun section(title: String) {
+            root.addView(TextView(this).apply {
+                text = title; textSize = 12f
+                typeface = Typeface.DEFAULT_BOLD; setTextColor(green)
+                setPadding(0, dp(8), 0, dp(3))
+            })
+        }
+        fun check(label: String, key: String, map: MutableMap<String, CheckBox>) {
+            val box = CheckBox(this).apply {
+                text = label; textSize = 13f; setTextColor(Color.WHITE)
+                buttonTintList = android.content.res.ColorStateList.valueOf(green)
+                minHeight = dp(38); isChecked = false
+            }
+            map[key] = box
+            root.addView(box, LinearLayout.LayoutParams(-1, dp(38)))
+        }
+        section("TARGET")
+        check("Playhead (clip yang sedang aktif)", "PLAYHEAD", targets)
+        textClipManager.clips.map { it.trackIndex }.distinct().sorted().forEach { lane ->
+            check("Layer " + (lane + 1), "LAYER:" + lane, targets)
+        }
+        root.addView(View(this).apply { setBackgroundColor(Color.rgb(55, 55, 55)) },
+            LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(5); bottomMargin = dp(5) })
+        section("PROPERTI")
+        check("Posisi", "POSITION", properties)
+        check("Ukuran", "SIZE", properties)
+        check("Rotasi", "ROTATION", properties)
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        fun action(label: String, primary: Boolean) = TextView(this).apply {
+            text = label; textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(if (primary) Color.BLACK else Color.LTGRAY)
+            setPadding(dp(18), dp(10), dp(18), dp(10))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(if (primary) green else Color.rgb(38, 38, 38))
+                cornerRadius = dp(9).toFloat()
+            }
+        }
+        val cancel = action("BATAL", false)
+        val apply = action("TERAPKAN", true)
+        actions.addView(cancel, LinearLayout.LayoutParams(-2, dp(40)).apply { marginEnd = dp(8) })
+        actions.addView(apply, LinearLayout.LayoutParams(-2, dp(40)))
+        root.addView(actions)
+        val scroll = ScrollView(this).apply { isFillViewport = false; addView(root) }
+        val dialog = android.app.Dialog(this)
+        dialog.setContentView(scroll)
+        cancel.setOnClickListener { dialog.dismiss() }
+        apply.setOnClickListener {
+            val chosenTargets = targets.filterValues { it.isChecked }.keys
+            val chosenProperties = properties.filterValues { it.isChecked }.keys
+            if (chosenTargets.isEmpty()) { showMessage("Pilih minimal satu target."); return@setOnClickListener }
+            if (chosenProperties.isEmpty()) { showMessage("Pilih minimal satu properti."); return@setOnClickListener }
+            val playhead = timelineController.positionMs.coerceAtLeast(0L)
+            val destination = textClipManager.clips.filter { target ->
+                target.id != sourceClip.id && chosenTargets.any { key ->
+                    when {
+                        key == "PLAYHEAD" -> playhead >= target.startTimeMs && playhead < target.endTimeMs
+                        key.startsWith("LAYER:") -> target.trackIndex == key.substringAfter(":").toIntOrNull()
+                        else -> false
+                    }
+                }
+            }
+            if (destination.isEmpty()) { showMessage("Tidak ada Text clip lain pada target yang dipilih."); return@setOnClickListener }
+            pushUndoSnapshot()
+            destination.forEach { target ->
+                if ("POSITION" in chosenProperties) {
+                    target.positionX = sourceClip.positionX
+                    target.positionY = sourceClip.positionY
+                }
+                if ("SIZE" in chosenProperties) target.scale = sourceClip.scale
+                if ("ROTATION" in chosenProperties) target.rotation = sourceClip.rotation
+            }
+            updateTextPreview()
+            refreshTextTracks()
+            saveCurrentProject()
+            dialog.dismiss()
+            showMessage("Transformasi diterapkan ke " + destination.size + " Text clip.")
+        }
+        dialog.show()
+        dialog.window?.apply {
+            setBackgroundDrawableResource(android.R.color.transparent)
+            setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(),
+                android.view.WindowManager.LayoutParams.WRAP_CONTENT)
+            setGravity(Gravity.CENTER)
+        }
+    }
+
     private fun updateToolMenu() {
 
         if (::videoSelectionOverlay.isInitialized) videoSelectionOverlay.invalidate()
@@ -6146,7 +6260,7 @@ class MainActivity : AppCompatActivity() {
             listOf(
                 "✎" to "Edit Text", "Aa" to "Font", "▣" to "Salin",
                 "●" to "Warna", "▤" to "Gaya", "✂" to "Potong",
-                "✧" to "Animasi", "◐" to "Opasitas", "⌫" to "Hapus",
+                "✧" to "Animasi", "◐" to "Opasitas", "⇧" to "MOVE", "⌫" to "Hapus",
                 "P̲T̲" to "Preset Text"
             )
         } else if (selectedOverlayVideoClipId != null) {
@@ -6303,6 +6417,7 @@ class MainActivity : AppCompatActivity() {
                     "Chroma Key" -> showOverlayChromaKeyDialog()
                     "Crop", "Selesai Crop" -> toggleOverlayCropMode()
                     "Edit Text" -> editSelectedText()
+                    "MOVE" -> selectedTextClip()?.let { showTextMovePopup(it) }
                     "Font" -> showTextFontPicker()
                     "Preset Text" -> showPresetTextPanel()
                     "Salin" -> {
