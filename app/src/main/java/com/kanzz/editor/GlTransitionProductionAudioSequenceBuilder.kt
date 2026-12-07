@@ -48,7 +48,8 @@ object GlTransitionProductionAudioSequenceBuilder {
 
     fun build(
         parts: List<GlTransitionProductionAudioPart>,
-        trailingGapMs: Long = 0L
+        trailingGapMs: Long = 0L,
+        masterVolume: Float = 1f
     ): EditedMediaItemSequence? {
         if (trailingGapMs < 0L) return null
         if (!isValidPlan(parts)) return null
@@ -67,14 +68,16 @@ object GlTransitionProductionAudioSequenceBuilder {
                 .build()
 
             val audioProcessors = buildList<AudioProcessor> {
-                if (abs(part.volume - 1f) > 0.001f) {
+                val effectiveVolume = (part.volume * masterVolume.coerceIn(0f, 2f))
+                    .coerceIn(0f, 4f)
+                if (abs(effectiveVolume - 1f) > 0.001f) {
                     val mixer = ChannelMixingAudioProcessor()
                     for (channelCount in 1..6) {
                         mixer.putChannelMixingMatrix(
                             ChannelMixingMatrix.createForConstantPower(
                                 channelCount,
                                 channelCount
-                            ).scaleBy(part.volume.coerceIn(0f, 2f))
+                            ).scaleBy(effectiveVolume)
                         )
                     }
                     add(mixer)
