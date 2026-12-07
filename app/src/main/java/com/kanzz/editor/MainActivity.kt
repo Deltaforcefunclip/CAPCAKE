@@ -5784,7 +5784,9 @@ class MainActivity : AppCompatActivity() {
                 uris.forEachIndexed { index, uri ->
                     if (cancelled.get()) throw InterruptedException("Dibatalkan")
                     speech[uri] = AutoCutSpeechAnalyzer.analyze(this, uri, sensitivity, cancelled) { p ->
-                        val total = (((index + p / 100f) / uris.size) * 100f).toInt().coerceIn(0, 99)
+                        val total = if (p < 12) p.coerceIn(0, 11) else
+                            (12f + ((index + (p - 12).coerceAtLeast(0) / 88f) / uris.size) * 88f)
+                                .toInt().coerceIn(12, 99)
                         handler.post {
                             if (autoCutRunning && !isFinishing && !isDestroyed) {
                                 bar.progress = total; percent.text = "$total%"
