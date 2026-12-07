@@ -24,7 +24,7 @@ internal object AutoCutSpeechAnalyzer {
 
     private const val SAMPLE_RATE = 16_000
     private const val WINDOW_SAMPLES = 15_600
-    private const val HOP_SAMPLES = 4_000
+    private const val HOP_SAMPLES = 1_600
     private const val MODEL_SHA256 = "4d8b4a53282dc83ef04e3e7dbc4fbc98082e34e44ed798e16c3a0cdd4c584faf"
     private const val MODEL_URL =
         "https://huggingface.co/litert-community/MediaPipe-AudioClassifier-YAMNet/resolve/main/yamnet.tflite?download=true"
@@ -307,7 +307,7 @@ internal object AutoCutSpeechAnalyzer {
         val merged = mutableListOf<Segment>()
         var current = sorted.first()
         for (next in sorted.drop(1)) {
-            if (next.startMs <= current.endMs + 120L) {
+            if (next.startMs <= current.endMs + 160L) {
                 current = Segment(current.startMs, max(current.endMs, next.endMs))
             } else {
                 merged.add(current)
