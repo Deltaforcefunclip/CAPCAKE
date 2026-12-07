@@ -5657,7 +5657,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(18), dp(8), dp(18), dp(8))
             setBackgroundColor(Color.rgb(18, 18, 18))
         }
-        var toleranceMs = 350
+        var toleranceMs = 180
         var sensitivity = 55
         fun addSlider(title: String, description: String, maxValue: Int, initial: Int,
                       valueText: (Int) -> String, changed: (Int) -> Unit) {
@@ -5819,7 +5819,7 @@ class MainActivity : AppCompatActivity() {
                         val merged = mutableListOf<AutoCutSpeechAnalyzer.Segment>()
                         ranges.forEach { range ->
                             val previous = merged.lastOrNull()
-                            if (previous != null && range.startMs <= previous.endMs + 180L) {
+                            if (previous != null && range.startMs <= previous.endMs + 100L) {
                                 merged[merged.lastIndex] = AutoCutSpeechAnalyzer.Segment(
                                     previous.startMs, maxOf(previous.endMs, range.endMs))
                             } else merged.add(range)
