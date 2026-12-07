@@ -1,0 +1,216 @@
+package com.kanzz.editor
+
+import android.content.Context
+import android.net.Uri
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import kotlin.math.min
+
+/**
+ * Whisper-small multilingual engine. Model stays outside the APK in app-private storage.
+ * The model ZIP format is intentionally compatible with AUTO-CAPTION-TEST backups.
+ */
+internal object AutoCaptionEngine {
+    data class Word(val text: String, val startMs: Long, val endMs: Long)
+
+    private val modelFiles = listOf("encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt")
+    private const val BASE_URL =
+        "https://huggingface.co/parismitaglobalsolutions/indicconformer-sherpa-onnx/resolve/main/whisper-multilingual-swift"
+
+    private fun modelDir(context: Context) =
+        File(context.filesDir, "models/whisper-multilingual-swift").apply { mkdirs() }
+
+    fun isModelReady(context: Context): Boolean =
+        modelFiles.all { File(modelDir(context), it).let { file -> file.isFile && file.length() > 0L } }
+
+    fun downloadModel(context: Context, onProgress: (Int) -> Unit) {
+        val dir = modelDir(context)
+        modelFiles.forEachIndexed { index, name ->
+            val target = File(dir, name)
+            if (target.isFile && target.length() > 0L) return@forEachIndexed
+            val temp = File(dir, "$name.part")
+            val connection = (URL("$BASE_URL/$name").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 20_000
+                readTimeout = 60_000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "CUPCAKE-AUTO-CAPTION")
+            }
+            try {
+                connection.connect()
+                check(connection.responseCode in 200..299) {
+                    "Unduhan model gagal (HTTP ${connection.responseCode}, $name)"
+                }
+                val total = connection.contentLengthLong
+                connection.inputStream.use { input ->
+                    temp.outputStream().buffered().use { output ->
+                        val buffer = ByteArray(256 * 1024)
+                        var received = 0L
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            received += count
+                            if (total > 0L) {
+                                val percent = ((index + received.toDouble() / total) / modelFiles.size * 100).toInt()
+                                onProgress(percent.coerceIn(0, 100))
+                            }
+                        }
+                    }
+                }
+                check(temp.length() > 0L) { "File model kosong: $name" }
+                if (target.exists()) target.delete()
+                check(temp.renameTo(target)) { "Gagal menyimpan file model: $name" }
+            } catch (error: Exception) {
+                temp.delete()
+                throw error
+            } finally {
+                connection.disconnect()
+            }
+        }
+        onProgress(100)
+    }
+
+    fun importBackup(context: Context, uri: Uri) {
+        val dir = modelDir(context)
+        val staging = File(dir, "import_staging").apply { deleteRecursively(); mkdirs() }
+        try {
+            context.contentResolver.openInputStream(uri).use { input ->
+                requireNotNull(input) { "File ZIP tidak dapat dibuka." }
+                ZipInputStream(input).use { zip ->
+                    while (true) {
+                        val entry = zip.nextEntry ?: break
+                        if (!entry.isDirectory && entry.name in modelFiles) {
+                            File(staging, entry.name).outputStream().use { output -> zip.copyTo(output) }
+                        }
+                        zip.closeEntry()
+                    }
+                }
+            }
+            modelFiles.forEach { name ->
+                val staged = File(staging, name)
+                check(staged.isFile && staged.length() > 0L) { "Cadangan model tidak lengkap: $name" }
+            }
+            modelFiles.forEach { name ->
+                val staged = File(staging, name)
+                val target = File(dir, name)
+                val temp = File(dir, "$name.import")
+                staged.copyTo(temp, overwrite = true)
+                if (target.exists()) target.delete()
+                check(temp.renameTo(target)) { "Gagal memasang file model: $name" }
+            }
+        } finally {
+            staging.deleteRecursively()
+        }
+    }
+
+    fun exportBackup(context: Context, uri: Uri) {
+        check(isModelReady(context)) { "Model belum lengkap." }
+        val output = context.contentResolver.openOutputStream(uri)
+            ?: error("Lokasi penyimpanan tidak dapat dibuka.")
+        ZipOutputStream(output).use { zip ->
+            zip.setLevel(1)
+            modelFiles.forEach { name ->
+                val file = File(modelDir(context), name)
+                zip.putNextEntry(ZipEntry(name))
+                file.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+        }
+    }
+
+    fun transcribe(context: Context, uri: Uri, onProgress: (Int) -> Unit): List<Word> {
+        check(isModelReady(context)) { "Model Whisper belum tersedia. Unduh atau impor cadangan model terlebih dahulu." }
+        onProgress(5)
+        val samples = AutoCaptionAudioInput.read16kMono(context, uri)
+        require(samples.isNotEmpty()) { "Audio kosong atau tidak dapat dibaca." }
+        onProgress(20)
+        val dir = modelDir(context)
+        val recognizer = OfflineRecognizer(
+            config = OfflineRecognizerConfig(
+                modelConfig = OfflineModelConfig(
+                    whisper = OfflineWhisperModelConfig(
+                        encoder = File(dir, "encoder.int8.onnx").absolutePath,
+                        decoder = File(dir, "decoder.int8.onnx").absolutePath,
+                        language = "id",
+                        task = "transcribe",
+                        enableTokenTimestamps = true
+                    ),
+                    tokens = File(dir, "tokens.txt").absolutePath,
+                    numThreads = 4,
+                    provider = "cpu",
+                    modelType = "whisper"
+                )
+            )
+        )
+        try {
+            val stream = recognizer.createStream()
+            stream.acceptWaveform(samples, 16_000)
+            onProgress(35)
+            recognizer.decode(stream)
+            onProgress(90)
+            val result = recognizer.getResult(stream)
+            val durationSec = samples.size / 16_000f
+            val words = groupWords(result.tokens, result.timestamps, result.durations, durationSec)
+            onProgress(100)
+            return words
+        } finally {
+            recognizer.release()
+        }
+    }
+
+    private fun groupWords(
+        tokens: Array<String>,
+        timestamps: FloatArray,
+        durations: FloatArray,
+        audioDurationSec: Float
+    ): List<Word> {
+        data class Part(var text: String, val start: Float, var measuredEnd: Float)
+        val grouped = mutableListOf<Part>()
+
+        tokens.forEachIndexed { index, raw ->
+            val normalized = raw.replace("▁", " ").replace("Ġ", " ").replace("Ċ", " ")
+            val startsWord = normalized.firstOrNull()?.isWhitespace() == true
+            val piece = normalized.trim()
+            if (piece.isEmpty()) return@forEachIndexed
+
+            val start = (timestamps.getOrNull(index) ?: 0f).coerceIn(0f, audioDurationSec)
+            val duration = durations.getOrNull(index) ?: 0f
+            val end = (start + duration).coerceIn(start, audioDurationSec)
+            val punctuationOnly = piece.all { !it.isLetterOrDigit() }
+            if (punctuationOnly) {
+                if (piece.all { it == '-' || it == '–' || it == '—' }) return@forEachIndexed
+                if (grouped.isNotEmpty()) grouped.last().text += piece
+                return@forEachIndexed
+            }
+            val clean = piece.trimEnd('-', '–', '—')
+            if (clean.isEmpty()) return@forEachIndexed
+            if (grouped.isEmpty() || startsWord) grouped.add(Part(clean, start, end))
+            else {
+                grouped.last().text += clean
+                grouped.last().measuredEnd = maxOf(grouped.last().measuredEnd, end)
+            }
+        }
+
+        return grouped.mapIndexedNotNull { index, word ->
+            val start = word.start.coerceIn(0f, audioDurationSec)
+            val nextStart = grouped.getOrNull(index + 1)?.start
+            val naturalEnd = when {
+                nextStart != null && nextStart > start + 0.02f -> nextStart
+                word.measuredEnd > start -> word.measuredEnd
+                else -> start + 0.30f
+            }
+            val end = min(naturalEnd, min(start + 0.85f, audioDurationSec))
+                .coerceAtLeast(min(audioDurationSec, start + 0.04f))
+            if (word.text.isBlank() || end <= start) null
+            else Word(word.text, (start * 1000f).toLong(), (end * 1000f).toLong())
+        }
+    }
+}
