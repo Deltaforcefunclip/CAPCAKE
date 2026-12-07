@@ -308,7 +308,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 canvas.drawPath(speaker, paint)
                 paint.style = Paint.Style.STROKE
-                paint.strokeWidth = dp(1.8f).toFloat()
+                paint.strokeWidth = dp(2).toFloat()
                 paint.strokeCap = Paint.Cap.ROUND
                 if (muteAudio) {
                     canvas.drawLine(cx + dp(5), cy - dp(7), cx + dp(12), cy + dp(7), paint)
@@ -3466,7 +3466,7 @@ class MainActivity : AppCompatActivity() {
         val mainAudioButton = createMainAudioToggleButton()
         timelineFrame.addView(
             mainAudioButton,
-            FrameLayout.LayoutParams(dp(30), dp(30), Gravity.START or Gravity.CENTER_VERTICAL)
+            FrameLayout.LayoutParams(dp(30), dp(30), Gravity.CENTER)
         )
         updateTimelineLayerLockPositions()
 
