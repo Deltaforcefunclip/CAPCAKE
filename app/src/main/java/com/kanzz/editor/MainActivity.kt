@@ -535,6 +535,9 @@ class MainActivity : AppCompatActivity() {
     private val redoStack = ArrayDeque<Triple<String, String, String>>()
 
     private val handler = Handler(Looper.getMainLooper())
+    private val autoCutExecutor = Executors.newSingleThreadExecutor()
+    private var autoCutRunning = false
+    private var autoCutCancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null
 
     private var playbackListener: Player.Listener? = null
 
@@ -5634,6 +5637,257 @@ class MainActivity : AppCompatActivity() {
         ).show()
     }
 
+
+    private fun autoCutLayerClipCount(): Int =
+        overlayVideoClips.size + textClipManager.clips.size +
+            effectClipManager.clips.size + audioClipManager.clips.size
+
+    private fun showAutoCutPopup() {
+        if (autoCutRunning) return
+        if (autoCutLayerClipCount() > 0) {
+            showMessage("AUTO CUT hanya dapat digunakan jika semua layer kosong.")
+            return
+        }
+        if (videoClipManager.clips.none { !it.isImage }) {
+            showMessage("Tidak ada clip video di timeline utama untuk dianalisis.")
+            return
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+            setBackgroundColor(Color.rgb(18, 18, 18))
+        }
+        var toleranceMs = 350
+        var sensitivity = 55
+        fun addSlider(title: String, description: String, maxValue: Int, initial: Int,
+                      valueText: (Int) -> String, changed: (Int) -> Unit) {
+            val heading = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            heading.addView(TextView(this).apply {
+                text = title; textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            val value = TextView(this).apply {
+                text = valueText(initial); textSize = 12f; setTextColor(green)
+            }
+            heading.addView(value)
+            content.addView(heading)
+            content.addView(TextView(this).apply {
+                text = description; textSize = 10f; setTextColor(Color.LTGRAY)
+                setPadding(0, dp(3), 0, 0)
+            })
+            content.addView(SeekBar(this).apply {
+                max = maxValue; progress = initial
+                progressTintList = android.content.res.ColorStateList.valueOf(green)
+                thumbTintList = android.content.res.ColorStateList.valueOf(green)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, p: Int, fromUser: Boolean) {
+                        value.text = valueText(p); changed(p)
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {}
+                })
+            }, LinearLayout.LayoutParams(-1, dp(42)))
+        }
+        addSlider("JARAK SEBELUM / SESUDAH BICARA",
+            "Durasi tambahan yang dipertahankan di sekitar ucapan.", 2000, toleranceMs,
+            { "$it ms" }) { toleranceMs = it }
+        addSlider("KEPEKAAN DETEKSI",
+            "Semakin tinggi, semakin mudah percakapan terdeteksi.", 100, sensitivity,
+            { "$it%" }) { sensitivity = it }
+
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("AUTO CUT").setView(content)
+            .setNegativeButton("BATAL", null).setPositiveButton("CUT NOW", null).create()
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(18, 18, 18)); setStroke(dp(1), Color.rgb(55, 55, 55))
+                cornerRadius = dp(12).toFloat()
+            })
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.LTGRAY)
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)?.apply {
+                setTextColor(green)
+                setOnClickListener {
+                    if (autoCutLayerClipCount() > 0) {
+                        dialog.dismiss(); showMessage("AUTO CUT dibatalkan karena terdapat clip di layer.")
+                    } else {
+                        dialog.dismiss(); startAutoCut(toleranceMs.toLong(), sensitivity)
+                    }
+                }
+            }
+            dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.90f).toInt(),
+                android.view.WindowManager.LayoutParams.WRAP_CONTENT)
+        }
+        dialog.show()
+    }
+
+    private fun startAutoCut(toleranceMs: Long, sensitivity: Int) {
+        if (autoCutRunning || autoCutLayerClipCount() > 0) {
+            showMessage("Kosongkan semua layer sebelum menjalankan AUTO CUT."); return
+        }
+        val sourceClips = videoClipManager.clips.map { it.copy() }
+        val videos = sourceClips.filter { !it.isImage }
+        if (videos.isEmpty()) { showMessage("Tidak ada video untuk dianalisis."); return }
+
+        autoCutRunning = true
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        autoCutCancelFlag = cancelled
+        player.pause()
+        player.playWhenReady = false
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(12))
+            setBackgroundColor(Color.rgb(18, 18, 18))
+        }
+        val status = TextView(this).apply {
+            text = "Menyiapkan deteksi suara manusia..."; textSize = 13f; setTextColor(Color.WHITE)
+        }
+        val percent = TextView(this).apply {
+            text = "0%"; textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+            setTextColor(green); gravity = Gravity.END
+        }
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100; progress = 0
+            progressTintList = android.content.res.ColorStateList.valueOf(green)
+        }
+        val cancel = TextView(this).apply {
+            text = "BATALKAN"; gravity = Gravity.CENTER; textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+            setPadding(dp(12), dp(12), dp(12), dp(8))
+            setOnClickListener {
+                cancelled.set(true); text = "MEMBATALKAN..."; isEnabled = false; alpha = 0.6f
+            }
+        }
+        box.addView(status)
+        box.addView(percent, LinearLayout.LayoutParams(-1, dp(28)))
+        box.addView(bar, LinearLayout.LayoutParams(-1, dp(8)))
+        box.addView(cancel, LinearLayout.LayoutParams(-1, dp(48)))
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this).setView(box).create()
+        dialog.setCancelable(false); dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(18, 18, 18)); setStroke(dp(1), Color.rgb(55, 55, 55))
+                cornerRadius = dp(12).toFloat()
+            })
+            dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.86f).toInt(),
+                android.view.WindowManager.LayoutParams.WRAP_CONTENT)
+        }
+        dialog.show()
+
+        autoCutExecutor.execute {
+            try {
+                val uris = videos.map { it.sourceUri }.distinct()
+                val speech = linkedMapOf<String, List<AutoCutSpeechAnalyzer.Segment>>()
+                uris.forEachIndexed { index, uri ->
+                    if (cancelled.get()) throw InterruptedException("Dibatalkan")
+                    speech[uri] = AutoCutSpeechAnalyzer.analyze(this, uri, sensitivity, cancelled) { p ->
+                        val total = (((index + p / 100f) / uris.size) * 100f).toInt().coerceIn(0, 99)
+                        handler.post {
+                            if (autoCutRunning && !isFinishing && !isDestroyed) {
+                                bar.progress = total; percent.text = "$total%"
+                                status.text = "Menganalisis suara manusia • ${index + 1}/${uris.size}"
+                            }
+                        }
+                    }
+                }
+                if (cancelled.get()) throw InterruptedException("Dibatalkan")
+
+                val resultClips = mutableListOf<VideoClip>()
+                val firstId = mutableMapOf<String, String>()
+                val lastId = mutableMapOf<String, String>()
+                var kept = 0
+                sourceClips.forEach { clip ->
+                    if (clip.isImage) {
+                        resultClips.add(clip)
+                        firstId[clip.id] = clip.id; lastId[clip.id] = clip.id
+                    } else {
+                        val detected = speech[clip.sourceUri].orEmpty()
+                        val ranges = detected.mapNotNull { segment ->
+                            val a = maxOf(segment.startMs, clip.sourceStartMs)
+                            val b = minOf(segment.endMs, clip.sourceEndMs)
+                            if (b <= a) null else {
+                                val start = (a - clip.sourceStartMs - toleranceMs).coerceAtLeast(0L)
+                                val end = (b - clip.sourceStartMs + toleranceMs).coerceAtMost(clip.durationMs)
+                                if (end - start < 280L) null else AutoCutSpeechAnalyzer.Segment(start, end)
+                            }
+                        }.sortedBy { it.startMs }
+                        val merged = mutableListOf<AutoCutSpeechAnalyzer.Segment>()
+                        ranges.forEach { range ->
+                            val previous = merged.lastOrNull()
+                            if (previous != null && range.startMs <= previous.endMs + 180L) {
+                                merged[merged.lastIndex] = AutoCutSpeechAnalyzer.Segment(
+                                    previous.startMs, maxOf(previous.endMs, range.endMs))
+                            } else merged.add(range)
+                        }
+                        val generated = mutableListOf<VideoClip>()
+                        merged.forEach { range ->
+                            val duration = range.endMs - range.startMs
+                            if (duration >= 280L) {
+                                generated.add(clip.copy(
+                                    id = java.util.UUID.randomUUID().toString(),
+                                    sourceStartMs = clip.sourceStartMs + range.startMs,
+                                    durationMs = duration
+                                ))
+                            }
+                        }
+                        resultClips.addAll(generated)
+                        if (generated.isNotEmpty()) {
+                            firstId[clip.id] = generated.first().id
+                            lastId[clip.id] = generated.last().id
+                            kept += generated.size
+                        }
+                    }
+                }
+                if (cancelled.get()) throw InterruptedException("Dibatalkan")
+                if (kept == 0) {
+                    handler.post {
+                        dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null
+                        showMessage("Tidak ditemukan percakapan manusia. Timeline tidak diubah.")
+                    }
+                    return@execute
+                }
+                val transitions = videoClipManager.transitions.mapNotNull { old ->
+                    val left = lastId[old.leftClipId] ?: return@mapNotNull null
+                    val right = firstId[old.rightClipId] ?: return@mapNotNull null
+                    old.copy(leftClipId = left, rightClipId = right)
+                }
+                handler.post {
+                    if (cancelled.get() || isFinishing || isDestroyed) {
+                        dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null
+                        return@post
+                    }
+                    bar.progress = 100; percent.text = "100%"; status.text = "Menerapkan hasil pemotongan..."
+                    pushUndoSnapshot()
+                    videoClipManager.clips.clear()
+                    videoClipManager.clips.addAll(resultClips)
+                    videoClipManager.transitions.clear()
+                    videoClipManager.transitions.addAll(transitions)
+                    videoClipManager.recalculateTimeline()
+                    selectedVideoClipId = videoClipManager.clips.firstOrNull { !it.isImage }?.id
+                        ?: videoClipManager.clips.firstOrNull()?.id
+                    selectedAudioClipId = null; videoSelected = false
+                    if (::timeline.isInitialized) timeline.selectClip(selectedVideoClipId)
+                    val target = timelineController.positionMs.coerceIn(0L, projectDurationMs())
+                    refreshEditedPreview(target)
+                    saveCurrentProject(); updateToolMenu()
+                    dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null
+                    showMessage("AUTO CUT selesai. $kept bagian percakapan dipertahankan.")
+                }
+            } catch (error: Exception) {
+                val wasCancelled = cancelled.get() || error is InterruptedException
+                handler.post {
+                    dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null
+                    if (!isFinishing && !isDestroyed && !wasCancelled) {
+                        showMessage("AUTO CUT gagal: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
+    }
+
     private fun updateToolMenu() {
 
         if (::videoSelectionOverlay.isInitialized) videoSelectionOverlay.invalidate()
@@ -5721,7 +5975,7 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        names.forEach { pair ->
+        (names + ("✂" to "AUTO CUT")).forEach { pair ->
 
             val item = createToolItem(pair.first, pair.second)
             if (pair.second == "Normalisasi") item.tag = "tool:Normalisasi"
@@ -5729,6 +5983,8 @@ class MainActivity : AppCompatActivity() {
             item.setOnClickListener {
 
                 when (pair.second) {
+
+                    "AUTO CUT" -> showAutoCutPopup()
 
                     "Potong" -> {
                         if (selectedOverlayVideoClipId != null) {
