@@ -11725,7 +11725,12 @@ class MainActivity : AppCompatActivity() {
         // Layer dapat diperpanjang setelah durasi video utama ditetapkan.
         // Sinkronkan batas controller sebelum membaca/menampilkan posisi playhead.
         timelineController.setDuration(projectDurationMs())
-        val position = if (timelineController.shouldHoldPlayheadForLayerDrag()) {
+        // Ketika player utama sedang playback, clock playback harus selalu menjadi
+        // sumber posisi. Flag drag/trim yang tertinggal tidak boleh membekukan playhead.
+        val playbackActive = player.isPlaying || player.playWhenReady
+        val position = if (playbackActive) {
+            currentTimelinePosition().coerceIn(0L, projectDurationMs())
+        } else if (timelineController.shouldHoldPlayheadForLayerDrag()) {
             timelineController.positionMs.coerceIn(0L, projectDurationMs())
         } else if (isRefreshingEditedPreview || dedicatedScrubProxyActive) {
             // Saat paused, playhead mengikuti posisi proxy, bukan player utama.
@@ -11733,7 +11738,7 @@ class MainActivity : AppCompatActivity() {
         } else if (isTimelineScrubbing) {
             pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
         } else {
-            currentTimelinePosition()
+            currentTimelinePosition().coerceIn(0L, projectDurationMs())
         }
         val duration = projectDurationMs().coerceAtLeast(
             if (videoClipManager.clips.isEmpty()) player.duration.coerceAtLeast(0L) else 0L
@@ -11743,9 +11748,8 @@ class MainActivity : AppCompatActivity() {
             "${format(position)} / ${format(duration)}"
 
         if (::timeline.isInitialized) {
-            if (player.isPlaying || player.playWhenReady) {
-                // Playback adalah pemilik posisi saat video berjalan. Jangan biarkan
-                // flag gesture yang tertinggal setelah ACTION_UP membekukan auto-scroll.
+            if (playbackActive) {
+                // Playback mengambil alih penuh dari gesture/trim sebelumnya.
                 timeline.updatePositionFromPlayback(position)
             } else {
                 timeline.updatePositionFromPlayer(position)
@@ -14510,11 +14514,9 @@ class TimelineView(
      * scrub/trim lama setelah ACTION_UP tidak boleh menghentikan auto-scroll.
      */
     fun updatePositionFromPlayback(value: Long) {
-        // Saat playback dimulai, auto-scroll harus mengambil alih dari mode trim.
-        // trimAutoScrollActive dapat tertinggal setelah gesture trim selesai dan
-        // tidak boleh membekukan viewport selama video sedang diputar.
-        if (pointerDown || isNavigatingToClip || controller.shouldHoldPlayheadForLayerDrag()) return
-
+        // Playback adalah pemilik tunggal playhead selama player berjalan.
+        // Abaikan flag pointer/trim/navigasi yang mungkin tertinggal dari gesture
+        // sebelumnya; flag tersebut hanya relevan ketika playback sedang berhenti.
         controller.setPosition(value)
         postInvalidateOnAnimation()
     }
