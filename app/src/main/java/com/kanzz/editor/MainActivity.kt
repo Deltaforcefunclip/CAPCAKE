@@ -2243,7 +2243,7 @@ class MainActivity : AppCompatActivity() {
         } ?: "Audio"
 
         val clip = AudioClip(
-            startTimeMs = currentTimelinePosition().coerceIn(0L, projectDurationMs()),
+            startTimeMs = layerInsertionPositionMs(),
             durationMs = durationMs,
             filePath = uri.toString(),
             sourceStartMs = 0L,
@@ -4488,6 +4488,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
+     * Posisi acuan saat membuat clip baru di layer.
+     * Dalam mode Proxy Ekstrem, player utama sengaja tidak mengikuti scrub;
+     * karena itu currentTimelinePosition() dapat mengembalikan posisi lama.
+     * Selama gesture gunakan target scrub terbaru, setelahnya gunakan posisi
+     * controller yang menjadi sumber waktu timeline saat Proxy aktif.
+     */
+    private fun layerInsertionPositionMs(): Long {
+        val position = when {
+            isTimelineScrubbing || scrubFinishing -> pendingScrubPositionMs
+            dedicatedScrubProxyActive -> timelineController.positionMs
+            else -> currentTimelinePosition()
+        }
+        return position.coerceIn(0L, projectDurationMs())
+    }
+
+    /**
      * Navigasi pemilihan clip untuk SEMUA layer memakai satu controller timeline.
      * Seek player hanya dilakukan sekali setelah animasi selesai agar pemilihan clip
      * tidak memicu rangkaian seek/decoder restart seperti gesture scrubbing.
@@ -6361,7 +6377,7 @@ class MainActivity : AppCompatActivity() {
             pushUndoSnapshot()
             val clip = EffectClip(
                 effectName = chosen,
-                startTimeMs = currentTimelinePosition(),
+                startTimeMs = layerInsertionPositionMs(),
                 durationMs = 2000L,
                 intensity = if (chosen == "Black & White") 1f else if (chosen == "Jantung Bergetar") 0.95f else 0.65f,
                 glowSpread = if (chosen == "Jantung Bergetar") 0.35f else 0.35f,
@@ -8703,7 +8719,7 @@ class MainActivity : AppCompatActivity() {
         val name = runCatching { uri.lastPathSegment?.substringAfterLast("/") }.getOrNull()?.takeIf { it.isNotBlank() }
             ?: if (isImage) "Overlay Image" else "Overlay Video"
         val dimensions = readOverlayVideoDimensions(uri, isImage)
-        val startTime = timelineController.positionMs.coerceAtLeast(0L)
+        val startTime = layerInsertionPositionMs()
         val availableTrack = findAvailableOverlayTrack(
             overlayVideoClips, startTime, duration, maxTrackIndex = 31
         )
@@ -9135,7 +9151,7 @@ class MainActivity : AppCompatActivity() {
                         pushUndoSnapshot()
                         val clip = TextClip(
                             text = presetText,
-                            startTimeMs = currentTimelinePosition(),
+                            startTimeMs = layerInsertionPositionMs(),
                             durationMs = 2000L
                         ).apply {
                             color = preset.optInt("color", Color.WHITE)
@@ -9206,7 +9222,7 @@ class MainActivity : AppCompatActivity() {
             val value = input.text.toString().trim()
             if (value.isNotEmpty()) {
                 pushUndoSnapshot()
-                val clip = TextClip(text = value, startTimeMs = currentTimelinePosition(), durationMs = 2000L)
+                val clip = TextClip(text = value, startTimeMs = layerInsertionPositionMs(), durationMs = 2000L)
                 textClipManager.add(clip)
                 selectedTextClipId = null
                 activeLayerGroup = "TEXT"
