@@ -23,7 +23,9 @@ class AudioTrackView(
     private val onClipTrimStart: (AudioClip) -> Unit,
     private val onClipTrimFinish: (AudioClip) -> Unit,
     private val onTimelineScrolled: (Long) -> Unit,
-    private val onClipDropped: (AudioClip, Float) -> Unit
+    private val onClipDropped: (AudioClip, Float) -> Unit,
+    private val onClipTapped: (AudioClip) -> Unit = {},
+    private val mainVideoSnapTargets: () -> List<Long> = { emptyList() }
 ) : View(context) {
     private val density = resources.displayMetrics.density
     private val handler = Handler(Looper.getMainLooper())
@@ -61,12 +63,33 @@ class AudioTrackView(
     private var originDurationMs = 0L
     private var originSourceStartMs = 0L
     private var trimUndoStarted = false
+    private var trimOriginOffsetPx = 0f
+    private val trimAutoScroller = TimelineEdgeAutoScroller(this, controller, onScrolled = { _ -> invalidate() })
+    private val clipDragController = ClipDragController()
+    private val dragAutoScroller = TimelineEdgeAutoScroller(this, controller, replayTouchMoves = false, onScrolled = { fingerX ->
+        val clip = touchedClip
+        if (longPressTriggered && clip != null && controller.pixelsPerMs > 0f && !verticalFloatingActive) {
+            val rawStart = clipDragController.proposedStartMs(fingerX, controller.offsetPx, controller.pixelsPerMs)
+            val snap = snapTime(clip, rawStart)
+            val candidate = if (snap.snapped && !hasCollision(clip, snap.timeMs)) snap.timeMs else rawStart
+            if (!hasCollision(clip, candidate)) {
+                clip.startTimeMs = candidate
+                snapGuideTimeMs = if (snap.snapped && candidate == snap.timeMs) snap.targetTimeMs else null
+                lastAppliedStartMs = candidate
+                onClipMoved()
+            }
+        }
+        invalidate()
+    })
+    private var dragOriginOffsetPx = 0f
     private var lastTouchX = 0f
     private var downX = 0f
     private var downY = 0f
     private var dragOriginX = 0f
     private var dragOriginTimeMs = 0L
     private var longPressTriggered = false
+    private var verticalFloatingActive = false
+    private var floatingClip: TimelineFloatingClip? = null
     private var isScrollingTimeline = false
     private var snapGuideTimeMs: Long? = null
     private var panVelocityTracker: VelocityTracker? = null
@@ -111,8 +134,11 @@ class AudioTrackView(
     private val longPressRunnable = Runnable {
         touchedClip?.let { clip ->
             longPressTriggered = true
+            controller.beginLayerClipDrag()
             dragOriginX = downX
             dragOriginTimeMs = clip.startTimeMs
+            dragOriginOffsetPx = controller.offsetPx
+            clipDragController.begin(clip.startTimeMs, downX, controller.offsetPx)
             lastAppliedStartMs = clip.startTimeMs
             parent?.requestDisallowInterceptTouchEvent(true)
             invalidate()
@@ -143,25 +169,75 @@ class AudioTrackView(
             val endX = controller.timeToX(clip.endTimeMs)
             if (endX < 0f || startX > width.toFloat()) return@forEach
             val rect = RectF(startX, 3f * density, endX.coerceAtLeast(startX + 4f), height - 3f * density)
+            if (verticalFloatingActive && touchedClip?.id == clip.id) return@forEach
             canvas.drawRoundRect(rect, 4f * density, 4f * density, clipPaint)
 
             val waveform = waveforms[clip.id]
             if (waveform != null && waveform.isNotEmpty()) {
-                val centerY = rect.centerY()
-                val halfHeight = (rect.height() * 0.40f).coerceAtLeast(2f * density)
-                val step = (rect.width() / waveform.size).coerceAtLeast(1f)
+                // Render one continuous filled envelope (CapCut-style), not
+                // individual rounded bars whose thickness changes with clip width.
+                // The fixed sample array is mapped proportionally across the clip,
+                // so short and long clips keep the same waveform visual language.
+                val baselineY = rect.bottom - 3f * density
+                val maxWaveHeight = (rect.height() * 0.52f).coerceAtLeast(2f * density)
+                // Waveform disimpan untuk seluruh sumber audio. Trim hanya mengubah
+                // rentang sumber yang terlihat, bukan merentangkan ulang bentuk gelombang.
+                val sourceDuration = clip.sourceDurationMs.coerceAtLeast(1L)
+                val speed = clip.speed.coerceIn(0.25f, 4f)
+                val sourceStart = clip.sourceStartMs.coerceIn(0L, sourceDuration)
+                val sourceEnd = (sourceStart + (clip.durationMs * speed).toLong())
+                    .coerceIn(sourceStart, sourceDuration)
+                val lastSample = waveform.lastIndex.coerceAtLeast(1)
+                val firstIndex = ((sourceStart.toDouble() / sourceDuration) * lastSample)
+                    .toInt().coerceIn(0, waveform.lastIndex)
+                val lastIndex = kotlin.math.ceil(
+                    (sourceEnd.toDouble() / sourceDuration) * lastSample
+                ).toInt().coerceIn(firstIndex, waveform.lastIndex)
+                val waveformPath = android.graphics.Path().apply {
+                    moveTo(rect.left, baselineY)
+                    if (lastIndex >= firstIndex) {
+                        for (index in firstIndex..lastIndex) {
+                            val fraction = if (lastIndex == firstIndex) 0f else
+                                (index - firstIndex).toFloat() / (lastIndex - firstIndex).toFloat()
+                            val x = rect.left + rect.width() * fraction
+                            val normalized = waveform[index].coerceIn(0f, 1f)
+                            val y = baselineY - normalized * maxWaveHeight
+                            lineTo(x, y)
+                        }
+                    }
+                    lineTo(rect.right, baselineY)
+                    close()
+                }
                 val wavePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = 0xFFFFFFFF.toInt()
-                    strokeWidth = maxOf(1f * density, step * 0.55f)
-                    strokeCap = Paint.Cap.ROUND
+                    style = Paint.Style.FILL
                 }
-                waveform.forEachIndexed { index, amplitude ->
-                    val x = rect.left + index * step + step / 2f
-                    if (x in rect.left..rect.right) {
-                        val h = amplitude.coerceIn(0.04f, 1f) * halfHeight
-                        canvas.drawLine(x, centerY, x, centerY - h, wavePaint)
-                    }
-                }
+                canvas.drawPath(waveformPath, wavePaint)
+            }
+
+            // Visual fade handles: shaded wedges show the exact fade duration on the clip.
+            val fadePaint = Paint(Paint.ANTI_ALIAS_FLAG)
+            val fadeInWidth = (rect.width() * clip.fadeInMs.toFloat() /
+                clip.durationMs.coerceAtLeast(1L)).coerceIn(0f, rect.width())
+            val fadeOutWidth = (rect.width() * clip.fadeOutMs.toFloat() /
+                clip.durationMs.coerceAtLeast(1L)).coerceIn(0f, rect.width())
+            if (fadeInWidth > 0f) {
+                fadePaint.shader = android.graphics.LinearGradient(
+                    rect.left, 0f, rect.left + fadeInWidth, 0f,
+                    0xE6000806.toInt(), 0x00002018,
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(rect.left, rect.top, rect.left + fadeInWidth, rect.bottom, fadePaint)
+                fadePaint.shader = null
+            }
+            if (fadeOutWidth > 0f) {
+                fadePaint.shader = android.graphics.LinearGradient(
+                    rect.right - fadeOutWidth, 0f, rect.right, 0f,
+                    0x00002018, 0xE6000806.toInt(),
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                canvas.drawRect(rect.right - fadeOutWidth, rect.top, rect.right, rect.bottom, fadePaint)
+                fadePaint.shader = null
             }
 
             if (clip.id == selectedClipId) {
@@ -201,7 +277,7 @@ class AudioTrackView(
         }
 
         // Garis magnetik muncul saat awal/ujung audio tepat sejajar dengan target.
-        snapGuideTimeMs?.let { timeMs ->
+        if (!verticalFloatingActive) snapGuideTimeMs?.let { timeMs ->
             val x = controller.timeToX(timeMs)
             if (x in 0f..width.toFloat()) {
                 canvas.drawLine(x, 0f, x, height.toFloat(), snapGuidePaint)
@@ -237,7 +313,8 @@ class AudioTrackView(
             movingClipId = clip.id,
             state = snapState,
             pixelsPerMs = controller.pixelsPerMs,
-            tolerancePx = 10f * density
+            tolerancePx = 10f * density,
+            extraMarkers = mainVideoSnapTargets().map { TimelineMarker(it, "MAIN_VIDEO") }
         )
     }
 
@@ -249,7 +326,7 @@ class AudioTrackView(
                 panVelocityTracker?.recycle()
                 panVelocityTracker = VelocityTracker.obtain().also { it.addMovement(event) }
                 downX = event.x
-                downY = event.y
+                downY = event.rawY
                 lastTouchX = event.x
                 longPressTriggered = false
                 isScrollingTimeline = false
@@ -262,6 +339,7 @@ class AudioTrackView(
                     originStartMs = clip.startTimeMs
                     originDurationMs = clip.durationMs
                     originSourceStartMs = clip.sourceStartMs
+                    trimOriginOffsetPx = controller.offsetPx
                     val left = controller.timeToX(clip.startTimeMs)
                     val right = controller.timeToX(clip.endTimeMs)
                     val edge = 26f * density
@@ -283,16 +361,27 @@ class AudioTrackView(
                 val trimClip = touchedClip
                 if (trimClip != null && (gestureMode == 2 || gestureMode == 3)) {
                     if (controller.pixelsPerMs <= 0f) return true
-                    val deltaMs = ((event.x - downX) / controller.pixelsPerMs).toLong()
+                    trimAutoScroller.update(event.x, event.y, event.downTime)
+                    val deltaMs = ((event.x - downX + controller.offsetPx - trimOriginOffsetPx) / controller.pixelsPerMs).toLong()
                     if (deltaMs != 0L && !trimUndoStarted) {
                         trimUndoStarted = true
                         onClipTrimStart(trimClip)
                     }
                     if (gestureMode == 2) {
-                        val minStart = (originStartMs - originSourceStartMs).coerceAtLeast(0L)
-                        val proposedStart = (originStartMs + deltaMs)
-                            .coerceIn(minStart, originStartMs + originDurationMs - 100L)
-                        val proposedSourceStart = originSourceStartMs + (proposedStart - originStartMs)
+                        val speed = trimClip.speed.coerceIn(0.25f, 4f)
+                        val minStart = (originStartMs -
+                            (originSourceStartMs / speed).toLong()).coerceAtLeast(0L)
+                        val previousBoundary = lane.clips.asSequence()
+                            .filter { it.id != trimClip.id && it.endTimeMs <= originStartMs }
+                            .maxOfOrNull { it.endTimeMs } ?: 0L
+                        val lowerBound = maxOf(minStart, previousBoundary)
+                        val rawStart = (originStartMs + deltaMs)
+                            .coerceIn(lowerBound, originStartMs + originDurationMs - 100L)
+                        val snap = TrimSnapEngine.snap(rawStart, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
+                        val proposedStart = snap.timeMs.coerceIn(lowerBound, originStartMs + originDurationMs - 100L)
+                        snapGuideTimeMs = snap.targetTimeMs
+                        val proposedSourceStart = (originSourceStartMs +
+                            ((proposedStart - originStartMs) * speed).toLong()).coerceAtLeast(0L)
                         val proposedDuration = originStartMs + originDurationMs - proposedStart
                         val overlaps = lane.clips.any { other ->
                             other.id != trimClip.id &&
@@ -305,10 +394,18 @@ class AudioTrackView(
                             trimClip.durationMs = proposedDuration
                         }
                     } else {
-                        val maxDuration = (trimClip.sourceDurationMs - originSourceStartMs)
-                            .coerceAtLeast(100L)
-                        val proposedDuration = (originDurationMs + deltaMs).coerceIn(100L, maxDuration)
-                        val proposedEnd = originStartMs + proposedDuration
+                        val speed = trimClip.speed.coerceIn(0.25f, 4f)
+                        val maxDuration = ((trimClip.sourceDurationMs - originSourceStartMs)
+                            .coerceAtLeast(0L) / speed).toLong().coerceAtLeast(100L)
+                        val nextBoundary = lane.clips.asSequence()
+                            .filter { it.id != trimClip.id && it.startTimeMs >= originStartMs + originDurationMs }
+                            .minOfOrNull { it.startTimeMs } ?: Long.MAX_VALUE
+                        val maxEnd = minOf(originStartMs + maxDuration, nextBoundary)
+                        val rawEnd = (originStartMs + originDurationMs + deltaMs)
+                        val snap = TrimSnapEngine.snap(rawEnd, controller.positionMs, mainVideoSnapTargets(), controller.pixelsPerMs, 10f * density)
+                        val proposedEnd = snap.timeMs.coerceIn(originStartMs + 100L, maxEnd.coerceAtLeast(originStartMs + 100L))
+                        snapGuideTimeMs = snap.targetTimeMs
+                        val proposedDuration = proposedEnd - originStartMs
                         val overlaps = lane.clips.any { other ->
                             other.id != trimClip.id &&
                                 originStartMs < other.endTimeMs &&
@@ -338,20 +435,40 @@ class AudioTrackView(
 
                 val clip = touchedClip ?: return true
                 if (controller.pixelsPerMs <= 0f) return true
+                dragAutoScroller.update(event.x, event.y, event.downTime)
 
                 // Posisi dihitung dari titik awal gesture, bukan akumulasi delta.
                 // Ini mencegah gerakan tersendat setelah jari tertahan collision.
-                val deltaMs = ((event.x - dragOriginX) / controller.pixelsPerMs).toLong()
-                val rawProposed = (dragOriginTimeMs + deltaMs).coerceAtLeast(0L)
+                val horizontalEdgeZone = event.x <= 44f * density || event.x >= width - 44f * density
+                if (horizontalEdgeZone && verticalFloatingActive) {
+                    floatingClip?.remove()
+                    floatingClip = null
+                    verticalFloatingActive = false
+                }
+                val verticalDelta = event.rawY - downY
+                val horizontalDelta = event.x - downX
+                if (!horizontalEdgeZone && !verticalFloatingActive && abs(verticalDelta) >= 14f * density &&
+                    abs(verticalDelta) > abs(horizontalDelta) * 0.65f
+                ) {
+                    verticalFloatingActive = true
+                    floatingClip = TimelineFloatingClip(
+                        this,
+                        (clip.durationMs * controller.pixelsPerMs).coerceAtLeast(24f * density),
+                        (height - 6f * density).coerceAtLeast(18f * density),
+                        (downX - controller.timeToX(clip.startTimeMs)).coerceAtLeast(0f),
+                        0xFF168B65.toInt(), clip.name
+                    )
+                }
+                val rawProposed = clipDragController.proposedStartMs(event.x, controller.offsetPx, controller.pixelsPerMs)
                 val snapped = snapTime(clip, rawProposed)
                 val snappedStart = snapped.timeMs.coerceAtLeast(0L)
 
-                val useSnap = snapped.snapped && !hasCollision(clip, snappedStart)
+                val useSnap = snapped.snapped && (verticalFloatingActive || !hasCollision(clip, snappedStart))
                 val finalStart = if (useSnap) snappedStart else rawProposed
-                val finalStartSafe = if (!hasCollision(clip, finalStart)) {
+                val finalStartSafe = if (verticalFloatingActive || !hasCollision(clip, finalStart)) {
                     finalStart
                 } else {
-                    // Tetap tahan di posisi valid terakhir saat bertemu klip lain.
+                    // Drag horizontal biasa tetap berhenti di posisi valid terakhir.
                     clip.startTimeMs
                 }
 
@@ -359,17 +476,21 @@ class AudioTrackView(
                     snapped.targetTimeMs
                 } else null
 
-                if (finalStartSafe != clip.startTimeMs && !hasCollision(clip, finalStartSafe)) {
+                if (finalStartSafe != clip.startTimeMs && (verticalFloatingActive || !hasCollision(clip, finalStartSafe))) {
                     clip.startTimeMs = finalStartSafe
                     lastAppliedStartMs = finalStartSafe
                     onClipMoved()
                 }
+                if (verticalFloatingActive) floatingClip?.updateAtTimelineX(this, controller.timeToX(clip.startTimeMs), event.rawY)
                 lastTouchX = event.x
                 invalidate()
                 return true
             }
 
             MotionEvent.ACTION_UP -> {
+                val preserveDragViewport = longPressTriggered
+                trimAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
+                dragAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
                 panVelocityTracker?.addMovement(event)
                 handler.removeCallbacks(longPressRunnable)
                 if (isScrollingTimeline) {
@@ -380,13 +501,30 @@ class AudioTrackView(
                 panVelocityTracker = null
                 parent?.requestDisallowInterceptTouchEvent(false)
                 if (longPressTriggered) {
+                    floatingClip?.remove(); floatingClip = null
                     touchedClip?.let { onClipDropped(it, event.rawY) }
+                    controller.endLayerClipDrag()
                 }
                 if (trimUndoStarted) {
-                    touchedClip?.let { onClipTrimFinish(it) }
+                    touchedClip?.let { clip ->
+                        val target = if (gestureMode == 2) clip.startTimeMs else clip.endTimeMs
+                        controller.positionMs = target
+                        controller.centerPlayhead()
+                        onTimelineScrolled(target)
+                        onClipTrimFinish(clip)
+                    }
                 }
+                val tappedClip = touchedClip
+                val isCleanTap = tappedClip != null && !isScrollingTimeline &&
+                    !longPressTriggered && !trimUndoStarted &&
+                    abs(event.x - downX) <= 8f * density
+                if (isCleanTap) tappedClip?.let { onClipTapped(it) }
                 isScrollingTimeline = false
+                if (longPressTriggered) controller.endLayerClipDrag()
                 longPressTriggered = false
+                clipDragController.reset()
+                verticalFloatingActive = false
+                floatingClip?.remove(); floatingClip = null
                 touchedClip = null
                 gestureMode = 0
                 trimUndoStarted = false
@@ -397,13 +535,20 @@ class AudioTrackView(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                val preserveDragViewport = longPressTriggered
+                trimAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
+                dragAutoScroller.stop(preserveScrollPosition = preserveDragViewport)
                 panFlingAnimator?.cancel()
                 panFlingAnimator = null
                 panVelocityTracker?.recycle()
                 panVelocityTracker = null
                 handler.removeCallbacks(longPressRunnable)
                 isScrollingTimeline = false
+                if (longPressTriggered) controller.endLayerClipDrag()
                 longPressTriggered = false
+                clipDragController.reset()
+                verticalFloatingActive = false
+                floatingClip?.remove(); floatingClip = null
                 parent?.requestDisallowInterceptTouchEvent(false)
                 touchedClip = null
                 gestureMode = 0

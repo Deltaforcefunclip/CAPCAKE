@@ -117,10 +117,12 @@ data class VideoClip(
     var transformX: Float = 0f,
     var transformY: Float = 0f,
     var colorGrading: ColorGrading = ColorGrading(),
-    var motionBlurIntensity: Float = 0f,
-    var motionBlurBlend: Float = 0.65f,
-    var motionBlurDirection: Int = 0,
-    var motionBlurTimes: Int = 4
+    var zoomInDurationMs: Long = 0L,
+    var zoomOutDurationMs: Long = 0L,
+    var zoomInMode: Int = 0,
+    var zoomOutMode: Int = 0,
+    /** True for a still image on the main timeline. */
+    var isImage: Boolean = false
 ) {
     // Durasi pada timeline mengikuti kecepatan: 0.5x membuat klip 2 kali lebih panjang.
     val timelineDurationMs: Long
@@ -134,7 +136,11 @@ data class VideoTransition(
     val leftClipId: String,
     val rightClipId: String,
     var type: Type = Type.NONE,
-    var durationMs: Long = 500L
+    var durationMs: Long = 500L,
+    /** GL Transitions catalog identifier; empty keeps legacy transition behavior. */
+    var glTransitionName: String = "",
+    /** JSON object containing shader parameter values for this transition. */
+    var parametersJson: String = "{}"
 ) {
     enum class Type {
         NONE, FADE, DISSOLVE, WIPE_LEFT, WIPE_RIGHT, PULL_IN
@@ -177,12 +183,16 @@ class VideoClipManager {
         val firstDuration = (timelineOffset * original.speed).toLong()
             .coerceIn(1L, original.durationMs - 1L)
         val secondDuration = original.durationMs - firstDuration
+        val exitZoomDuration = original.zoomOutDurationMs
         original.durationMs = firstDuration
+        original.zoomOutDurationMs = 0L
 
         val second = original.copy(
             id = UUID.randomUUID().toString(),
             sourceStartMs = original.sourceStartMs + firstDuration,
-            durationMs = secondDuration
+            durationMs = secondDuration,
+            zoomInDurationMs = 0L,
+            zoomOutDurationMs = exitZoomDuration
         )
         clips.add(index + 1, second)
         transitions.add(
@@ -226,15 +236,40 @@ class VideoClipManager {
         val requestedLeft = (leftDeltaTimelineMs * speed).toLong()
         val requestedRight = (rightDeltaTimelineMs * speed).toLong()
 
-        val left = requestedLeft.coerceIn(0L, (clip.durationMs - 1L).coerceAtLeast(0L))
+        // Handle kiri bersifat dua arah:
+        // delta positif memangkas bagian awal, delta negatif memulihkan sumber
+        // sebelumnya. Batas pemulihan adalah awal file sumber (0 ms).
+        if (clip.isImage) {
+            // Gambar tidak mempunyai batas akhir sumber seperti video.
+            // Handle kanan dapat memperpanjang durasi selama yang dibutuhkan.
+            val left = requestedLeft.coerceIn(0L, (clip.durationMs - 1L).coerceAtLeast(0L))
+            val remainingAfterLeft = (clip.durationMs - left).coerceAtLeast(1L)
+            val right = requestedRight
+                .coerceAtLeast(-(remainingAfterLeft - 1L))
+                .coerceAtMost(Long.MAX_VALUE - remainingAfterLeft)
+            if (left == 0L && right == 0L) return false
+
+            clip.sourceStartMs = 0L
+            clip.durationMs = (remainingAfterLeft + right).coerceAtLeast(1L)
+            recalculateTimeline()
+            return true
+        }
+
+        val left = requestedLeft.coerceIn(
+            -clip.sourceStartMs.coerceAtLeast(0L),
+            (clip.durationMs - 1L).coerceAtLeast(0L)
+        )
         val remainingAfterLeft = (clip.durationMs - left).coerceAtLeast(1L)
-        val maxRightExtension = (clip.sourceDurationMs - clip.sourceStartMs -
+        val nextSourceStart = (clip.sourceStartMs + left).coerceAtLeast(0L)
+        val maxRightExtension = (clip.sourceDurationMs - nextSourceStart -
             remainingAfterLeft).coerceAtLeast(0L)
         val right = requestedRight.coerceIn(-(remainingAfterLeft - 1L), maxRightExtension)
         if (left == 0L && right == 0L) return false
 
-        clip.sourceStartMs += left
+        clip.sourceStartMs = nextSourceStart
         clip.durationMs = (remainingAfterLeft + right).coerceAtLeast(1L)
+        // recalculateTimeline menerapkan ripple: durasi bertambah -> klip sesudahnya
+        // bergeser ke kanan; durasi berkurang -> klip sesudahnya bergeser ke kiri.
         recalculateTimeline()
         return true
     }
@@ -291,6 +326,10 @@ class VideoClipManager {
         if (existing != null) {
             existing.type = type
             existing.durationMs = durationMs.coerceIn(0L, 3000L)
+            // Switching back to a legacy transition (including NONE) must
+            // disable the previously selected GL preview shader.
+            existing.glTransitionName = ""
+            existing.parametersJson = "{}"
         } else {
             transitions.add(
                 VideoTransition(
@@ -300,6 +339,35 @@ class VideoClipManager {
                     durationMs = durationMs.coerceIn(0L, 3000L)
                 )
             )
+        }
+        return true
+    }
+
+    fun setGlTransition(
+        leftClipId: String,
+        rightClipId: String,
+        transitionName: String,
+        durationMs: Long = 500L,
+        parametersJson: String = "{}"
+    ): Boolean {
+        val leftIndex = clips.indexOfFirst { it.id == leftClipId }
+        val rightIndex = clips.indexOfFirst { it.id == rightClipId }
+        if (leftIndex < 0 || rightIndex != leftIndex + 1 || transitionName.isBlank()) return false
+        val existing = transitionBetween(leftClipId, rightClipId)
+        if (existing != null) {
+            existing.type = VideoTransition.Type.NONE
+            existing.glTransitionName = transitionName
+            existing.durationMs = durationMs.coerceIn(0L, 3000L)
+            existing.parametersJson = parametersJson
+        } else {
+            transitions.add(VideoTransition(
+                leftClipId = leftClipId,
+                rightClipId = rightClipId,
+                type = VideoTransition.Type.NONE,
+                durationMs = durationMs.coerceIn(0L, 3000L),
+                glTransitionName = transitionName,
+                parametersJson = parametersJson
+            ))
         }
         return true
     }

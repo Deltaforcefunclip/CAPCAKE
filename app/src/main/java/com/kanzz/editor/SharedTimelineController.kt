@@ -21,6 +21,40 @@ class SharedTimelineController {
     // Lebar area timeline
     var viewportWidthPx = 0f
 
+    // Ruang scroll sementara khusus saat handle trim ditahan di tepi kanan.
+    // Tidak mengubah durasi proyek/clip yang sebenarnya.
+    var trimAutoScrollExtraPx = 0f
+
+    // Mencegah setDuration() memusatkan playhead dan menimpa offset saat trim.
+    var trimAutoScrollActive = false
+
+    // Selama drag klip layer dan masa settling, abaikan posisi player lama.
+    // Auto-scroll mengubah viewport, bukan posisi waktu playhead.
+    private var layerClipDragActive = false
+    private var layerClipDragHoldUntilMs = 0L
+
+    fun beginLayerClipDrag() {
+        layerClipDragActive = true
+        layerClipDragHoldUntilMs = Long.MAX_VALUE
+    }
+
+    fun endLayerClipDrag() {
+        layerClipDragActive = false
+        layerClipDragHoldUntilMs = android.os.SystemClock.uptimeMillis() + 700L
+    }
+
+    fun shouldHoldPlayheadForLayerDrag(): Boolean =
+        layerClipDragActive || android.os.SystemClock.uptimeMillis() < layerClipDragHoldUntilMs
+
+    // Callback ringan agar tingkat zoom tersimpan per project setiap kali berubah.
+    var onZoomChanged: ((Float) -> Unit)? = null
+
+    // Salurkan diagnostik semua track ke panel Diagnostik internal aplikasi.
+    var onDiagnostic: ((String) -> Unit)? = null
+
+    // Sinkronkan redraw semua track ketika offset viewport bersama berubah.
+    var onViewportChanged: (() -> Unit)? = null
+
 
     // =================================
     // DURASI
@@ -98,6 +132,7 @@ class SharedTimelineController {
         val minScale = if (viewportWidthPx > 0f) viewportWidthPx / 30_000f else 0.00005f
         val maxScale = if (viewportWidthPx > 0f) viewportWidthPx / 2_000f else 0.05f
         pixelsPerMs = (pixelsPerMs * scaleFactor).coerceIn(minScale, maxScale)
+        onZoomChanged?.invoke(pixelsPerMs)
     }
 
 
@@ -140,7 +175,8 @@ class SharedTimelineController {
 
         val maximumOffset =
             durationMs * pixelsPerMs -
-            viewportWidthPx / 2f
+            viewportWidthPx / 2f +
+            trimAutoScrollExtraPx
 
         offsetPx = offsetPx.coerceIn(
             minimumOffset,

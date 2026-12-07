@@ -17,6 +17,7 @@ object TimelineStateCodec {
                 put("sourceStartMs", clip.sourceStartMs)
                 put("durationMs", clip.durationMs)
                 put("sourceDurationMs", clip.sourceDurationMs)
+                put("isImage", clip.isImage)
                 put("volume", clip.volume.toDouble())
                 put("speed", clip.speed.toDouble())
                 put("opacity", clip.opacity.toDouble())
@@ -28,10 +29,9 @@ object TimelineStateCodec {
                 put("transformScale", clip.transformScale.toDouble())
                 put("transformX", clip.transformX.toDouble())
                 put("transformY", clip.transformY.toDouble())
-                put("motionBlurIntensity", clip.motionBlurIntensity.toDouble())
-                put("motionBlurBlend", clip.motionBlurBlend.toDouble())
-                put("motionBlurDirection", clip.motionBlurDirection)
-                put("motionBlurTimes", clip.motionBlurTimes)
+                put("zoomInDurationMs", clip.zoomInDurationMs)
+                put("zoomOutDurationMs", clip.zoomOutDurationMs)
+                put("zoomInMode", clip.zoomInMode); put("zoomOutMode", clip.zoomOutMode)
                 put("colorGrading", JSONObject().apply {
                     val grade = clip.colorGrading
                     put("exposure", grade.exposure.toDouble()); put("contrast", grade.contrast.toDouble())
@@ -78,6 +78,8 @@ object TimelineStateCodec {
                 put("rightClipId", transition.rightClipId)
                 put("type", transition.type.name)
                 put("durationMs", transition.durationMs)
+                put("glTransitionName", transition.glTransitionName)
+                put("parametersJson", transition.parametersJson)
             })
         }
         root.put("clips", clips)
@@ -100,6 +102,7 @@ object TimelineStateCodec {
                     sourceStartMs = item.optLong("sourceStartMs"),
                     durationMs = item.optLong("durationMs"),
                     sourceDurationMs = item.optLong("sourceDurationMs", item.optLong("durationMs")),
+                    isImage = item.optBoolean("isImage", false),
                     volume = item.optDouble("volume", 1.0).toFloat(),
                     speed = item.optDouble("speed", 1.0).toFloat(),
                     opacity = item.optDouble("opacity", 1.0).toFloat(),
@@ -111,10 +114,10 @@ object TimelineStateCodec {
                     transformScale = item.optDouble("transformScale", 1.0).toFloat().coerceIn(0.35f, 5f),
                     transformX = item.optDouble("transformX", 0.0).toFloat(),
                     transformY = item.optDouble("transformY", 0.0).toFloat(),
-                    motionBlurIntensity = item.optDouble("motionBlurIntensity", 0.0).toFloat().coerceIn(0f, 1f),
-                    motionBlurBlend = item.optDouble("motionBlurBlend", 0.65).toFloat().coerceIn(0f, 1f),
-                    motionBlurDirection = item.optInt("motionBlurDirection", 0).coerceIn(0, 2),
-                    motionBlurTimes = item.optInt("motionBlurTimes", 4).let { if (it == 1 || it == 2 || it == 4 || it == 6) it else 4 },
+                    zoomInDurationMs = item.optLong("zoomInDurationMs", 0L).coerceAtLeast(0L),
+                    zoomOutDurationMs = item.optLong("zoomOutDurationMs", 0L).coerceAtLeast(0L),
+                    zoomInMode = item.optInt("zoomInMode", 0).coerceIn(0, 1),
+                    zoomOutMode = item.optInt("zoomOutMode", 0).coerceIn(0, 1),
                     colorGrading = item.optJSONObject("colorGrading")?.let { grade ->
                         ColorGrading(
                             exposure = grade.optDouble("exposure", 0.0).toFloat(),
@@ -173,7 +176,9 @@ object TimelineStateCodec {
                     leftClipId = item.getString("leftClipId"),
                     rightClipId = item.getString("rightClipId"),
                     type = type,
-                    durationMs = item.optLong("durationMs", 500L)
+                    durationMs = item.optLong("durationMs", 500L),
+                    glTransitionName = item.optString("glTransitionName", ""),
+                    parametersJson = item.optString("parametersJson", "{}")
                 ))
             }
             manager.recalculateTimeline()
@@ -199,6 +204,9 @@ object TimelineStateCodec {
                 put("name", clip.name)
                 put("volume", clip.volume.toDouble())
                 put("speed", clip.speed.toDouble())
+                put("fadeInMs", clip.fadeInMs)
+                put("fadeOutMs", clip.fadeOutMs)
+                put("normalizationGain", clip.normalizationGain.toDouble())
             })
         }
         root.put("clips", clips)
@@ -221,7 +229,10 @@ object TimelineStateCodec {
                     name = item.optString("name", "Audio"),
                     sourceDurationMs = item.optLong("sourceDurationMs", item.optLong("durationMs")),
                     volume = item.optDouble("volume", 1.0).toFloat(),
-                    speed = item.optDouble("speed", 1.0).toFloat()
+                    speed = item.optDouble("speed", 1.0).toFloat(),
+                    fadeInMs = item.optLong("fadeInMs", 0L).coerceAtLeast(0L),
+                    fadeOutMs = item.optLong("fadeOutMs", 0L).coerceAtLeast(0L),
+                    normalizationGain = item.optDouble("normalizationGain", 1.0).toFloat().coerceIn(0.25f, 5f)
                 )
                 val laneIndex = item.optInt("laneIndex", -1)
                 if (laneIndex >= 0) {

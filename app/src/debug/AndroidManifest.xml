@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Keep the GL diagnostic activity available to debug code,
+             but do not register it as a second launcher app. -->
+        <activity
+            android:name=".GlTransitionDiagnosticActivity"
+            android:exported="false" />
+    </application>
+</manifest>
