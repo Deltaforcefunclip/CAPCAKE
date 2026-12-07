@@ -3025,10 +3025,23 @@ class MainActivity : AppCompatActivity() {
                     updatePlayButton()
                     return@setOnClickListener
                 }
-                // Saat tombol Play ditekan, barulah pemutar utama mengambil alih.
+                // Siapkan player utama pada posisi akhir scrub SELAGI frame Proxy
+                // terakhir masih menutupi preview. Jangan tukar PlayerView lebih dulu:
+                // player utama masih menyimpan frame sebelum scrub (mis. detik 10),
+                // sehingga frame lama sempat berkedip sebelum seek ke target (mis. detik 5).
                 if (wasProxyPreview) {
-                    stopDedicatedScrubProxy()
+                    recordPlaybackDiagnostic(
+                        "SCRUB_PROXY_HANDOFF_BEGIN target=${resumeAt}ms " +
+                            "mainBefore=${player.currentPosition}ms"
+                    )
+                    dedicatedScrubProxyActive = false
                     seekTimelinePosition(resumeAt)
+                    dedicatedScrubPlayer?.pause()
+                    if (::playerView.isInitialized) playerView.player = player
+                    recordPlaybackDiagnostic(
+                        "SCRUB_PROXY_HANDOFF_MAIN_ATTACHED target=${resumeAt}ms " +
+                            "mainAfter=${player.currentPosition}ms"
+                    )
                 }
                 // Bila player utama sudah ENDED, lanjutkan dari posisi Proxy terakhir;
                 // hanya sesi tanpa Proxy yang memakai perilaku restart dari awal.
