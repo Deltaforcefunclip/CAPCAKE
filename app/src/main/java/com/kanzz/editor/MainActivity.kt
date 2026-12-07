@@ -275,6 +275,7 @@ class MainActivity : AppCompatActivity() {
     private val audioTrackViews = mutableMapOf<String, AudioTrackView>()
     private val lockedTimelineLayers = linkedSetOf<String>()
     private val timelineLayerLockButtons = mutableMapOf<String, View>()
+    private var mainAudioToggleButton: View? = null
 
     private fun updateTimelineLayerLockPositions() {
         if (!::timelineController.isInitialized) return
@@ -284,6 +285,58 @@ class MainActivity : AppCompatActivity() {
         timelineLayerLockButtons.values.forEach { button ->
             button.translationX = x
         }
+        mainAudioToggleButton?.translationX = x
+    }
+
+    private fun createMainAudioToggleButton(): View {
+        return object : View(this) {
+            private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                val cx = width / 2f
+                val cy = height / 2f
+                paint.color = if (muteAudio) Color.rgb(255, 65, 75) else Color.WHITE
+                paint.style = Paint.Style.FILL
+                val speaker = Path().apply {
+                    moveTo(cx - dp(9), cy - dp(4))
+                    lineTo(cx - dp(4), cy - dp(4))
+                    lineTo(cx + dp(3), cy - dp(10))
+                    lineTo(cx + dp(3), cy + dp(10))
+                    lineTo(cx - dp(4), cy + dp(4))
+                    lineTo(cx - dp(9), cy + dp(4))
+                    close()
+                }
+                canvas.drawPath(speaker, paint)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = dp(1.8f).toFloat()
+                paint.strokeCap = Paint.Cap.ROUND
+                if (muteAudio) {
+                    canvas.drawLine(cx + dp(5), cy - dp(7), cx + dp(12), cy + dp(7), paint)
+                    canvas.drawLine(cx + dp(12), cy - dp(7), cx + dp(5), cy + dp(7), paint)
+                } else {
+                    canvas.drawArc(RectF(cx, cy - dp(7), cx + dp(11), cy + dp(7)), -65f, 130f, false, paint)
+                    canvas.drawArc(RectF(cx - dp(1), cy - dp(11), cx + dp(17), cy + dp(11)), -65f, 130f, false, paint)
+                }
+            }
+        }.apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(30, 32, 34))
+                setStroke(dp(1), Color.rgb(72, 75, 77))
+                cornerRadius = dp(7).toFloat()
+            }
+            elevation = dp(8).toFloat()
+            isClickable = true
+            isFocusable = true
+            contentDescription = if (muteAudio) "Aktifkan audio video utama" else "Matikan audio video utama"
+            setOnClickListener {
+                muteAudio = !muteAudio
+                player.volume = if (muteAudio) 0f else 1f
+                currentProject?.muted = muteAudio
+                contentDescription = if (muteAudio) "Aktifkan audio video utama" else "Matikan audio video utama"
+                invalidate()
+                saveCurrentProject()
+            }
+        }.also { mainAudioToggleButton = it }
     }
     private fun layerLockKey(type: String, lane: String) = "$type#$lane"
     private fun isTimelineLayerLocked(type: String, lane: String) = layerLockKey(type, lane) in lockedTimelineLayers
@@ -473,6 +526,7 @@ class MainActivity : AppCompatActivity() {
     private var videoUri: Uri? = null
 
     private var muteAudio = false
+    private var mainVideoMasterVolume = 1f
     private var videoSelected = false
     private var selectedAudioClipId: String? = null
     private var isCreatingProject = false
@@ -1825,6 +1879,7 @@ class MainActivity : AppCompatActivity() {
         resetScrubSessionForProjectSwitch("open-project")
 
         currentProject = project
+        mainVideoMasterVolume = prefs.getFloat("main_video_volume_${project.id}", 1f).coerceIn(0f, 2f)
         lockedTimelineLayers.clear()
         prefs.getString("timeline_layer_locks_${project.id}", null)?.split(",")
             ?.filter { it.isNotBlank() }?.let { lockedTimelineLayers.addAll(it) }
@@ -3408,6 +3463,12 @@ class MainActivity : AppCompatActivity() {
             timeline,
             FrameLayout.LayoutParams(-1, -1)
         )
+        val mainAudioButton = createMainAudioToggleButton()
+        timelineFrame.addView(
+            mainAudioButton,
+            FrameLayout.LayoutParams(dp(30), dp(30), Gravity.START or Gravity.CENTER_VERTICAL)
+        )
+        updateTimelineLayerLockPositions()
 
         val importVideoButton = TextView(this).apply {
             text = "+"
@@ -5527,26 +5588,6 @@ class MainActivity : AppCompatActivity() {
 
         val row = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-        }
-
-        if (videoSelected && selectedAudioClipId == null) {
-            val audioItem = createToolItem(
-                "♫",
-                if (muteAudio) "Audio OFF" else "Audio ON"
-            )
-
-            audioItem.setOnClickListener {
-                muteAudio = !muteAudio
-                player.volume = if (muteAudio) 0f else 1f
-                currentProject?.muted = muteAudio
-                saveCurrentProject()
-                updateToolMenu()
-            }
-
-            row.addView(
-                audioItem,
-                LinearLayout.LayoutParams(dp(78), dp(82))
-            )
         }
 
         names.forEach { pair ->
@@ -11118,7 +11159,7 @@ class MainActivity : AppCompatActivity() {
     private fun syncVideoClipProperties() {
         if (!::player.isInitialized || videoClipManager.clips.isEmpty()) return
         val clip = activeVideoClip() ?: return
-        videoGainProcessor?.gain = clip.volume.coerceIn(0f, 2f)
+        videoGainProcessor?.gain = (clip.volume * mainVideoMasterVolume).coerceIn(0f, 4f)
         player.volume = if (muteAudio) 0f else 1f
         if (::playerView.isInitialized) {
             playerView.alpha = clip.opacity.coerceIn(0f, 1f)
@@ -11132,33 +11173,70 @@ class MainActivity : AppCompatActivity() {
 
     private fun showVideoClipVolume(clip: VideoClip) {
         val dialog = android.app.Dialog(this)
-        val valueLabel = TextView(this).apply {
-            text = "Volume  ${(clip.volume * 100f).toInt()}%"
-            setTextColor(Color.WHITE); textSize = 14f; gravity = Gravity.CENTER
+        val panelBackground = android.graphics.drawable.GradientDrawable().apply {
+            setColor(Color.rgb(20, 22, 23))
+            setStroke(dp(1), Color.rgb(58, 62, 63))
+            cornerRadius = dp(12).toFloat()
         }
-        val seek = SeekBar(this).apply {
+        fun volumeLabel(text: String) = TextView(this).apply {
+            this.text = text
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            gravity = Gravity.CENTER_VERTICAL
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        fun volumeSlider(progress: Int) = SeekBar(this).apply {
             max = 200
-            progress = (clip.volume.coerceIn(0f, 2f) * 100f).toInt()
+            this.progress = progress.coerceIn(0, 200)
+            progressTintList = android.content.res.ColorStateList.valueOf(green)
+            thumbTintList = android.content.res.ColorStateList.valueOf(green)
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(Color.rgb(70, 70, 70))
         }
+        val clipLabel = volumeLabel("Volume clip  ${(clip.volume * 100f).toInt()}%")
+        val clipSeek = volumeSlider((clip.volume.coerceIn(0f, 2f) * 100f).toInt())
+        val masterLabel = volumeLabel("Semua clip utama  ${(mainVideoMasterVolume * 100f).toInt()}%")
+        val masterSeek = volumeSlider((mainVideoMasterVolume.coerceIn(0f, 2f) * 100f).toInt())
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(10), dp(16), dp(8))
-            setBackgroundColor(Color.rgb(25, 27, 29))
-            addView(valueLabel, LinearLayout.LayoutParams(-1, dp(24)))
-            addView(seek, LinearLayout.LayoutParams(-1, dp(42)))
+            setPadding(dp(16), dp(12), dp(16), dp(10))
+            background = panelBackground
+            addView(clipLabel, LinearLayout.LayoutParams(-1, dp(24)))
+            addView(clipSeek, LinearLayout.LayoutParams(-1, dp(38)))
+            addView(View(this@MainActivity).apply {
+                setBackgroundColor(Color.rgb(58, 62, 63))
+            }, LinearLayout.LayoutParams(-1, dp(1)).apply {
+                topMargin = dp(4); bottomMargin = dp(7)
+            })
+            addView(masterLabel, LinearLayout.LayoutParams(-1, dp(24)))
+            addView(masterSeek, LinearLayout.LayoutParams(-1, dp(38)))
         }
-        fun applyVolume(progress: Int) {
+        fun applyClipVolume(progress: Int) {
             clip.volume = (progress / 100f).coerceIn(0f, 2f)
-            valueLabel.text = "Volume  ${(clip.volume * 100f).toInt()}%"
+            clipLabel.text = "Volume clip  ${(clip.volume * 100f).toInt()}%"
             if (activeVideoClip()?.id == clip.id) {
-                videoGainProcessor?.gain = clip.volume
+                videoGainProcessor?.gain = (clip.volume * mainVideoMasterVolume).coerceIn(0f, 4f)
                 player.volume = if (muteAudio) 0f else 1f
             }
             saveCurrentProject()
         }
-        seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+        fun applyMasterVolume(progress: Int) {
+            mainVideoMasterVolume = (progress / 100f).coerceIn(0f, 2f)
+            masterLabel.text = "Semua clip utama  ${(mainVideoMasterVolume * 100f).toInt()}%"
+            activeVideoClip()?.let { active ->
+                videoGainProcessor?.gain = (active.volume * mainVideoMasterVolume).coerceIn(0f, 4f)
+            }
+            saveCurrentProject()
+        }
+        clipSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
-                if (fromUser) applyVolume(value)
+                if (fromUser) applyClipVolume(value)
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {}
+        })
+        masterSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                if (fromUser) applyMasterVolume(value)
             }
             override fun onStartTrackingTouch(bar: SeekBar?) {}
             override fun onStopTrackingTouch(bar: SeekBar?) {}
@@ -11755,6 +11833,7 @@ class MainActivity : AppCompatActivity() {
             it.muted = muteAudio
 
             prefs.edit()
+                .putFloat("main_video_volume_${it.id}", mainVideoMasterVolume.coerceIn(0f, 2f))
                 .putString(
                     "video_timeline_${it.id}",
                     TimelineStateCodec.encodeVideo(videoClipManager)
@@ -12522,7 +12601,7 @@ class MainActivity : AppCompatActivity() {
                                 ChannelMixingMatrix.createForConstantPower(
                                     channelCount,
                                     channelCount
-                                ).scaleBy(clip.volume.coerceIn(0f, 2f))
+                                ).scaleBy((clip.volume * mainVideoMasterVolume).coerceIn(0f, 4f))
                             )
                         }
                         add(mixer)
@@ -13411,7 +13490,8 @@ class MainActivity : AppCompatActivity() {
                 if (!muteAudio) {
                     val glMainAudioSequence = GlTransitionProductionAudioSequenceBuilder.build(
                         glProductionPreflight?.audioParts.orEmpty(),
-                        trailingGapMs = mainTrailingGapMs
+                        trailingGapMs = mainTrailingGapMs,
+                        masterVolume = mainVideoMasterVolume
                     ) ?: throw IllegalStateException("Tidak dapat membangun sequence audio GL Transition")
                     sequences.add(glMainAudioSequence)
                 }
