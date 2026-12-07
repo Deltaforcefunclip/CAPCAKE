@@ -5694,7 +5694,17 @@ class MainActivity : AppCompatActivity() {
                     3 -> {
                         if (!AutoCaptionEngine.isModelReady(this)) {
                             showMessage("Impor cadangan model atau unduh model terlebih dahulu.")
-                        } else runAutoCaptionForTimeline()
+                        } else {
+                            val modes = arrayOf(
+                                "Versi 1 • Satu kata bergantian",
+                                "Versi 2 • Empat kata, susunan 2×2"
+                            )
+                            androidx.appcompat.app.AlertDialog.Builder(this)
+                                .setTitle("PILIH GAYA AUTO CAPTION")
+                                .setItems(modes) { _, mode -> runAutoCaptionForTimeline(mode) }
+                                .setNegativeButton("KEMBALI", null)
+                                .show()
+                        }
                     }
                 }
             }
@@ -5733,7 +5743,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun runAutoCaptionForTimeline() {
+    private fun runAutoCaptionForTimeline(captionMode: Int = 0) {
         if (autoCutRunning) {
             showMessage("Proses analisis lain sedang berjalan. Tunggu sampai selesai.")
             return
@@ -5771,23 +5781,57 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val generated = mutableListOf<TextClip>()
+                // Posisi versi 2 memakai koordinat relatif terhadap titik tengah preview.
+                val previewW = if (::previewFrameContainer.isInitialized) previewFrameContainer.width.toFloat() else 0f
+                val previewH = if (::previewFrameContainer.isInitialized) previewFrameContainer.height.toFloat() else 0f
                 sourceClips.forEach { clip ->
                     val speed = clip.speed.coerceIn(0.25f, 4f)
-                    wordsByUri[clip.sourceUri].orEmpty().forEach { word ->
+                    val mapped = wordsByUri[clip.sourceUri].orEmpty().mapNotNull { word ->
                         val sourceStart = maxOf(word.startMs, clip.sourceStartMs)
                         val sourceEnd = minOf(word.endMs, clip.sourceEndMs)
-                        if (sourceEnd <= sourceStart) return@forEach
-                        val start = clip.timelineStartMs +
-                            ((sourceStart - clip.sourceStartMs) / speed).toLong()
-                        val end = clip.timelineStartMs +
-                            ((sourceEnd - clip.sourceStartMs) / speed).toLong()
-                        val duration = (end - start).coerceIn(40L, 1_500L)
-                        if (word.text.isNotBlank()) {
-                            generated.add(TextClip(
-                                text = word.text,
-                                startTimeMs = start.coerceAtLeast(0L),
-                                durationMs = duration
-                            ))
+                        if (sourceEnd <= sourceStart || word.text.isBlank()) null else {
+                            val start = clip.timelineStartMs +
+                                ((sourceStart - clip.sourceStartMs) / speed).toLong()
+                            val end = clip.timelineStartMs +
+                                ((sourceEnd - clip.sourceStartMs) / speed).toLong()
+                            Triple(word.text, start.coerceAtLeast(0L), end.coerceAtLeast(start + 40L))
+                        }
+                    }.sortedBy { it.second }
+
+                    if (captionMode == 0) {
+                        mapped.forEach { (word, start, end) ->
+                            generated.add(TextClip(text = word, startTimeMs = start,
+                                durationMs = (end - start).coerceIn(40L, 1_500L)))
+                        }
+                    } else {
+                        // Jeda lebih dari 650 ms menutup kelompok lebih awal.
+                        val speechGroups = mutableListOf<MutableList<Triple<String, Long, Long>>>()
+                        mapped.forEach { word ->
+                            val current = speechGroups.lastOrNull()
+                            if (current == null || current.size >= 4 ||
+                                word.second - current.last().third > 650L) {
+                                speechGroups.add(mutableListOf())
+                            }
+                            speechGroups.last().add(word)
+                        }
+                        speechGroups.forEach { group ->
+                            val groupEnd = group.last().third
+                            group.forEachIndexed { index, item ->
+                                val column = index % 2
+                                val row = index / 2
+                                val x = if (column == 0) -previewW * 0.22f else previewW * 0.22f
+                                // Seluruh teks berada di bawah garis tengah horizontal.
+                                val y = previewH * if (row == 0) 0.16f else 0.31f
+                                generated.add(TextClip(
+                                    text = item.first,
+                                    startTimeMs = item.second,
+                                    durationMs = (groupEnd - item.second).coerceAtLeast(40L)
+                                ).apply {
+                                    positionX = x
+                                    positionY = y
+                                    scale = 0.82f
+                                })
+                            }
                         }
                     }
                 }
@@ -5810,7 +5854,7 @@ class MainActivity : AppCompatActivity() {
                     updateTextPreview()
                     saveCurrentProject()
                     updateToolMenu()
-                    showMessage("AUTO CAPTION selesai: ${generated.size} caption per kata ditambahkan ke layer Text.")
+                    showMessage(if (captionMode == 1) "AUTO CAPTION selesai: susunan empat kata 2×2 ditambahkan ke layer Text." else "AUTO CAPTION selesai: caption satu kata ditambahkan ke layer Text.")
                 }
             } catch (error: Exception) {
                 handler.post {
