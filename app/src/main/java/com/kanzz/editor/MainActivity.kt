@@ -6136,7 +6136,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         root.addView(TextView(this).apply {
-            text = "MOVE TEXT"; textSize = 16f
+            text = "POSISI TEXT"; textSize = 16f
             typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
         })
         root.addView(TextView(this).apply {
@@ -6231,9 +6231,13 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
         dialog.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
-            setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(),
-                android.view.WindowManager.LayoutParams.WRAP_CONTENT)
-            setGravity(Gravity.CENTER)
+            setWindowAnimations(R.style.CapcakeBottomSheetAnimation)
+            setLayout(
+                (resources.displayMetrics.widthPixels * 0.96f).toInt(),
+                (resources.displayMetrics.heightPixels * 0.48f).toInt()
+            )
+            setGravity(Gravity.BOTTOM)
+            attributes = attributes.apply { dimAmount = 0f }
         }
     }
 
@@ -6260,7 +6264,7 @@ class MainActivity : AppCompatActivity() {
             listOf(
                 "✎" to "Edit Text", "Aa" to "Font", "▣" to "Salin",
                 "●" to "Warna", "▤" to "Gaya", "✂" to "Potong",
-                "✧" to "Animasi", "◐" to "Opasitas", "⇧" to "MOVE", "⌫" to "Hapus",
+                "✧" to "Animasi", "◐" to "Opasitas", "<A>" to "POSISI", "⌫" to "Hapus",
                 "P̲T̲" to "Preset Text"
             )
         } else if (selectedOverlayVideoClipId != null) {
@@ -6417,7 +6421,7 @@ class MainActivity : AppCompatActivity() {
                     "Chroma Key" -> showOverlayChromaKeyDialog()
                     "Crop", "Selesai Crop" -> toggleOverlayCropMode()
                     "Edit Text" -> editSelectedText()
-                    "MOVE" -> selectedTextClip()?.let { showTextMovePopup(it) }
+                    "POSISI" -> selectedTextClip()?.let { showTextMovePopup(it) }
                     "Font" -> showTextFontPicker()
                     "Preset Text" -> showPresetTextPanel()
                     "Salin" -> {
@@ -10934,9 +10938,12 @@ class MainActivity : AppCompatActivity() {
         dialog.show()
         dialog.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
-            setLayout(android.view.WindowManager.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * 0.86f).toInt())
-            setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
+            setWindowAnimations(R.style.CapcakeBottomSheetAnimation)
+            setLayout(
+                (resources.displayMetrics.widthPixels * 0.96f).toInt(),
+                (resources.displayMetrics.heightPixels * 0.60f).toInt()
+            )
+            setGravity(Gravity.BOTTOM)
             setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
             attributes = attributes.apply { dimAmount = 0f }
         }
@@ -12576,7 +12583,8 @@ class MainActivity : AppCompatActivity() {
         } else {
             TextView(this).apply {
                 text = icon
-                textSize = 27f
+                textSize = if (label == "POSISI") 22f else 27f
+                typeface = if (label == "POSISI") Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
             }
