@@ -72,7 +72,7 @@ internal object AutoCutSpeechAnalyzer {
         val model = File(directory, "yamnet.tflite")
         val labels = File(directory, "yamnet_label_list.txt")
         if (!model.exists() || sha256(model) != MODEL_SHA256) {
-            download(MODEL_URL, File(directory, "yamnet.tflite.part"), cancelled) { onProgress((it * 0.85f).toInt()) }
+            download(MODEL_URL, File(directory, "yamnet.tflite.part"), cancelled) { onProgress((it * 0.10f).toInt()) }
             val temp = File(directory, "yamnet.tflite.part")
             require(sha256(temp) == MODEL_SHA256) { "Verifikasi model suara gagal. Coba lagi dengan koneksi internet." }
             if (model.exists()) model.delete()
@@ -165,7 +165,7 @@ internal object AutoCutSpeechAnalyzer {
                     break
                 }
             }
-            require(audioTrack >= 0 && audioFormat != null) { "Video ini tidak memiliki audio." }
+            if (audioTrack < 0 || audioFormat == null) return emptyList()
             val mime = audioFormat.getString(MediaFormat.KEY_MIME)!!
             val sourceRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8_000)
             val sourceChannels = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
