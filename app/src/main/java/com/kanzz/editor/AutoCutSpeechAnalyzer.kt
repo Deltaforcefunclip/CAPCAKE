@@ -251,9 +251,9 @@ internal object AutoCutSpeechAnalyzer {
                                     var mono = 0f
                                     repeat(sourceChannels) {
                                         mono += if (pcmEncoding == AudioFormat.ENCODING_PCM_FLOAT) {
-                                            buffer.float
+                                            buffer.getFloat()
                                         } else {
-                                            buffer.short / 32768f
+                                            buffer.getShort() / 32768f
                                         }
                                     }
                                     appendMonoSample(mono / sourceChannels)
