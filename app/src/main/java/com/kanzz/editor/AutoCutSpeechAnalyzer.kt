@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import org.tensorflow.lite.Interpreter
 import java.io.File
@@ -174,9 +175,24 @@ internal object AutoCutSpeechAnalyzer {
             val mime = audioFormat.getString(MediaFormat.KEY_MIME)!!
             val sourceRate = audioFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE).coerceAtLeast(8_000)
             val sourceChannels = audioFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT).coerceIn(1, 8)
-            val durationUs = if (audioFormat.containsKey(MediaFormat.KEY_DURATION))
-                audioFormat.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(1L)
+            // Sebagian decoder tidak menyertakan KEY_DURATION pada format audio.
+            // Ambil durasi media sebagai fallback agar progress tidak berhenti di 12%.
+            val formatDurationUs = if (audioFormat.containsKey(MediaFormat.KEY_DURATION))
+                audioFormat.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(0L)
             else 0L
+            val metadataDurationMs = if (formatDurationUs <= 0L) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, uri)
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                } catch (_: Exception) {
+                    0L
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            } else 0L
+            val durationUs = if (formatDurationUs > 0L) formatDurationUs else metadataDurationMs * 1000L
             extractor.selectTrack(audioTrack)
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(audioFormat, null, null, 0)
@@ -284,8 +300,13 @@ internal object AutoCutSpeechAnalyzer {
                         }
                         val ptsMs = bufferInfo.presentationTimeUs.coerceAtLeast(0L) / 1000L
                         if (durationUs > 0L) {
-                            val progress = (ptsMs * 100L / (durationUs / 1000L).coerceAtLeast(1L)).toInt().coerceIn(0, 100)
-                            if (progress != lastProgress) {
+                            // Gunakan timestamp output; bila decoder mengembalikan PTS nol,
+                            // gunakan posisi extractor sebagai sumber progress cadangan.
+                            val progressTimeMs = if (ptsMs > 0L) ptsMs
+                                else (extractor.sampleTime.coerceAtLeast(0L) / 1000L)
+                            val progress = (progressTimeMs * 100L /
+                                (durationUs / 1000L).coerceAtLeast(1L)).toInt().coerceIn(0, 99)
+                            if (progress > lastProgress) {
                                 lastProgress = progress
                                 onProgress(progress)
                             }
@@ -300,6 +321,7 @@ internal object AutoCutSpeechAnalyzer {
                 for (i in filled until WINDOW_SAMPLES) window[i] = 0f
                 classifyWindow()
             }
+            onProgress(100)
             return mergeIntervals(intervals)
         } finally {
             runCatching { codec?.stop() }
