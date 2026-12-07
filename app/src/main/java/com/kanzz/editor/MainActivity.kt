@@ -756,6 +756,8 @@ class MainActivity : AppCompatActivity() {
     private var dedicatedScrubFpsWindowFrameCount = 0
     private var dedicatedScrubLastFramePresentationTimeUs = 0L
     private var dedicatedScrubExpectedFramePositionMs = -1L
+    // PTS yang diharapkan dari decoder player utama (koordinat lokal MediaItem).
+    private var normalScrubExpectedFramePositionMs = -1L
 
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
     private val scrubSeekWatchdogRunnable: Runnable = Runnable {
@@ -804,20 +806,28 @@ class MainActivity : AppCompatActivity() {
         ) {
             if (!isTimelineScrubbing || dedicatedScrubProxyActive) return
 
-            // Frame yang masuk ke renderer menandakan seek sebelumnya telah menghasilkan
-            // frame. Lepaskan satu slot seek, lalu proses hanya posisi terbaru.
+            // Samakan mekanisme normal dengan Proxy: hanya frame yang benar-benar
+            // mendekati PTS target boleh menyelesaikan seek yang sedang berjalan.
             if (scrubSeekInFlight) {
-                handler.post {
-                    if (isTimelineScrubbing && scrubSeekInFlight) {
-                        scrubSeekInFlight = false
-                        handler.removeCallbacks(scrubSeekWatchdogRunnable)
-                        recordPlaybackDiagnostic(
-                            "SCRUB_SEEK_FRAME pts=${presentationTimeUs}us " +
-                                "target=${pendingScrubPositionMs}ms"
-                        )
-                        if (!scrubFinishing && !scrubSeekScheduled) {
-                            scrubSeekScheduled = true
-                            handler.postDelayed(scrubSeekRunnable, 24L)
+                val expectedMs = normalScrubExpectedFramePositionMs
+                val frameMs = presentationTimeUs / 1000L
+                if (expectedMs >= 0L && kotlin.math.abs(frameMs - expectedMs) <= 100L) {
+                    handler.post {
+                        if (isTimelineScrubbing && !dedicatedScrubProxyActive && scrubSeekInFlight) {
+                            scrubSeekInFlight = false
+                            handler.removeCallbacks(scrubSeekWatchdogRunnable)
+                            recordPlaybackDiagnostic(
+                                "SCRUB_SEEK_FRAME_MATCH pts=${frameMs}ms expected=${expectedMs}ms " +
+                                    "timelineTarget=${pendingScrubPositionMs}ms finishing=${scrubFinishing}"
+                            )
+                            if (scrubFinishing) {
+                                handler.removeCallbacks(scrubSettleRunnable)
+                                scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
+                                handler.postDelayed(scrubSettleRunnable, 120L)
+                            } else if (!scrubSeekScheduled) {
+                                scrubSeekScheduled = true
+                                handler.postDelayed(scrubSeekRunnable, 24L)
+                            }
                         }
                     }
                 }
@@ -1010,6 +1020,9 @@ class MainActivity : AppCompatActivity() {
                     dedicatedScrubExpectedFramePositionMs = targetClip?.let {
                         (target - it.timelineStartMs).coerceAtLeast(0L)
                     } ?: -1L
+                    normalScrubExpectedFramePositionMs = if (targetClip != null) {
+                        expectedMainPlayerFramePositionMs(target)
+                    } else -1L
                     if (!seekDedicatedScrubProxy(target)) {
                         dedicatedScrubExpectedFramePositionMs = -1L
                         seekTimelinePosition(target)
@@ -1072,6 +1085,23 @@ class MainActivity : AppCompatActivity() {
             } else {
                 handler.removeCallbacks(scrubSeekWatchdogRunnable)
                 scrubSeekInFlight = false
+                val finalClip = videoClipManager.clips.firstOrNull {
+                    finalTarget >= it.timelineStartMs &&
+                        finalTarget < it.timelineEndMs && !it.isImage
+                }
+                normalScrubExpectedFramePositionMs = if (finalClip != null) {
+                    expectedMainPlayerFramePositionMs(finalTarget)
+                } else -1L
+                if (finalClip != null && normalScrubExpectedFramePositionMs >= 0L) {
+                    scrubSeekInFlight = true
+                    handler.postDelayed(scrubSeekWatchdogRunnable, 1400L)
+                    seekTimelinePosition(finalTarget)
+                    recordPlaybackDiagnostic(
+                        "SCRUB_NORMAL_FINAL_SEEK target=${finalTarget}ms " +
+                            "expectedPts=${normalScrubExpectedFramePositionMs}ms"
+                    )
+                    waitingForFinalProxyFrame = true
+                }
             }
 
             if (!waitingForFinalProxyFrame) {
@@ -4988,6 +5018,22 @@ class MainActivity : AppCompatActivity() {
             val waitMs = (scrubFrameIntervalMs - (now - lastScrubSeekElapsedMs))
                 .coerceAtLeast(0L)
             handler.postDelayed(scrubSeekRunnable, waitMs)
+        }
+    }
+
+    /** PTS metadata frame memakai waktu lokal MediaItem, bukan waktu timeline global. */
+    private fun expectedMainPlayerFramePositionMs(positionMs: Long): Long {
+        val target = positionMs.coerceIn(0L, projectDurationMs())
+        val clip = videoClipManager.clips.firstOrNull {
+            target >= it.timelineStartMs && target < it.timelineEndMs && !it.isImage
+        } ?: return -1L
+        val localTimelineMs = (target - clip.timelineStartMs).coerceIn(0L, clip.timelineDurationMs)
+        val sourceOffset = (localTimelineMs * clip.speed.coerceIn(0.25f, 4f)).toLong()
+            .coerceIn(0L, clip.durationMs)
+        val groupIndex = playbackGroups.indexOfFirst { group -> group.clips.any { it.id == clip.id } }
+        val group = playbackGroups.getOrNull(groupIndex) ?: return -1L
+        return if (group.usesProxy) sourceOffset else {
+            (clip.sourceStartMs + sourceOffset - group.sourceStartMs).coerceAtLeast(0L)
         }
     }
 
