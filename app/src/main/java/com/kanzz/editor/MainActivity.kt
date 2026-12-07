@@ -5657,7 +5657,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(18), dp(8), dp(18), dp(8))
             setBackgroundColor(Color.rgb(18, 18, 18))
         }
-        var toleranceMs = 180
+        var toleranceMs = 50
         var sensitivity = 55
         fun addSlider(title: String, description: String, maxValue: Int, initial: Int,
                       valueText: (Int) -> String, changed: (Int) -> Unit) {
@@ -5692,7 +5692,7 @@ class MainActivity : AppCompatActivity() {
             }, LinearLayout.LayoutParams(-1, dp(42)))
         }
         addSlider("JARAK SEBELUM / SESUDAH BICARA",
-            "Durasi tambahan yang dipertahankan di sekitar ucapan.", 2000, toleranceMs,
+            "0 ms di kiri • NORMAL 50 ms di tengah • 100 ms di kanan.", 100, toleranceMs,
             { "$it ms" }) { toleranceMs = it }
         addSlider("KEPEKAAN DETEKSI",
             "Semakin tinggi, semakin mudah percakapan terdeteksi.", 100, sensitivity,
@@ -5819,7 +5819,7 @@ class MainActivity : AppCompatActivity() {
                         val merged = mutableListOf<AutoCutSpeechAnalyzer.Segment>()
                         ranges.forEach { range ->
                             val previous = merged.lastOrNull()
-                            if (previous != null && range.startMs <= previous.endMs + 160L) {
+                            if (previous != null && range.startMs <= previous.endMs + 400L) {
                                 merged[merged.lastIndex] = AutoCutSpeechAnalyzer.Segment(
                                     previous.startMs, maxOf(previous.endMs, range.endMs))
                             } else merged.add(range)
