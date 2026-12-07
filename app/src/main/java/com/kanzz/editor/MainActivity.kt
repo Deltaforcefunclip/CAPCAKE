@@ -3119,10 +3119,20 @@ class MainActivity : AppCompatActivity() {
                 pauseLayerTailPlayback()
             } else {
                 val wasProxyPreview = dedicatedScrubProxyActive
-                val resumeAt = if (wasProxyPreview) {
-                    timelineController.positionMs.coerceIn(0L, projectDurationMs())
-                } else {
-                    currentTimelinePosition().coerceIn(0L, projectDurationMs())
+                val hadPendingScrubSession = isTimelineScrubbing || scrubFinishing ||
+                    scrubSeekScheduled || scrubSeekInFlight
+                // Ambil target terakhir dari sesi scrub, bukan posisi player utama
+                // yang mungkin masih tertinggal ketika Proxy/fallback belum settle.
+                val resumeAt = when {
+                    hadPendingScrubSession ->
+                        pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+                    wasProxyPreview ->
+                        timelineController.positionMs.coerceIn(0L, projectDurationMs())
+                    else ->
+                        currentTimelinePosition().coerceIn(0L, projectDurationMs())
+                }
+                if (hadPendingScrubSession) {
+                    cancelPendingScrubSessionForPlayback(resumeAt)
                 }
                 if (resumeAt >= videoClipManager.durationMs && resumeAt < projectDurationMs()) {
                     if (wasProxyPreview) stopDedicatedScrubProxy()
@@ -4769,6 +4779,35 @@ class MainActivity : AppCompatActivity() {
         if (::playerView.isInitialized && ::player.isInitialized) playerView.player = player
         dedicatedScrubPlayer?.pause()
         recordPlaybackDiagnostic("SCRUB_PROXY_STOP restoredMainPlayer=true")
+    }
+
+    /**
+     * Play mengambil alih sepenuhnya dari sesi scrub yang mungkin masih menunggu
+     * frame, watchdog, fallback seek, atau settle. Callback lama tidak boleh
+     * mengirim seek/menahan status scrubbing setelah playback dimulai.
+     */
+    private fun cancelPendingScrubSessionForPlayback(targetMs: Long) {
+        handler.removeCallbacks(scrubFinishRunnable)
+        handler.removeCallbacks(scrubSeekRunnable)
+        handler.removeCallbacks(scrubSettleRunnable)
+        handler.removeCallbacks(scrubSeekWatchdogRunnable)
+
+        scrubSeekScheduled = false
+        scrubSeekInFlight = false
+        scrubFinishing = false
+        isTimelineScrubbing = false
+        scrubSettleStartedAtMs = 0L
+        dedicatedScrubExpectedFramePositionMs = -1L
+
+        if (player.isScrubbingModeEnabled) {
+            player.setScrubbingModeEnabled(false)
+        }
+        player.setSeekParameters(SeekParameters.EXACT)
+
+        recordPlaybackDiagnostic(
+            "SCRUB_SESSION_CANCEL reason=play target=" + targetMs +
+                "ms proxy=" + dedicatedScrubProxyActive
+        )
     }
 
     /** Mulai scrubbing dengan preview adaptif mengikuti kecepatan gerakan jari. */
