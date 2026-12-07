@@ -6321,44 +6321,52 @@ class MainActivity : AppCompatActivity() {
         } == true
 
         val position = visualPreviewTimelinePosition()
-        val activeEffects = effectClipManager.clips.filter {
-            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") &&
-                it.intensity * it.opacity > 0.001f &&
-                position >= it.startTimeMs && position < it.endTimeMs
+        // Semua klip Effect yang didukung dipasang sebagai pass tetap. Status aktif
+        // hanya mengubah uniform shader (intensity/mode), bukan daftar SurfaceProcessor.
+        // Dengan begitu melewati awal/akhir Effect tidak memanggil setVideoEffects()
+        // saat playback dan tidak mereset/menahan decoder.
+        val supportedEffects = effectClipManager.clips.filter {
+            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar")
         }
-        val activeIds = activeEffects.map { it.id }
-        // Parameter dan waktu setiap layer diperbarui pada setiap tick.
-        activeEffects.forEach { clip ->
+        val supportedIds = supportedEffects.map { it.id }.toSet()
+        effectPreviewStates.keys.retainAll(supportedIds)
+
+        supportedEffects.forEach { clip ->
             val state = effectPreviewStates.getOrPut(clip.id) { DreamyPreviewState() }
-            state.intensity = (clip.intensity * clip.opacity).coerceIn(0f, 1f)
+            val isActive = position >= clip.startTimeMs && position < clip.endTimeMs &&
+                clip.intensity * clip.opacity > 0.001f
+            state.intensity = if (isActive) (clip.intensity * clip.opacity).coerceIn(0f, 1f) else 0f
             state.glowSpread = clip.glowSpread.coerceIn(0f, 1f)
             state.warmth = clip.warmth.coerceIn(0f, 1f)
             state.softFocus = clip.softFocus.coerceIn(0f, 1f)
             state.effectTimeSeconds = ((position - clip.startTimeMs).coerceAtLeast(0L) / 1000f)
-            state.effectMode = when (clip.effectName) {
+            state.effectMode = if (isActive) when (clip.effectName) {
                 "Black & White" -> 1f
                 "Cahaya Lembut" -> 2f
                 "Guncang" -> 3f
                 "Chrome Blur" -> 4f
                 "Jantung Bergetar" -> 5f
                 else -> 0f
-            }
+            } else 0f
         }
+
         val baseShaderActive = gradeActive || transitionActive || zoomActive
-        val signature = "base=" + baseShaderActive + ";effects=" + activeIds.joinToString(",")
+        // Base pass tetap tersedia selama ada klip Effect, sehingga perubahan
+        // grade/transition tidak mengubah susunan pass di tengah playback.
+        val includeBasePass = baseShaderActive || supportedEffects.isNotEmpty()
+        val signature = "base=" + includeBasePass + ";effects=" + supportedEffects.joinToString(",") { it.id }
         if (signature == previewVisualPipelineSignature) {
             previewVisualPipelineUpdatePending = false
             return
         }
-        // Jangan mengganti efek SurfaceProcessor saat decoder sedang seek,
-        // BUFFERING, atau jari masih menggeser timeline. Terapkan sekali setelah READY.
+        // Perubahan struktur pass hanya dilakukan saat player siap dan tidak sedang scrub.
         if (isTimelineScrubbing || player.playbackState != Player.STATE_READY) {
             previewVisualPipelineUpdatePending = true
             return
         }
 
-        val effects = ArrayList<androidx.media3.common.Effect>(activeEffects.size + 1)
-        if (baseShaderActive) {
+        val effects = ArrayList<androidx.media3.common.Effect>(supportedEffects.size + 1)
+        if (includeBasePass) {
             effects.add(DreamyGlEffect(
                 intensity = 0f,
                 glowSpread = 0.35f,
@@ -6366,20 +6374,19 @@ class MainActivity : AppCompatActivity() {
                 previewState = dreamyPreviewState
             ))
         }
-        activeEffects.forEach { clip ->
-            val state = effectPreviewStates.getValue(clip.id)
+        supportedEffects.forEach { clip ->
             effects.add(DreamyGlEffect(
                 intensity = 1f,
                 glowSpread = 0.35f,
                 warmth = 0.5f,
-                previewState = state
+                previewState = effectPreviewStates.getValue(clip.id)
             ))
         }
         player.setVideoEffects(effects)
         previewVisualPipelineSignature = signature
         recordPlaybackDiagnostic(
             "VISUAL_PIPELINE signature=" + signature + " effects=" + effects.size +
-                " grade=" + gradeActive + " effectLayers=" + activeEffects.size +
+                " grade=" + gradeActive + " effectLayers=" + supportedEffects.size +
                 " transition=" + transitionActive
         )
     }
@@ -10487,6 +10494,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun restoreEffectClips(json: String?) {
+        // Preview state hanya berlaku untuk project yang sedang dibuka.
+        // Paksa pipeline disusun ulang sekali setelah data project dipulihkan.
+        effectPreviewStates.clear()
+        previewVisualPipelineSignature = "PROJECT_RESET"
+        previewVisualPipelineUpdatePending = false
         effectClipManager.clips.clear()
         if (json.isNullOrBlank()) return
         runCatching {
