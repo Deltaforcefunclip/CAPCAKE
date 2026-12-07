@@ -50,12 +50,15 @@ internal object AutoCutSpeechAnalyzer {
                 !label.contains("synthesizer") && !label.contains("singing")
             ) index else null
         }.toIntArray()
+        val singingIndices = labels.mapIndexedNotNull { index, raw ->
+            if (raw.trim().lowercase().contains("singing")) index else null
+        }.toIntArray()
         require(speechIndices.isNotEmpty()) { "Label model suara manusia tidak ditemukan." }
 
         val interpreter = Interpreter(modelFile, Interpreter.Options().setNumThreads(2))
         try {
             return decodeAndClassify(
-                context, Uri.parse(uriString), interpreter, speechIndices,
+                context, Uri.parse(uriString), interpreter, speechIndices, singingIndices,
                 sensitivity.coerceIn(0, 100), cancelled
             ) { percent -> onProgress(12 + (percent * 0.88f).toInt()) }
         } finally {
@@ -146,6 +149,7 @@ internal object AutoCutSpeechAnalyzer {
         uri: Uri,
         interpreter: Interpreter,
         speechIndices: IntArray,
+        singingIndices: IntArray,
         sensitivity: Int,
         cancelled: AtomicBoolean,
         onProgress: (Int) -> Unit
@@ -192,10 +196,16 @@ internal object AutoCutSpeechAnalyzer {
             fun classifyWindow() {
                 interpreter.run(window, output)
                 var score = 0f
+                var singingScore = 0f
                 for (index in speechIndices) {
                     if (index in output[0].indices) score = max(score, output[0][index])
                 }
-                if (score >= threshold) {
+                for (index in singingIndices) {
+                    if (index in output[0].indices) singingScore = max(singingScore, output[0][index])
+                }
+                // Bila model lebih yakin sedang mendengar nyanyian daripada percakapan,
+                // jangan mempertahankan bagian tersebut sebagai dialog.
+                if (score >= threshold && score >= singingScore * 1.10f) {
                     val start = windowStartSample * 1000L / SAMPLE_RATE
                     val end = (windowStartSample + WINDOW_SAMPLES) * 1000L / SAMPLE_RATE
                     intervals.add(Segment(start, end))
