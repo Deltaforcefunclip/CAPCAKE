@@ -10341,8 +10341,8 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             setPadding(0, dp(4), 0, dp(5))
         }
-        lateinit var fontTab: TextView
-        lateinit var fontGroupTab: TextView
+        var fontTab: TextView? = null
+        var fontGroupTab: TextView? = null
         fun styleFontTab(button: TextView, selected: Boolean) {
             button.setTextColor(if (selected) green else Color.LTGRAY)
             button.background = android.graphics.drawable.GradientDrawable().apply {
@@ -10396,16 +10396,16 @@ class MainActivity : AppCompatActivity() {
             showingGroupFont = false
             scroll.visibility = View.VISIBLE
             groupFontPage.visibility = View.GONE
-            styleFontTab(fontTab, true); styleFontTab(fontGroupTab, false)
+            fontTab?.let { styleFontTab(it, true) }; fontGroupTab?.let { styleFontTab(it, false) }
         }
         fontGroupTab = makeFontTab("FONT GROUP TEXT", false) {
             showingGroupFont = true
             scroll.visibility = View.GONE
             groupFontPage.visibility = View.VISIBLE
-            styleFontTab(fontTab, false); styleFontTab(fontGroupTab, true)
+            fontTab?.let { styleFontTab(it, false) }; fontGroupTab?.let { styleFontTab(it, true) }
         }
-        fontMenu.addView(fontTab, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
-        fontMenu.addView(fontGroupTab, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginStart = dp(4) })
+        fontMenu.addView(fontTab!!, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginEnd = dp(4) })
+        fontMenu.addView(fontGroupTab!!, LinearLayout.LayoutParams(0, dp(34), 1f).apply { marginStart = dp(4) })
         fontPickerPanel.addView(fontMenu, 1)
 
         val actions = LinearLayout(this).apply {
@@ -10468,9 +10468,13 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
+                val chosenFont = clip.fontName
+                val sourceFontChanged = chosenFont != fontPickerOriginalFont
+                finishPicker(true)
                 if (destination.isNotEmpty()) {
-                    val chosenFont = clip.fontName
-                    pushUndoSnapshot()
+                    // finishPicker(true) sudah membuat snapshot bila font sumber berubah.
+                    // Jika tidak berubah, buat snapshot sekarang sebelum menerapkan ke grup.
+                    if (!sourceFontChanged) pushUndoSnapshot()
                     destination.forEach { it.fontName = chosenFont }
                     updateTextPreview()
                     refreshTextTracks()
@@ -10481,7 +10485,6 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     showMessage("Pilih minimal satu kelompok Text.")
                 }
-                finishPicker(true)
             }
         }
         add.setOnClickListener { pickFonts.launch(arrayOf("*/*")) }
@@ -10978,19 +10981,19 @@ class MainActivity : AppCompatActivity() {
                 }
                 setOnClickListener { onClick() }
             }
-        lateinit var colorTab: TextView
-        lateinit var groupTab: TextView
+        var colorTab: TextView? = null
+        var groupTab: TextView? = null
         fun showColorPage(group: Boolean) {
             textColorPanel.visibility = if (group) View.GONE else View.VISIBLE
             groupPanel.visibility = if (group) View.VISIBLE else View.GONE
-            colorTab.setTextColor(if (group) Color.LTGRAY else green)
-            groupTab.setTextColor(if (group) green else Color.LTGRAY)
-            colorTab.background = android.graphics.drawable.GradientDrawable().apply {
+            colorTab?.setTextColor(if (group) Color.LTGRAY else green)
+            groupTab?.setTextColor(if (group) green else Color.LTGRAY)
+            colorTab?.background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(if (group) Color.rgb(30,30,30) else Color.rgb(35,52,43))
                 cornerRadius = dp(8).toFloat()
                 setStroke(dp(1), if (group) Color.rgb(55,55,55) else green)
             }
-            groupTab.background = android.graphics.drawable.GradientDrawable().apply {
+            groupTab?.background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(if (group) Color.rgb(35,52,43) else Color.rgb(30,30,30))
                 cornerRadius = dp(8).toFloat()
                 setStroke(dp(1), if (group) green else Color.rgb(55,55,55))
@@ -10998,8 +11001,8 @@ class MainActivity : AppCompatActivity() {
         }
         colorTab = menuTab("WARNA TEXT", true) { showColorPage(false) }
         groupTab = menuTab("WARNA GROUP TEXT", false) { showColorPage(true) }
-        menuBar.addView(colorTab, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(4) })
-        menuBar.addView(groupTab, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginStart = dp(4) })
+        menuBar.addView(colorTab!!, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginEnd = dp(4) })
+        menuBar.addView(groupTab!!, LinearLayout.LayoutParams(0, dp(36), 1f).apply { marginStart = dp(4) })
         root.addView(menuBar)
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
 
