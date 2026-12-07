@@ -207,7 +207,7 @@ internal object AutoCutSpeechAnalyzer {
                 // jangan mempertahankan bagian tersebut sebagai dialog.
                 if (score >= threshold && score >= singingScore * 1.10f) {
                     // YAMNet needs a 975 ms context window, but that entire window
-                    // must NOT become retained video. Keep only its central 250 ms hop;
+                    // must NOT become retained video. Keep only its central 100 ms hop;
                     // otherwise overlapping windows expand speech across long silent gaps.
                     val centerOffset = (WINDOW_SAMPLES - HOP_SAMPLES) / 2L
                     val startSample = windowStartSample + centerOffset
@@ -307,7 +307,7 @@ internal object AutoCutSpeechAnalyzer {
         val merged = mutableListOf<Segment>()
         var current = sorted.first()
         for (next in sorted.drop(1)) {
-            if (next.startMs <= current.endMs + 160L) {
+            if (next.startMs <= current.endMs + 400L) {
                 current = Segment(current.startMs, max(current.endMs, next.endMs))
             } else {
                 merged.add(current)
