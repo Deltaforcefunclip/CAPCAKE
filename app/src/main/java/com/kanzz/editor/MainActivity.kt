@@ -10686,6 +10686,7 @@ class MainActivity : AppCompatActivity() {
     private fun showTextColorPicker() {
         val clip = selectedTextClip() ?: return
         val originalColor = clip.color
+        val originalOpacity = clip.opacity
         val hsv = FloatArray(3)
         Color.colorToHSV(originalColor, hsv)
         var hue = hsv[0]
@@ -10696,31 +10697,45 @@ class MainActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(14), dp(18), dp(12))
+            setPadding(dp(16), dp(12), dp(16), dp(12))
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(Color.rgb(18, 18, 18))
                 cornerRadius = dp(20).toFloat()
                 setStroke(dp(1), Color.rgb(55, 55, 55))
             }
         }
-        root.addView(TextView(this).apply {
-            text = "WARNA TEKS"
-            textSize = 15f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setPadding(0, 0, 0, dp(8))
-        })
+        fun makePanel(title: String): LinearLayout {
+            val panel = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.rgb(27, 27, 27))
+                    cornerRadius = dp(13).toFloat()
+                    setStroke(dp(1), Color.rgb(54, 54, 54))
+                }
+            }
+            panel.addView(TextView(this).apply {
+                text = title
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(green)
+                setPadding(0, 0, 0, dp(8))
+            })
+            return panel
+        }
 
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val textColorPanel = makePanel("WARNA TEXT")
         val wheel = HueSaturationWheel(this, hue, hsv[1]) { selectedHue, saturation ->
             hue = selectedHue
             wheelColor = Color.HSVToColor(floatArrayOf(hue, saturation.coerceIn(0f, 1f), 1f))
             wheelColorChanged?.invoke(wheelColor)
         }
-        root.addView(wheel, LinearLayout.LayoutParams(dp(218), dp(218)).apply {
+        textColorPanel.addView(wheel, LinearLayout.LayoutParams(dp(210), dp(210)).apply {
             gravity = Gravity.CENTER
         })
-
         val preview = View(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(originalColor)
@@ -10728,14 +10743,14 @@ class MainActivity : AppCompatActivity() {
                 cornerRadius = dp(8).toFloat()
             }
         }
-        root.addView(TextView(this).apply {
+        textColorPanel.addView(TextView(this).apply {
             text = "PREVIEW WARNA"
             textSize = 10f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.LTGRAY)
-            setPadding(0, dp(8), 0, dp(5))
+            setPadding(0, dp(7), 0, dp(4))
         })
-        root.addView(preview, LinearLayout.LayoutParams(-1, dp(18)))
+        textColorPanel.addView(preview, LinearLayout.LayoutParams(-1, dp(18)))
 
         fun blend(from: Int, to: Int, amount: Float): Int {
             val t = amount.coerceIn(0f, 1f)
@@ -10745,11 +10760,14 @@ class MainActivity : AppCompatActivity() {
                 (Color.blue(from) + (Color.blue(to) - Color.blue(from)) * t).toInt()
             )
         }
-        fun applyLiveColor() {
+        fun saveUndoOnce() {
             if (!undoSaved) {
                 pushUndoSnapshot()
                 undoSaved = true
             }
+        }
+        fun applyLiveColor() {
+            saveUndoOnce()
             val softened = blend(Color.WHITE, wheelColor, whiteMix)
             clip.color = blend(Color.BLACK, softened, blackMix)
             preview.background = android.graphics.drawable.GradientDrawable().apply {
@@ -10763,31 +10781,94 @@ class MainActivity : AppCompatActivity() {
             blackMix = value / 100f
             applyLiveColor()
         }
-        val whiteSlider = GradientColorSlider(this, Color.WHITE, wheelColor, 100) { value ->
-            whiteMix = value / 100f
-            applyLiveColor()
-        }
-        root.addView(TextView(this).apply {
+        textColorPanel.addView(TextView(this).apply {
             text = "KEDALAMAN WARNA"
             textSize = 10f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.LTGRAY)
-            setPadding(0, dp(9), 0, 0)
+            setPadding(0, dp(8), 0, 0)
         })
-        root.addView(blackSlider, LinearLayout.LayoutParams(-1, dp(34)))
-        root.addView(TextView(this).apply {
+        textColorPanel.addView(blackSlider, LinearLayout.LayoutParams(-1, dp(34)))
+        val whiteSlider = GradientColorSlider(this, Color.WHITE, wheelColor, 100) { value ->
+            whiteMix = value / 100f
+            applyLiveColor()
+        }
+        textColorPanel.addView(TextView(this).apply {
             text = "CAMPURAN PUTIH"
             textSize = 10f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.LTGRAY)
             setPadding(0, dp(2), 0, 0)
         })
-        root.addView(whiteSlider, LinearLayout.LayoutParams(-1, dp(34)))
+        textColorPanel.addView(whiteSlider, LinearLayout.LayoutParams(-1, dp(34)))
+
+        val opacityLabel = TextView(this).apply {
+            text = "OPASITAS  ${(originalOpacity * 100f).toInt()}%"
+            textSize = 10f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.LTGRAY)
+            setPadding(0, dp(7), 0, 0)
+        }
+        val opacitySlider = SeekBar(this).apply {
+            max = 100
+            progress = (originalOpacity.coerceIn(0f, 1f) * 100f).toInt()
+            progressTintList = android.content.res.ColorStateList.valueOf(green)
+            thumbTintList = android.content.res.ColorStateList.valueOf(green)
+        }
+        opacitySlider.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: SeekBar?, value: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                saveUndoOnce()
+                clip.opacity = value / 100f
+                opacityLabel.text = "OPASITAS  ${value}%"
+                updateTextPreview()
+            }
+            override fun onStartTrackingTouch(bar: SeekBar?) {}
+            override fun onStopTrackingTouch(bar: SeekBar?) {}
+        })
+        textColorPanel.addView(opacityLabel)
+        textColorPanel.addView(opacitySlider, LinearLayout.LayoutParams(-1, dp(36)))
+        content.addView(textColorPanel)
+
+        val groupPanel = makePanel("WARNA GROUP TEXT")
+        groupPanel.addView(TextView(this).apply {
+            text = "Pilih kelompok Text yang akan menerima warna ini."
+            textSize = 10f
+            setTextColor(Color.LTGRAY)
+            setPadding(0, 0, 0, dp(5))
+        })
+        val targets = linkedMapOf<String, CheckBox>()
+        fun addTarget(label: String, key: String) {
+            val row = CheckBox(this).apply {
+                text = label
+                textSize = 12f
+                setTextColor(Color.WHITE)
+                buttonTintList = android.content.res.ColorStateList.valueOf(green)
+                minHeight = dp(36)
+                isChecked = false
+            }
+            targets[key] = row
+            groupPanel.addView(row, LinearLayout.LayoutParams(-1, dp(36)))
+        }
+        addTarget("Playhead", "PLAYHEAD")
+        val laneCount = (textClipManager.clips.maxOfOrNull { it.trackIndex } ?: 0) + 1
+        repeat(laneCount.coerceAtLeast(1)) { lane ->
+            addTarget("Layer ${lane + 1}", "LAYER:$lane")
+        }
+        content.addView(groupPanel, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(10)
+        })
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = false
+            addView(content)
+        }
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, 0)
+            setPadding(0, dp(10), 0, 0)
         }
         fun action(label: String, primary: Boolean) = TextView(this).apply {
             text = label
@@ -10795,14 +10876,14 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD
             gravity = Gravity.CENTER
             setTextColor(if (primary) Color.rgb(15, 15, 15) else Color.LTGRAY)
-            setPadding(dp(18), dp(9), dp(18), dp(9))
+            setPadding(dp(18), dp(10), dp(18), dp(10))
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(if (primary) green else Color.rgb(38, 38, 38))
                 cornerRadius = dp(10).toFloat()
             }
         }
         val cancel = action("BATAL", false)
-        val done = action("SELESAI", true)
+        val done = action("TERAPKAN", true)
         actions.addView(cancel, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
         actions.addView(done, LinearLayout.LayoutParams(-2, -2))
         root.addView(actions)
@@ -10811,25 +10892,54 @@ class MainActivity : AppCompatActivity() {
         dialog.setCanceledOnTouchOutside(false)
         cancel.setOnClickListener {
             clip.color = originalColor
+            clip.opacity = originalOpacity
             if (undoSaved) undoStack.removeLastOrNull()
             undoSaved = false
             updateTextPreview()
             dialog.dismiss()
         }
         done.setOnClickListener {
-            if (undoSaved) saveCurrentProject()
+            val selectedTargets = targets.filterValues { it.isChecked }.keys
+            val playhead = currentTimelinePosition().coerceAtLeast(0L)
+            val destination = textClipManager.clips.filter { target ->
+                selectedTargets.any { key ->
+                    when {
+                        key == "PLAYHEAD" ->
+                            playhead >= target.startTimeMs && playhead < target.endTimeMs
+                        key.startsWith("LAYER:") ->
+                            target.trackIndex == key.substringAfter(":").toIntOrNull()
+                        else -> false
+                    }
+                }
+            }
+            if (selectedTargets.isNotEmpty() && destination.isNotEmpty()) {
+                saveUndoOnce()
+                destination.forEach { target -> target.color = clip.color }
+            }
+            if (undoSaved || selectedTargets.isNotEmpty()) {
+                if (!undoSaved) saveUndoOnce()
+                updateTextPreview()
+                refreshTextTracks()
+                saveCurrentProject()
+            }
             dialog.dismiss()
+            if (selectedTargets.isNotEmpty()) {
+                showMessage(if (destination.isEmpty()) {
+                    "Tidak ada Text clip pada kelompok yang dipilih."
+                } else {
+                    "Warna diterapkan ke ${destination.size} Text clip."
+                })
+            }
         }
         dialog.show()
         dialog.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
             setLayout(android.view.WindowManager.LayoutParams.MATCH_PARENT,
-                android.view.WindowManager.LayoutParams.WRAP_CONTENT)
+                (resources.displayMetrics.heightPixels * 0.86f).toInt())
             setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
             setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
             attributes = attributes.apply { dimAmount = 0f }
         }
-        // Warna pada kedua gradient mengikuti pilihan wheel tanpa membuat ulang popup.
         wheelColorChanged = { color ->
             wheelColor = color
             blackSlider.setEndColor(color)
