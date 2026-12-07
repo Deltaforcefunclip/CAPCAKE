@@ -14,6 +14,7 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
+import kotlin.math.sqrt
 
 /**
  * Offline-after-first-download human-speech detector based on the YAMNet AudioSet classifier.
@@ -205,11 +206,17 @@ internal object AutoCutSpeechAnalyzer {
                 }
                 // Bila model lebih yakin sedang mendengar nyanyian daripada percakapan,
                 // jangan mempertahankan bagian tersebut sebagai dialog.
-                if (score >= threshold && score >= singingScore * 1.10f) {
-                    // YAMNet needs a 975 ms context window, but that entire window
-                    // must NOT become retained video. Keep only its central 100 ms hop;
-                    // otherwise overlapping windows expand speech across long silent gaps.
-                    val centerOffset = (WINDOW_SAMPLES - HOP_SAMPLES) / 2L
+                // YAMNet classifies a broad 975 ms context. A speech score alone can
+                // therefore remain positive while the 100 ms center is actually silent.
+                // Gate each center hop by its own short-term RMS to avoid retaining those gaps.
+                val centerOffset = (WINDOW_SAMPLES - HOP_SAMPLES) / 2
+                var energySum = 0.0
+                for (i in centerOffset until centerOffset + HOP_SAMPLES) {
+                    val sample = window[i].toDouble()
+                    energySum += sample * sample
+                }
+                val centerRms = sqrt(energySum / HOP_SAMPLES).toFloat()
+                if (score >= threshold && score >= singingScore * 1.10f && centerRms >= 0.004f) {
                     val startSample = windowStartSample + centerOffset
                     val start = startSample * 1000L / SAMPLE_RATE
                     val end = (startSample + HOP_SAMPLES) * 1000L / SAMPLE_RATE
@@ -307,7 +314,7 @@ internal object AutoCutSpeechAnalyzer {
         val merged = mutableListOf<Segment>()
         var current = sorted.first()
         for (next in sorted.drop(1)) {
-            if (next.startMs <= current.endMs + 400L) {
+            if (next.startMs <= current.endMs + 120L) {
                 current = Segment(current.startMs, max(current.endMs, next.endMs))
             } else {
                 merged.add(current)
