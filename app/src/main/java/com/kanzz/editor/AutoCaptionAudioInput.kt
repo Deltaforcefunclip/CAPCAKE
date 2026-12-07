@@ -1,0 +1,201 @@
+package com.kanzz.editor
+
+import android.content.Context
+import android.content.ContentResolver
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.floor
+
+/**
+ * Membaca WAV PCM 16-bit atau mendekode audio dari container umum (MP4/M4A/MP3,
+ * dan format lain yang didukung decoder Android), lalu menghasilkan mono 16 kHz.
+ */
+internal object AutoCaptionAudioInput {
+    fun read16kMono(context: Context, uri: Uri): FloatArray {
+        val resolver = context.contentResolver
+        val prefix = resolver.openInputStream(uri)?.use { input ->
+            ByteArray(12).also { buffer ->
+                var offset = 0
+                while (offset < buffer.size) {
+                    val count = input.read(buffer, offset, buffer.size - offset)
+                    if (count <= 0) break
+                    offset += count
+                }
+            }
+        } ?: error("Tidak bisa membuka file")
+        return if (prefix.size >= 12 && String(prefix, 0, 4) == "RIFF" &&
+            String(prefix, 8, 4) == "WAVE") {
+            decodeWav(resolver, uri)
+        } else {
+            decodeMedia(context, uri)
+        }
+    }
+
+    private fun decodeWav(resolver: ContentResolver, uri: Uri): FloatArray {
+        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Tidak bisa membuka WAV")
+        require(bytes.size >= 44) { "Header WAV tidak lengkap" }
+        val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        var offset = 12
+        var format = 0
+        var channels = 0
+        var rate = 0
+        var bits = 0
+        var dataOffset = -1
+        var dataSize = 0
+        while (offset + 8 <= bytes.size) {
+            val size = b.getInt(offset + 4).coerceAtLeast(0)
+            val start = offset + 8
+            if (start + size > bytes.size) break
+            when (String(bytes, offset, 4)) {
+                "fmt " -> if (size >= 16) {
+                    format = b.getShort(start).toInt() and 0xffff
+                    channels = b.getShort(start + 2).toInt() and 0xffff
+                    rate = b.getInt(start + 4)
+                    bits = b.getShort(start + 14).toInt() and 0xffff
+                }
+                "data" -> { dataOffset = start; dataSize = size; break }
+            }
+            offset = start + size + (size and 1)
+        }
+        require(format == 1 && bits == 16 && channels in 1..8 && rate > 0 && dataOffset >= 0) {
+            "WAV harus PCM 16-bit (mono/stereo/multichannel)."
+        }
+        val frameCount = dataSize / (channels * 2)
+        val mono = FloatArray(frameCount)
+        for (frame in 0 until frameCount) {
+            var sum = 0f
+            for (channel in 0 until channels) {
+                sum += b.getShort(dataOffset + (frame * channels + channel) * 2) / 32768f
+            }
+            mono[frame] = sum / channels
+        }
+        return resample(mono, rate, 16000)
+    }
+
+    private fun decodeMedia(context: Context, uri: Uri): FloatArray {
+        val extractor = MediaExtractor()
+        var codec: MediaCodec? = null
+        try {
+            extractor.setDataSource(context, uri, null)
+            var track = -1
+            var format: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val candidate = extractor.getTrackFormat(i)
+                val mime = candidate.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("audio/")) { track = i; format = candidate; break }
+            }
+            require(track >= 0 && format != null) { "File tidak memiliki track audio yang didukung." }
+            extractor.selectTrack(track)
+            val mime = format.getString(MediaFormat.KEY_MIME)!!
+            codec = MediaCodec.createDecoderByType(mime)
+            codec.configure(format, null, null, 0)
+            codec.start()
+
+            val pcm = ByteArrayOutputStream()
+            val info = MediaCodec.BufferInfo()
+            var inputDone = false
+            var outputDone = false
+            var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 0
+            var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 0
+            var pcmEncoding = 2
+            var idleLoops = 0
+
+            while (!outputDone) {
+                if (!inputDone) {
+                    val inputIndex = codec.dequeueInputBuffer(10000)
+                    if (inputIndex >= 0) {
+                        val inputBuffer = codec.getInputBuffer(inputIndex)!!
+                        val size = extractor.readSampleData(inputBuffer, 0)
+                        if (size < 0) {
+                            codec.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            codec.queueInputBuffer(inputIndex, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+
+                when (val outputIndex = codec.dequeueOutputBuffer(info, 10000)) {
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                        idleLoops++
+                        if (inputDone && idleLoops > 100) error("Decoder audio berhenti sebelum selesai.")
+                    }
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val out = codec.outputFormat
+                        if (out.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sampleRate = out.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        if (out.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = out.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                        if (out.containsKey(MediaFormat.KEY_PCM_ENCODING)) pcmEncoding = out.getInteger(MediaFormat.KEY_PCM_ENCODING)
+                    }
+                    else -> if (outputIndex >= 0) {
+                        idleLoops = 0
+                        if (info.size > 0) {
+                            val buffer = codec.getOutputBuffer(outputIndex)!!
+                            buffer.position(info.offset)
+                            buffer.limit(info.offset + info.size)
+                            val chunk = ByteArray(info.size)
+                            buffer.get(chunk)
+                            pcm.write(chunk)
+                        }
+                        outputDone = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                        codec.releaseOutputBuffer(outputIndex, false)
+                    }
+                }
+            }
+            require(sampleRate > 0 && channels in 1..8 && pcm.size() > 0) {
+                "Decoder tidak menghasilkan PCM audio yang valid."
+            }
+            return pcmToMono16k(pcm.toByteArray(), channels, sampleRate, pcmEncoding)
+        } finally {
+            try { codec?.stop() } catch (_: Exception) {}
+            try { codec?.release() } catch (_: Exception) {}
+            extractor.release()
+        }
+    }
+
+    private fun pcmToMono16k(bytes: ByteArray, channels: Int, rate: Int, encoding: Int): FloatArray {
+        val bytesPerSample = when (encoding) {
+            4 -> 4 // AudioFormat.ENCODING_PCM_FLOAT
+            3 -> 1 // AudioFormat.ENCODING_PCM_8BIT
+            else -> 2 // PCM 16-bit
+        }
+        val frameSize = channels * bytesPerSample
+        val frames = bytes.size / frameSize
+        require(frames > 0) { "Data PCM kosong." }
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val mono = FloatArray(frames)
+        for (frame in 0 until frames) {
+            var sum = 0f
+            for (channel in 0 until channels) {
+                val position = frame * frameSize + channel * bytesPerSample
+                val value = when (encoding) {
+                    4 -> buffer.getFloat(position).coerceIn(-1f, 1f)
+                    3 -> ((bytes[position].toInt() and 0xff) - 128) / 128f
+                    else -> buffer.getShort(position).toInt() / 32768f
+                }
+                sum += value
+            }
+            mono[frame] = sum / channels
+        }
+        return resample(mono, rate, 16000)
+    }
+
+    private fun resample(input: FloatArray, sourceRate: Int, targetRate: Int): FloatArray {
+        require(input.isNotEmpty()) { "Audio kosong." }
+        require(sourceRate > 0) { "Sample rate audio tidak valid." }
+        if (sourceRate == targetRate) return input
+        val outputSize = (input.size.toLong() * targetRate / sourceRate).coerceAtLeast(1).toInt()
+        return FloatArray(outputSize) { index ->
+            val sourcePosition = index.toDouble() * sourceRate / targetRate
+            val left = floor(sourcePosition).toInt().coerceIn(0, input.lastIndex)
+            val right = (left + 1).coerceAtMost(input.lastIndex)
+            val fraction = (sourcePosition - left).toFloat()
+            input[left] * (1f - fraction) + input[right] * fraction
+        }
+    }
+}
