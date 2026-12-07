@@ -62,5 +62,10 @@ dependencies {
     implementation("androidx.media3:media3-effect:1.12.0-beta01")
     implementation("org.tensorflow:tensorflow-lite:2.17.0")
 
+    // Offline Indonesian Whisper; model weights are downloaded/imported separately, not bundled in APK.
+    implementation("com.github.k2-fsa:sherpa-onnx:v2.0.1") {
+        exclude(group = "com.github.k2-fsa.sherpa-onnx", module = "sherpa-onnx-jvm")
+    }
+
     testImplementation("junit:junit:4.13.2")
 }
