@@ -1183,6 +1183,34 @@ class MainActivity : AppCompatActivity() {
     // VIDEO PICKER
     // =====================================
 
+    private val importAutoCaptionModel =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                autoCutExecutor.execute {
+                    try {
+                        AutoCaptionEngine.importBackup(this, uri)
+                        handler.post { showMessage("Model Whisper berhasil diimpor. AUTO CAPTION siap offline.") }
+                    } catch (error: Exception) {
+                        handler.post { showMessage("Impor model gagal: ${error.message}") }
+                    }
+                }
+            }
+        }
+
+    private val exportAutoCaptionModel =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+            if (uri != null) {
+                autoCutExecutor.execute {
+                    try {
+                        AutoCaptionEngine.exportBackup(this, uri)
+                        handler.post { showMessage("Cadangan model Whisper berhasil disimpan.") }
+                    } catch (error: Exception) {
+                        handler.post { showMessage("Cadangan model gagal: ${error.message}") }
+                    }
+                }
+            }
+        }
+
     private val pickVideo =
         registerForActivityResult(
             ActivityResultContracts.OpenDocument()
@@ -5642,6 +5670,160 @@ class MainActivity : AppCompatActivity() {
         overlayVideoClips.size + textClipManager.clips.size +
             effectClipManager.clips.size + audioClipManager.clips.size
 
+    private fun showAutoCaptionPopup() {
+        val modelReady = AutoCaptionEngine.isModelReady(this)
+        val options = arrayOf(
+            if (modelReady) "Model Whisper: SIAP (offline)" else "Unduh model Whisper-small (±360 MB)",
+            "Impor cadangan model (.zip)",
+            "Simpan cadangan model (.zip)",
+            "Buat caption per kata dari timeline"
+        )
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("AUTO CAPTION • Bahasa Indonesia")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> if (modelReady) {
+                        showMessage("Model Whisper sudah siap digunakan offline.")
+                    } else downloadAutoCaptionModel()
+                    1 -> importAutoCaptionModel.launch(arrayOf("application/zip", "application/octet-stream"))
+                    2 -> {
+                        if (!AutoCaptionEngine.isModelReady(this)) {
+                            showMessage("Unduh atau impor model terlebih dahulu.")
+                        } else exportAutoCaptionModel.launch("CUPCAKE-Whisper-small-model.zip")
+                    }
+                    3 -> {
+                        if (!AutoCaptionEngine.isModelReady(this)) {
+                            showMessage("Impor cadangan model atau unduh model terlebih dahulu.")
+                        } else runAutoCaptionForTimeline()
+                    }
+                }
+            }
+            .setNegativeButton("TUTUP", null)
+            .show()
+    }
+
+    private fun downloadAutoCaptionModel() {
+        val dialog = android.app.ProgressDialog(this).apply {
+            setTitle("Mengunduh Whisper-small")
+            setMessage("Model diunduh satu kali dan disimpan di perangkat.")
+            setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL)
+            max = 100
+            setCancelable(false)
+            show()
+        }
+        autoCutExecutor.execute {
+            try {
+                AutoCaptionEngine.downloadModel(this) { value ->
+                    handler.post { if (!isFinishing && !isDestroyed) dialog.progress = value }
+                }
+                handler.post {
+                    if (!isFinishing && !isDestroyed) {
+                        dialog.dismiss()
+                        showMessage("Model Whisper berhasil disimpan. Siap digunakan offline.")
+                    }
+                }
+            } catch (error: Exception) {
+                handler.post {
+                    if (!isFinishing && !isDestroyed) {
+                        dialog.dismiss()
+                        showMessage("Unduh model gagal: ${error.message}")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runAutoCaptionForTimeline() {
+        if (autoCutRunning) {
+            showMessage("Proses analisis lain sedang berjalan. Tunggu sampai selesai.")
+            return
+        }
+        val sourceClips = videoClipManager.clips.filter { !it.isImage }.map { it.copy() }
+        if (sourceClips.isEmpty()) {
+            showMessage("Timeline belum memiliki klip video dengan audio.")
+            return
+        }
+
+        val progressDialog = android.app.ProgressDialog(this).apply {
+            setTitle("AUTO CAPTION")
+            setMessage("Menyiapkan transkripsi per kata…")
+            setProgressStyle(android.app.ProgressDialog.STYLE_HORIZONTAL)
+            max = 100
+            setCancelable(false)
+            show()
+        }
+        autoCutRunning = true
+        autoCutExecutor.execute {
+            try {
+                val wordsByUri = linkedMapOf<String, List<AutoCaptionEngine.Word>>()
+                val uniqueUris = sourceClips.map { it.sourceUri }.distinct()
+                uniqueUris.forEachIndexed { index, source ->
+                    val words = AutoCaptionEngine.transcribe(this, Uri.parse(source)) { percent ->
+                        val overall = ((index + percent / 100f) / uniqueUris.size * 100f).toInt()
+                        handler.post {
+                            if (!isFinishing && !isDestroyed) {
+                                progressDialog.progress = overall
+                                progressDialog.setMessage("Mengenali ucapan • ${index + 1}/${uniqueUris.size}")
+                            }
+                        }
+                    }
+                    wordsByUri[source] = words
+                }
+
+                val generated = mutableListOf<TextClip>()
+                sourceClips.forEach { clip ->
+                    val speed = clip.speed.coerceIn(0.25f, 4f)
+                    wordsByUri[clip.sourceUri].orEmpty().forEach { word ->
+                        val sourceStart = maxOf(word.startMs, clip.sourceStartMs)
+                        val sourceEnd = minOf(word.endMs, clip.sourceEndMs)
+                        if (sourceEnd <= sourceStart) return@forEach
+                        val start = clip.timelineStartMs +
+                            ((sourceStart - clip.sourceStartMs) / speed).toLong()
+                        val end = clip.timelineStartMs +
+                            ((sourceEnd - clip.sourceStartMs) / speed).toLong()
+                        val duration = (end - start).coerceIn(40L, 1_500L)
+                        if (word.text.isNotBlank()) {
+                            generated.add(TextClip(
+                                text = word.text,
+                                startTimeMs = start.coerceAtLeast(0L),
+                                durationMs = duration
+                            ))
+                        }
+                    }
+                }
+
+                handler.post {
+                    autoCutRunning = false
+                    if (isFinishing || isDestroyed) return@post
+                    progressDialog.dismiss()
+                    if (generated.isEmpty()) {
+                        showMessage("Tidak ada kata bertimestamp yang bisa ditempatkan ke timeline.")
+                        return@post
+                    }
+                    pushUndoSnapshot()
+                    generated.forEach { textClipManager.add(it) }
+                    activeLayerGroup = "TEXT"
+                    selectedTextClipId = null
+                    selectedAudioClipId = null
+                    selectedEffectClipId = null
+                    refreshTextTracks()
+                    updateTextPreview()
+                    saveCurrentProject()
+                    updateToolMenu()
+                    showMessage("AUTO CAPTION selesai: ${generated.size} caption per kata ditambahkan ke layer Text.")
+                }
+            } catch (error: Exception) {
+                handler.post {
+                    autoCutRunning = false
+                    if (!isFinishing && !isDestroyed) {
+                        progressDialog.dismiss()
+                        showMessage("AUTO CAPTION gagal: ${error.message}")
+                    }
+                }
+            }
+        }
+    }
+
     private fun showAutoCutPopup() {
         if (autoCutRunning) return
         if (autoCutLayerClipCount() > 0) {
@@ -5966,6 +6148,7 @@ class MainActivity : AppCompatActivity() {
                 "✧" to "Effect",
                 "▣" to "Rasio",
                 "CC" to "Subtitles",
+                "CC+" to "AUTO CAPTION",
                 "♫" to "Normalisasi",
                 "☆" to "Filter",
                 "◉" to "Sesuaikan",
@@ -5994,6 +6177,7 @@ class MainActivity : AppCompatActivity() {
                 when (pair.second) {
 
                     "AUTO CUT" -> showAutoCutPopup()
+                    "AUTO CAPTION" -> showAutoCaptionPopup()
 
                     "Potong" -> {
                         if (selectedOverlayVideoClipId != null) {
