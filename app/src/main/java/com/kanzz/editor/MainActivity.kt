@@ -5166,6 +5166,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Rebuild playlist setelah edit, lalu seek dan lanjutkan playback setelah decoder siap. */
     private fun refreshEditedPreview(positionMs: Long = currentTimelinePosition()) {
+        syncAutoCaptionPositions()
+        if (::thisTextTracksContainer.isInitialized) refreshTextTracks()
         val caller = Thread.currentThread().stackTrace
             .dropWhile { it.methodName != "refreshEditedPreview" }
             .drop(1)
