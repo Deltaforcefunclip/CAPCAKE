@@ -16720,6 +16720,8 @@ class TimelineView(
             MotionEvent.ACTION_UP -> {
                 scrubVelocityTracker?.computeCurrentVelocity(1000)
                 val swipeVelocityX = scrubVelocityTracker?.xVelocity ?: 0f
+                val wasTrimGesture = trimClipId != null
+                val wasClipDrag = isDraggingClip
                 scrubVelocityTracker?.recycle()
                 scrubVelocityTracker = null
                 pointerDown = false
@@ -16789,7 +16791,7 @@ class TimelineView(
                     }
                 }
 
-                if (isScrubbingTimeline && trimClipId == null && !isDraggingClip && !isPinchGesture) {
+                if (moved && !wasTrimGesture && !wasClipDrag && !isPinchGesture) {
                     startTimelineFling(swipeVelocityX)
                 }
                 isDraggingClip = false
