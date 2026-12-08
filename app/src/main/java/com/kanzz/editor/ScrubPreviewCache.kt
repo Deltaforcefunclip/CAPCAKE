@@ -66,6 +66,20 @@ class ScrubPreviewCache(context: Context) {
         val key = "${safe(projectId)}/${safe(clipId)}/$bucketMs"
         val cached = memoryCache.get(key)
         if (cached != null && !cached.isRecycled) {
+            var startPrefetchWorker = false
+            synchronized(lock) {
+                if (!closed && projectId !in deletedProjects) {
+                    enqueueAdjacentPrefetchLocked(projectId, clipId, sourceUri, bucketMs)
+                    if (!workerRunning && queue.isNotEmpty()) {
+                        workerRunning = true
+                        startPrefetchWorker = true
+                    }
+                }
+            }
+            if (startPrefetchWorker) {
+                runCatching { executor.execute { drainQueue() } }
+                    .onFailure { synchronized(lock) { workerRunning = false } }
+            }
             Log.d("CAPCAKE_RENDER", "SCRUB_CACHE_HIT source=RAM clip=${clipId.take(8)} time=${bucketMs}ms")
             callback(cached)
             return
@@ -88,22 +102,7 @@ class ScrubPreviewCache(context: Context) {
                     queue.addFirst(Request(projectId, clipId, sourceUri, bucketMs, key, clipGeneration))
                     queuedKeys.add(key)
 
-                    // Prefetch satu frame di tiap sisi (±250 ms) sebagai buffer
-                    // arah maju/mundur. Request aktif selalu berada di depan antrean.
-                    listOf(bucketMs - SAMPLE_INTERVAL_MS, bucketMs + SAMPLE_INTERVAL_MS)
-                        .filter { it >= 0L }
-                        .forEach { nearbyMs ->
-                            val nearbyKey = "${safe(projectId)}/${safe(clipId)}/$nearbyMs"
-                            if (nearbyKey !in queuedKeys && memoryCache.get(nearbyKey) == null &&
-                                !frameFile(projectId, clipId, nearbyMs).isFile
-                            ) {
-                                queue.addLast(
-                                    Request(projectId, clipId, sourceUri, nearbyMs, nearbyKey, clipGeneration)
-                                )
-                                queuedKeys.add(nearbyKey)
-                                callbacks.putIfAbsent(nearbyKey, mutableListOf())
-                            }
-                        }
+                    enqueueAdjacentPrefetchLocked(projectId, clipId, sourceUri, bucketMs, clipGeneration)
 
                     // Batasi antrean agar gerakan jari terbaru tetap diprioritaskan.
                     while (queue.size > MAX_PENDING_REQUESTS) {
@@ -125,6 +124,41 @@ class ScrubPreviewCache(context: Context) {
             } catch (_: Exception) {
                 synchronized(lock) { workerRunning = false }
             }
+        }
+    }
+
+    /**
+     * Queue one frame on either side of the current bucket. Also called on RAM
+     * hits so a warm current frame can still prepare the next scrub targets.
+     * Existing callbacks entries include in-flight work and prevent duplicates.
+     * Caller must hold lock.
+     */
+    private fun enqueueAdjacentPrefetchLocked(
+        projectId: String,
+        clipId: String,
+        sourceUri: String,
+        bucketMs: Long,
+        generation: Long = clipGenerations["$projectId/$clipId"] ?: 0L
+    ) {
+        listOf(bucketMs - SAMPLE_INTERVAL_MS, bucketMs + SAMPLE_INTERVAL_MS)
+            .filter { it >= 0L }
+            .forEach { nearbyMs ->
+                val nearbyKey = "${safe(projectId)}/${safe(clipId)}/$nearbyMs"
+                if (nearbyKey !in queuedKeys && nearbyKey !in callbacks &&
+                    memoryCache.get(nearbyKey) == null &&
+                    !frameFile(projectId, clipId, nearbyMs).isFile
+                ) {
+                    queue.addLast(
+                        Request(projectId, clipId, sourceUri, nearbyMs, nearbyKey, generation)
+                    )
+                    queuedKeys.add(nearbyKey)
+                    callbacks[nearbyKey] = mutableListOf()
+                }
+            }
+        while (queue.size > MAX_PENDING_REQUESTS) {
+            val dropped = queue.removeLast()
+            queuedKeys.remove(dropped.key)
+            callbacks.remove(dropped.key)
         }
     }
 
