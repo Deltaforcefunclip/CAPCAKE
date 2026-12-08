@@ -205,8 +205,14 @@ internal object AutoCaptionEngine {
         return grouped.mapIndexedNotNull { index, word ->
             val start = word.start.coerceIn(0f, audioDurationSec)
             val nextStart = grouped.getOrNull(index + 1)?.start
+            // Jangan otomatis memperpanjang akhir kata sampai awal kata berikutnya.
+            // Itu menghapus informasi jeda: timestamp akhir kata sebelumnya akan
+            // selalu menempel pada start kata berikutnya, sehingga pemisah jeda
+            // panjang di pembentukan kelompok caption tidak pernah terdeteksi.
             val naturalEnd = when {
-                nextStart != null && nextStart > start + 0.02f -> nextStart
+                nextStart != null && word.measuredEnd > start + 0.02f ->
+                    min(word.measuredEnd, nextStart)
+                nextStart != null -> nextStart
                 word.measuredEnd > start -> word.measuredEnd
                 else -> start + 0.30f
             }
