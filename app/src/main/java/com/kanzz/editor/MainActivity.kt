@@ -743,7 +743,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingScrubPositionMs = 0L
     private var isTimelineScrubbing = false
     private var scrubSeekScheduled = false
-    // Hanya satu seek scrub boleh berjalan; gerakan berikutnya digabung ke target terbaru.
+    // Menandai apakah frame untuk target seek terbaru sudah diterima.
+    // Tidak lagi menjadi kunci antrean: seek terbaru boleh menggantikan target sebelumnya.
     private var scrubSeekInFlight = false
     private var scrubFinishing = false
     private var lastScrubSeekElapsedMs = 0L
@@ -989,7 +990,7 @@ class MainActivity : AppCompatActivity() {
 
     private val scrubSeekRunnable: Runnable = Runnable {
         scrubSeekScheduled = false
-        if (!isTimelineScrubbing || scrubFinishing || scrubSeekInFlight) return@Runnable
+        if (!isTimelineScrubbing || scrubFinishing) return@Runnable
         val activeScrubPlayerReady = if (dedicatedScrubProxyActive) {
             dedicatedScrubPlayer?.playbackState == Player.STATE_READY ||
                 dedicatedScrubPlayer?.playbackState == Player.STATE_ENDED
@@ -999,8 +1000,8 @@ class MainActivity : AppCompatActivity() {
         if (activeScrubPlayerReady) {
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - lastScrubSeekElapsedMs
-            // Interval tetap membatasi beban, sementara satu-seek-aktif mencegah
-            // seek baru menimpa decoder yang belum mengeluarkan frame.
+            // Interval membatasi frekuensi permintaan. Seek terbaru boleh dikirim
+            // meskipun frame target sebelumnya belum tiba (latest-request-wins).
             val interval = scrubFrameIntervalMs
             if (elapsed < interval) {
                 scrubSeekScheduled = true
@@ -1030,6 +1031,12 @@ class MainActivity : AppCompatActivity() {
                     if (!seekDedicatedScrubProxy(target)) {
                         dedicatedScrubExpectedFramePositionMs = -1L
                         seekTimelinePosition(target)
+                    }
+                    // Jadwalkan sampling berikutnya tanpa menunggu metadata frame.
+                    // Jika jari masih bergerak, target baru akan menggantikan target ini.
+                    if (!scrubSeekScheduled && isTimelineScrubbing && !scrubFinishing) {
+                        scrubSeekScheduled = true
+                        handler.postDelayed(scrubSeekRunnable, interval)
                     }
                 }
             }
@@ -5040,18 +5047,19 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Proxy Ekstrem 30 FPS: gerakan sangat pelan mendapat sampling
-        // hampir per frame. Target yang datang saat decoder sibuk tetap digabung
-        // sehingga antrean seek tidak menumpuk dan preview tetap mengikuti jari.
+        // Proxy 30 FPS: target terbaru menggantikan target lama. Sampling adaptif
+        // tidak menunggu decoder menyelesaikan setiap frame yang sudah kedaluwarsa.
+        // Sampling adaptif: saat swipe kilat cukup lompat antar-frame;
+        // ketika gerakan melambat, rapatkan sampling hingga maksimum 30 FPS.
         scrubFrameIntervalMs = when {
-            timelineSpeed >= 6f -> 50L
-            timelineSpeed >= 2f -> 32L
+            timelineSpeed >= 6f -> 60L
+            timelineSpeed >= 2f -> 36L
             else -> 24L
         }
         lastScrubInputPositionMs = target
         lastScrubInputElapsedMs = now
 
-        if (!scrubSeekScheduled && !scrubSeekInFlight) {
+        if (!scrubSeekScheduled) {
             scrubSeekScheduled = true
             val waitMs = (scrubFrameIntervalMs - (now - lastScrubSeekElapsedMs))
                 .coerceAtLeast(0L)
