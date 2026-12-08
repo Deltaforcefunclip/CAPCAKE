@@ -5886,6 +5886,7 @@ class MainActivity : AppCompatActivity() {
                 val previewW = if (::previewFrameContainer.isInitialized) previewFrameContainer.width.toFloat() else 0f
                 val previewH = if (::previewFrameContainer.isInitialized) previewFrameContainer.height.toFloat() else 0f
                 sourceClips.forEach { clip ->
+                    val generatedStartIndex = generated.size
                     val speed = clip.speed.coerceIn(0.25f, 4f)
                     val mapped = wordsByUri[clip.sourceUri].orEmpty().mapNotNull { word ->
                         val sourceStart = maxOf(word.startMs, clip.sourceStartMs)
@@ -5995,6 +5996,18 @@ class MainActivity : AppCompatActivity() {
                                 autoCaptionSegment = true
                             })
                         }
+                    }
+
+                    // Simpan rentang waktu sumber agar caption mengikuti clip video
+                    // setelah split, trim, pemindahan, atau ripple pada timeline.
+                    generated.subList(generatedStartIndex, generated.size).forEach { caption ->
+                        val relativeStart = ((caption.startTimeMs - clip.timelineStartMs).coerceAtLeast(0L) * speed).toLong()
+                        val relativeEnd = ((caption.endTimeMs - clip.timelineStartMs).coerceAtLeast(0L) * speed).toLong()
+                        caption.autoCaptionSourceUri = clip.sourceUri
+                        caption.autoCaptionSourceStartMs = (clip.sourceStartMs + relativeStart)
+                            .coerceIn(clip.sourceStartMs, clip.sourceEndMs - 1L)
+                        caption.autoCaptionSourceEndMs = (clip.sourceStartMs + relativeEnd)
+                            .coerceIn(caption.autoCaptionSourceStartMs + 1L, clip.sourceEndMs)
                     }
                 }
 
@@ -11580,8 +11593,48 @@ class MainActivity : AppCompatActivity() {
         return radius to Color.argb(alpha, 255, 244, 220)
     }
 
+    private fun syncAutoCaptionPositions() {
+        if (videoClipManager.clips.isEmpty()) return
+        var changed = false
+        textClipManager.clips.forEach { caption ->
+            val sourceUri = caption.autoCaptionSourceUri ?: return@forEach
+            val sourceStart = caption.autoCaptionSourceStartMs
+            val sourceEnd = caption.autoCaptionSourceEndMs
+            if (sourceStart < 0L || sourceEnd <= sourceStart) return@forEach
+            // Interval setengah terbuka: awal clip termasuk, akhir tidak termasuk.
+            val candidates = videoClipManager.clips.filter { video ->
+                video.sourceUri == sourceUri && sourceStart >= video.sourceStartMs &&
+                    sourceStart < video.sourceEndMs
+            }
+            val video = candidates.minByOrNull { candidate ->
+                val speed = candidate.speed.coerceIn(0.25f, 4f)
+                val expected = candidate.timelineStartMs +
+                    ((sourceStart - candidate.sourceStartMs) / speed).toLong()
+                kotlin.math.abs(expected - caption.startTimeMs)
+            } ?: return@forEach
+            val speed = video.speed.coerceIn(0.25f, 4f)
+            val mappedStart = video.timelineStartMs +
+                ((sourceStart - video.sourceStartMs) / speed).toLong()
+            val clippedSourceEnd = minOf(sourceEnd, video.sourceEndMs)
+            val mappedEnd = video.timelineStartMs +
+                ((clippedSourceEnd - video.sourceStartMs) / speed).toLong()
+            val newStart = mappedStart.coerceAtLeast(video.timelineStartMs)
+            val newEnd = mappedEnd.coerceAtMost(video.timelineEndMs)
+            val newDuration = (newEnd - newStart).coerceAtLeast(40L)
+            if (caption.startTimeMs != newStart || caption.durationMs != newDuration) {
+                caption.startTimeMs = newStart
+                caption.durationMs = newDuration
+                changed = true
+            }
+        }
+        if (changed) textClipManager.clips.sortWith(
+            compareBy<TextClip> { it.trackIndex }.thenBy { it.startTimeMs }
+        )
+    }
+
     private fun updateTextPreview(force: Boolean = true) {
         if (!::previewTextOverlay.isInitialized) return
+        syncAutoCaptionPositions()
 
         val position = currentTimelinePosition()
         val selected = textClipManager.find(selectedTextClipId)
@@ -11703,6 +11756,9 @@ class MainActivity : AppCompatActivity() {
                 put("zoomInDurationMs", clip.zoomInDurationMs); put("zoomOutDurationMs", clip.zoomOutDurationMs)
                 put("zoomInMode", clip.zoomInMode); put("zoomOutMode", clip.zoomOutMode)
                 put("autoCaptionSegment", clip.autoCaptionSegment)
+                put("autoCaptionSourceUri", clip.autoCaptionSourceUri)
+                put("autoCaptionSourceStartMs", clip.autoCaptionSourceStartMs)
+                put("autoCaptionSourceEndMs", clip.autoCaptionSourceEndMs)
             })
         }
         return array.toString()
@@ -11814,7 +11870,10 @@ class MainActivity : AppCompatActivity() {
                     zoomOutDurationMs = item.optLong("zoomOutDurationMs", 0L).coerceAtLeast(0L),
                     zoomInMode = item.optInt("zoomInMode", 0).coerceIn(0, 1),
                     zoomOutMode = item.optInt("zoomOutMode", 0).coerceIn(0, 1),
-                    autoCaptionSegment = item.optBoolean("autoCaptionSegment", false)
+                    autoCaptionSegment = item.optBoolean("autoCaptionSegment", false),
+                    autoCaptionSourceUri = item.optString("autoCaptionSourceUri").takeIf { it.isNotBlank() },
+                    autoCaptionSourceStartMs = item.optLong("autoCaptionSourceStartMs", -1L),
+                    autoCaptionSourceEndMs = item.optLong("autoCaptionSourceEndMs", -1L)
                 )
                 textClipManager.clips.add(clip)
             }
