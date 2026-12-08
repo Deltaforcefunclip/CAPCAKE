@@ -199,34 +199,37 @@ internal object AutoCaptionEngine {
             }
             kotlin.math.sqrt(energy / (to - from).coerceAtLeast(1)).toFloat()
         }
-        val sorted = rms.sorted()
-        val noiseFloor = sorted[(sorted.size * 20 / 100).coerceIn(0, sorted.lastIndex)]
-        val peakLevel = sorted[(sorted.size * 95 / 100).coerceIn(0, sorted.lastIndex)]
-        val threshold = maxOf(0.006f, minOf(0.03f, noiseFloor * 2.5f), peakLevel * 0.02f)
 
         return words.mapIndexed { index, word ->
             val startFrame = (word.startMs / 10L).toInt().coerceIn(0, rms.lastIndex)
-            // Require at least 80 ms of low energy at the predicted start. If speech
-            // is already audible there, do not alter the model's timestamp.
-            val silenceFrames = 8
-            val silenceEnd = minOf(rms.size, startFrame + silenceFrames)
-            val beginsInSilence = silenceEnd - startFrame >= silenceFrames &&
-                (startFrame until silenceEnd).count { rms[it] < threshold } >= 7
-            if (!beginsInSilence) return@mapIndexed word
-
+            // Gunakan level audio lokal, bukan noise floor seluruh video. Cara ini
+            // lebih tahan terhadap musik latar atau noise yang berubah-ubah.
             val nextWordFrame = words.getOrNull(index + 1)?.startMs?.div(10L)?.toInt()
                 ?: rms.lastIndex
+            val localEnd = minOf(rms.lastIndex, startFrame + 150)
+            val localLevels = (startFrame..localEnd).map { rms[it] }.sorted()
+            val localPeak = localLevels[(localLevels.size * 90 / 100).coerceIn(0, localLevels.lastIndex)]
+            val localThreshold = maxOf(0.004f, minOf(0.06f, localPeak * 0.12f))
+
+            // Cukup 30 ms hening di titik prediksi. Ambang relatif lokal membantu
+            // menangkap jeda pendek yang sebelumnya lolos dari syarat 80 ms.
+            val probeEnd = minOf(rms.size, startFrame + 3)
+            val beginsInSilence = probeEnd - startFrame == 3 &&
+                (startFrame until probeEnd).count { rms[it] < localThreshold } >= 2 &&
+                localPeak >= localThreshold * 2.5f
+            if (!beginsInSilence) return@mapIndexed word
+
             val searchEnd = minOf(
                 rms.lastIndex,
-                startFrame + 250, // at most 2.5 seconds of forward correction
+                startFrame + 250, // batas koreksi 2,5 detik
                 maxOf(startFrame, nextWordFrame - 1)
             )
             var detectedFrame = -1
-            var frame = startFrame + silenceFrames
+            var frame = startFrame + 2
             while (frame + 2 <= searchEnd) {
-                if (rms[frame] >= threshold &&
-                    rms[frame + 1] >= threshold &&
-                    rms[frame + 2] >= threshold) {
+                if (rms[frame] >= localThreshold &&
+                    rms[frame + 1] >= localThreshold &&
+                    rms[frame + 2] >= localThreshold) {
                     detectedFrame = frame
                     break
                 }
@@ -236,7 +239,8 @@ internal object AutoCaptionEngine {
                 word
             } else {
                 val correctedStartMs = detectedFrame * 10L
-                val correctedEndMs = maxOf(word.endMs, correctedStartMs + 40L)
+                val durationMs = (word.endMs - word.startMs).coerceAtLeast(40L)
+                val correctedEndMs = (correctedStartMs + durationMs)
                     .coerceAtMost(samples.size * 1000L / sampleRate)
                 word.copy(
                     startMs = correctedStartMs,
