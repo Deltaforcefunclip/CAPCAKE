@@ -114,7 +114,8 @@ private data class ExportTextSnapshot(
     val zoomInDurationMs: Long,
     val zoomOutDurationMs: Long,
     val zoomInMode: Int,
-    val zoomOutMode: Int
+    val zoomOutMode: Int,
+    val autoCaptionSegment: Boolean
 )
 
 data class VideoProject(
@@ -5973,6 +5974,7 @@ class MainActivity : AppCompatActivity() {
                                 positionX = 0f
                                 positionY = previewH * 0.20f
                                 scale = 1f
+                                autoCaptionSegment = true
                             })
                         }
                     }
@@ -11586,11 +11588,15 @@ class MainActivity : AppCompatActivity() {
         fun applyText(view: TextView, clip: TextClip?) {
             view.text = clip?.text ?: ""
             // Batas lebar konsisten dengan caption CapCut: 80% kanvas, maksimal dua baris.
-            view.maxWidth = (previewFrameContainer.width * 0.80f).toInt().coerceAtLeast(dp(120))
+            view.maxWidth = if (clip?.autoCaptionSegment == true)
+                (previewFrameContainer.width * 0.80f).toInt().coerceAtLeast(dp(120))
+                else Int.MAX_VALUE
             view.setHorizontallyScrolling(false)
-            view.maxLines = 2
-            view.gravity = Gravity.CENTER
-            view.textAlignment = View.TEXT_ALIGNMENT_CENTER
+            view.maxLines = if (clip?.autoCaptionSegment == true) 2 else Int.MAX_VALUE
+            if (clip?.autoCaptionSegment == true) {
+                view.gravity = Gravity.CENTER
+                view.textAlignment = View.TEXT_ALIGNMENT_CENTER
+            }
             view.setTextColor(clip?.let { visualEffectTextColor(it.color, position) } ?: Color.WHITE)
             val textGlow = if (clip != null) visualEffectTextGlow(position, resources.displayMetrics.density) else null
             if (textGlow != null) {
@@ -11666,6 +11672,7 @@ class MainActivity : AppCompatActivity() {
                 put("color", clip.color); put("opacity", clip.opacity); put("bold", clip.bold)
                 put("zoomInDurationMs", clip.zoomInDurationMs); put("zoomOutDurationMs", clip.zoomOutDurationMs)
                 put("zoomInMode", clip.zoomInMode); put("zoomOutMode", clip.zoomOutMode)
+                put("autoCaptionSegment", clip.autoCaptionSegment)
             })
         }
         return array.toString()
@@ -11776,7 +11783,8 @@ class MainActivity : AppCompatActivity() {
                     zoomInDurationMs = item.optLong("zoomInDurationMs", 0L).coerceAtLeast(0L),
                     zoomOutDurationMs = item.optLong("zoomOutDurationMs", 0L).coerceAtLeast(0L),
                     zoomInMode = item.optInt("zoomInMode", 0).coerceIn(0, 1),
-                    zoomOutMode = item.optInt("zoomOutMode", 0).coerceIn(0, 1)
+                    zoomOutMode = item.optInt("zoomOutMode", 0).coerceIn(0, 1),
+                    autoCaptionSegment = item.optBoolean("autoCaptionSegment", false)
                 )
                 textClipManager.clips.add(clip)
             }
@@ -14226,7 +14234,8 @@ class MainActivity : AppCompatActivity() {
                 zoomInDurationMs = text.zoomInDurationMs,
                 zoomOutDurationMs = text.zoomOutDurationMs,
                 zoomInMode = text.zoomInMode,
-                zoomOutMode = text.zoomOutMode
+                zoomOutMode = text.zoomOutMode,
+                autoCaptionSegment = text.autoCaptionSegment
                 )
                 }
                 if (exportTextSnapshot.isNotEmpty()) {
@@ -14297,23 +14306,33 @@ class MainActivity : AppCompatActivity() {
                 
                 val centerX = canvas.width / 2f + textClip.positionX * sx
                 val centerY = canvas.height / 2f + textClip.positionY * sy
-                val maxTextWidth = (canvas.width * 0.80f).toInt().coerceAtLeast(1)
-                textPaint.textAlign = Paint.Align.LEFT
-                val textLayout = android.text.StaticLayout.Builder
-                    .obtain(textClip.text, 0, textClip.text.length, textPaint, maxTextWidth)
-                    .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
-                    .setIncludePad(false)
-                    .setMaxLines(2)
-                    .setBreakStrategy(android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY)
-                    .build()
-                val bottomY = if (textClip.positionY != 0f) centerY + canvas.height * 0.15f
-                    else centerY + textLayout.height / 2f
                 canvas.save()
                 canvas.rotate(textClip.rotation, centerX, centerY)
-                canvas.translate(centerX - textLayout.width / 2f, bottomY - textLayout.height)
-                textLayout.draw(canvas)
+                if (textClip.autoCaptionSegment) {
+                    val maxTextWidth = (canvas.width * 0.80f).toInt().coerceAtLeast(1)
+                    textPaint.textAlign = Paint.Align.LEFT
+                    val textLayout = android.text.StaticLayout.Builder
+                        .obtain(textClip.text, 0, textClip.text.length, textPaint, maxTextWidth)
+                        .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
+                        .setIncludePad(false)
+                        .setMaxLines(2)
+                        .setBreakStrategy(android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY)
+                        .build()
+                    val bottomY = canvas.height * 0.85f
+                    canvas.translate(centerX - textLayout.width / 2f, bottomY - textLayout.height)
+                    textLayout.draw(canvas)
+                    textPaint.textAlign = Paint.Align.CENTER
+                } else {
+                    val lines = textClip.text.split('\\n')
+                    val lineHeight = textPaint.fontSpacing
+                    val firstBaseline = centerY -
+                        ((lines.size - 1) * lineHeight / 2f) -
+                        (textPaint.ascent() + textPaint.descent()) / 2f
+                    lines.forEachIndexed { index, line ->
+                        canvas.drawText(line, centerX, firstBaseline + index * lineHeight, textPaint)
+                    }
+                }
                 canvas.restore()
-                textPaint.textAlign = Paint.Align.CENTER
                 textPaint.clearShadowLayer()
                 }
                 } catch (_: Exception) {
