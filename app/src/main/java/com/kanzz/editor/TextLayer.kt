@@ -34,7 +34,10 @@ data class TextClip(
     var zoomOutDurationMs: Long = 0L,
     var zoomInMode: Int = 0,
     var zoomOutMode: Int = 0,
-    var autoCaptionSegment: Boolean = false
+    var autoCaptionSegment: Boolean = false,
+    var autoCaptionSourceUri: String? = null,
+    var autoCaptionSourceStartMs: Long = -1L,
+    var autoCaptionSourceEndMs: Long = -1L
 ) {
     val endTimeMs: Long get() = startTimeMs + durationMs
 }
