@@ -1078,7 +1078,7 @@ class MainActivity : AppCompatActivity() {
                 if (finalClip != null) {
                     scrubSeekInFlight = true
                     handler.postDelayed(scrubSeekWatchdogRunnable, 1400L)
-                    waitingForFinalProxyFrame = seekDedicatedScrubProxy(finalTarget)
+                    waitingForFinalProxyFrame = seekDedicatedScrubProxy(finalTarget, exact = true)
                     if (!waitingForFinalProxyFrame) {
                         scrubSeekInFlight = false
                         handler.removeCallbacks(scrubSeekWatchdogRunnable)
@@ -4802,7 +4802,10 @@ class MainActivity : AppCompatActivity() {
         dedicatedScrubProxyUri = proxy.absolutePath
         playerView.player = scrubPlayer
         scrubPlayer.volume = 0f
-        scrubPlayer.setSeekParameters(SeekParameters.EXACT)
+        // During a gesture, a 50 ms tolerance lets the decoder use the nearest
+        // sync frame. The proxy has keyframes every 100 ms, keeping preview close
+        // to the requested position without always decoding forward from an older keyframe.
+        scrubPlayer.setSeekParameters(SeekParameters(50_000L, 50_000L))
         val localMs = (positionMs - clip.timelineStartMs).coerceAtLeast(0L)
         if (changedClip) {
             scrubPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(proxy)), localMs)
@@ -4819,7 +4822,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** true bila target berhasil dikirim ke decoder proxy khusus. */
-    private fun seekDedicatedScrubProxy(positionMs: Long): Boolean {
+    private fun seekDedicatedScrubProxy(positionMs: Long, exact: Boolean = false): Boolean {
         if (!dedicatedScrubProxyActive) return false
         val clip = videoClipManager.clips.firstOrNull {
             positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs && !it.isImage
@@ -4830,6 +4833,11 @@ class MainActivity : AppCompatActivity() {
                 return false
             }
         val scrubPlayer = dedicatedScrubPlayer ?: return false
+        // Gesture preview may use the nearest sync frame; the final seek on
+        // finger release remains EXACT so the settled position does not drift.
+        scrubPlayer.setSeekParameters(
+            if (exact) SeekParameters.EXACT else SeekParameters(50_000L, 50_000L)
+        )
         val localMs = (positionMs - clip.timelineStartMs).coerceAtLeast(0L)
         if (dedicatedScrubProxyClipId != clip.id || dedicatedScrubProxyUri != proxy.absolutePath) {
             dedicatedScrubProxyClipId = clip.id
@@ -5036,8 +5044,8 @@ class MainActivity : AppCompatActivity() {
         // hampir per frame. Target yang datang saat decoder sibuk tetap digabung
         // sehingga antrean seek tidak menumpuk dan preview tetap mengikuti jari.
         scrubFrameIntervalMs = when {
-            timelineSpeed >= 6f -> 75L
-            timelineSpeed >= 2f -> 40L
+            timelineSpeed >= 6f -> 50L
+            timelineSpeed >= 2f -> 32L
             else -> 24L
         }
         lastScrubInputPositionMs = target
