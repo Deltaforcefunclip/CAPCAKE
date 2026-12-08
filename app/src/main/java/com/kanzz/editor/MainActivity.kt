@@ -5695,13 +5695,26 @@ class MainActivity : AppCompatActivity() {
                         if (!AutoCaptionEngine.isModelReady(this)) {
                             showMessage("Impor cadangan model atau unduh model terlebih dahulu.")
                         } else {
-                            val modes = arrayOf(
-                                "Versi 1 • Satu kata bergantian",
-                                "Versi 2 • Empat kata, susunan 2×2"
+                            val languageModes = arrayOf(
+                                "Bahasa Natural • informal & pengulangan dipertahankan",
+                                "Bahasa Baku • normalisasi kata informal",
+                                "Persis Audio • tanpa normalisasi"
                             )
                             androidx.appcompat.app.AlertDialog.Builder(this)
-                                .setTitle("PILIH GAYA AUTO CAPTION")
-                                .setItems(modes) { _, mode -> runAutoCaptionForTimeline(mode) }
+                                .setTitle("PILIH GAYA BAHASA")
+                                .setItems(languageModes) { _, languageMode ->
+                                    val captionStyles = arrayOf(
+                                        "Versi 1 • Satu kata bergantian",
+                                        "Versi 2 • Empat kata, susunan 2×2"
+                                    )
+                                    androidx.appcompat.app.AlertDialog.Builder(this)
+                                        .setTitle(languageModes[languageMode])
+                                        .setItems(captionStyles) { _, captionMode ->
+                                            runAutoCaptionForTimeline(captionMode, languageMode)
+                                        }
+                                        .setNegativeButton("KEMBALI", null)
+                                        .show()
+                                }
                                 .setNegativeButton("KEMBALI", null)
                                 .show()
                         }
@@ -5743,7 +5756,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun runAutoCaptionForTimeline(captionMode: Int = 0) {
+    private fun runAutoCaptionForTimeline(captionMode: Int = 0, languageMode: Int = 0) {
         if (autoCutRunning) {
             showMessage("Proses analisis lain sedang berjalan. Tunggu sampai selesai.")
             return
@@ -5794,7 +5807,7 @@ class MainActivity : AppCompatActivity() {
                                 ((sourceStart - clip.sourceStartMs) / speed).toLong()
                             val end = clip.timelineStartMs +
                                 ((sourceEnd - clip.sourceStartMs) / speed).toLong()
-                            Triple(word.text, start.coerceAtLeast(0L), end.coerceAtLeast(start + 40L))
+                            Triple(AutoCaptionTextMode.apply(word.text, languageMode), start.coerceAtLeast(0L), end.coerceAtLeast(start + 40L))
                         }
                     }.sortedBy { it.second }
 
