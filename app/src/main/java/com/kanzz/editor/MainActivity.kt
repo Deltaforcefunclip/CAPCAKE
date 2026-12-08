@@ -5672,55 +5672,130 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAutoCaptionPopup() {
         val modelReady = AutoCaptionEngine.isModelReady(this)
-        val options = arrayOf(
-            if (modelReady) "Model Whisper: SIAP (offline)" else "Unduh model Whisper-small (±360 MB)",
-            "Impor cadangan model (.zip)",
-            "Simpan cadangan model (.zip)",
-            "Buat caption per kata dari timeline"
-        )
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("AUTO CAPTION • Bahasa Indonesia")
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> if (modelReady) {
-                        showMessage("Model Whisper sudah siap digunakan offline.")
-                    } else downloadAutoCaptionModel()
-                    1 -> importAutoCaptionModel.launch(arrayOf("application/zip", "application/octet-stream"))
-                    2 -> {
-                        if (!AutoCaptionEngine.isModelReady(this)) {
-                            showMessage("Unduh atau impor model terlebih dahulu.")
-                        } else exportAutoCaptionModel.launch("CUPCAKE-Whisper-small-model.zip")
-                    }
-                    3 -> {
-                        if (!AutoCaptionEngine.isModelReady(this)) {
-                            showMessage("Impor cadangan model atau unduh model terlebih dahulu.")
-                        } else {
-                            val languageModes = arrayOf(
-                                "Pertahankan ucapan asli • tanpa normalisasi"
-                            )
-                            androidx.appcompat.app.AlertDialog.Builder(this)
-                                .setTitle("PILIH GAYA BAHASA")
-                                .setItems(languageModes) { _, languageMode ->
-                                    val captionStyles = arrayOf(
-                                        "Versi 1 • Satu kata bergantian",
-                                        "Versi 2 • Empat kata, susunan 2×2"
-                                    )
-                                    androidx.appcompat.app.AlertDialog.Builder(this)
-                                        .setTitle(languageModes[languageMode])
-                                        .setItems(captionStyles) { _, captionMode ->
-                                            runAutoCaptionForTimeline(captionMode, languageMode)
-                                        }
-                                        .setNegativeButton("KEMBALI", null)
-                                        .show()
-                                }
-                                .setNegativeButton("KEMBALI", null)
-                                .show()
-                        }
-                    }
+        val popupContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(22, 22, 22))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.rgb(75, 78, 80))
+            }
+        }
+        val title = TextView(this).apply {
+            text = "AUTO CAPTION • Bahasa Indonesia"
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER_VERTICAL
+            setTextColor(Color.WHITE)
+            setPadding(dp(8), dp(4), dp(8), dp(9))
+        }
+        popupContent.addView(title, LinearLayout.LayoutParams(-1, dp(34)))
+
+        val popup = android.widget.PopupWindow(
+            popupContent,
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+            true
+        ).apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            isOutsideTouchable = true
+            elevation = dp(18).toFloat()
+        }
+
+        fun addChoice(label: String, detail: String? = null, action: () -> Unit) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(11), dp(6), dp(11), dp(6))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.rgb(36, 36, 36))
+                    cornerRadius = dp(7).toFloat()
+                }
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    popup.dismiss()
+                    action()
                 }
             }
-            .setNegativeButton("TUTUP", null)
-            .show()
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 13f
+                setTextColor(Color.WHITE)
+            })
+            if (detail != null) {
+                row.addView(TextView(this).apply {
+                    text = detail
+                    textSize = 10f
+                    setTextColor(Color.LTGRAY)
+                    setPadding(0, dp(2), 0, 0)
+                })
+            }
+            popupContent.addView(row, LinearLayout.LayoutParams(-1, dp(if (detail == null) 42 else 48)).apply {
+                bottomMargin = dp(5)
+            })
+        }
+
+        addChoice(
+            if (modelReady) "Model Whisper: SIAP (offline)" else "Unduh model Whisper-small",
+            if (modelReady) "Siap digunakan tanpa internet" else "Ukuran unduhan sekitar 360 MB"
+        ) {
+            if (modelReady) showMessage("Model Whisper sudah siap digunakan offline.")
+            else downloadAutoCaptionModel()
+        }
+        addChoice("Impor cadangan model (.zip)") {
+            importAutoCaptionModel.launch(arrayOf("application/zip", "application/octet-stream"))
+        }
+        addChoice("Simpan cadangan model (.zip)") {
+            if (!AutoCaptionEngine.isModelReady(this)) {
+                showMessage("Unduh atau impor model terlebih dahulu.")
+            } else exportAutoCaptionModel.launch("CUPCAKE-Whisper-small-model.zip")
+        }
+        addChoice("Buat caption per kata dari timeline") {
+            if (!AutoCaptionEngine.isModelReady(this)) {
+                showMessage("Impor cadangan model atau unduh model terlebih dahulu.")
+            } else {
+                val languageModes = arrayOf("Pertahankan ucapan asli • tanpa normalisasi")
+                androidx.appcompat.app.AlertDialog.Builder(this)
+                    .setTitle("PILIH GAYA BAHASA")
+                    .setItems(languageModes) { _, languageMode ->
+                        val captionStyles = arrayOf(
+                            "Versi 1 • Satu kata bergantian",
+                            "Versi 2 • Empat kata, susunan 2×2"
+                        )
+                        androidx.appcompat.app.AlertDialog.Builder(this)
+                            .setTitle(languageModes[languageMode])
+                            .setItems(captionStyles) { _, captionMode ->
+                                runAutoCaptionForTimeline(captionMode, languageMode)
+                            }
+                            .setNegativeButton("KEMBALI", null)
+                            .show()
+                    }
+                    .setNegativeButton("TUTUP", null)
+                    .show()
+            }
+        }
+        popupContent.getChildAt(popupContent.childCount - 1)?.let { last ->
+            (last.layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = 0
+        }
+
+        // Panel mengisi celah antara batas bawah preview dan garis atas menu utama.
+        val rootLocation = IntArray(2)
+        val previewLocation = IntArray(2)
+        val menuLocation = IntArray(2)
+        editorOverlayRoot.getLocationOnScreen(rootLocation)
+        previewFrameContainer.getLocationOnScreen(previewLocation)
+        toolsContainer.getLocationOnScreen(menuLocation)
+        val topInRoot = (previewLocation[1] + previewFrameContainer.height - rootLocation[1]).coerceAtLeast(0)
+        val availableHeight = (menuLocation[1] - previewLocation[1] - previewFrameContainer.height).coerceAtLeast(dp(120))
+        popup.height = availableHeight
+        popup.width = editorOverlayRoot.width
+        popup.showAtLocation(
+            editorOverlayRoot,
+            Gravity.TOP or Gravity.CENTER_HORIZONTAL,
+            0,
+            topInRoot
+        )
     }
 
     private fun downloadAutoCaptionModel() {
