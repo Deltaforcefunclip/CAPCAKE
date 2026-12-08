@@ -15462,6 +15462,55 @@ class TimelineView(
     private var downX = 0f
     private var downY = 0f
 
+    // Momentum khusus swipe timeline utama. UI bergerak mandiri; permintaan preview
+    // dibatasi agar decoder tidak dipaksa mengejar setiap frame animasi.
+    private var scrubVelocityTracker: VelocityTracker? = null
+    private var scrubFlingAnimator: ValueAnimator? = null
+    private var lastFlingPreviewUpdateMs = 0L
+
+    private fun startTimelineFling(velocityX: Float) {
+        val velocity = velocityX.coerceIn(-6500f, 6500f)
+        if (abs(velocity) < 650f) return
+
+        val durationMs = (abs(velocity) * 0.19f).toInt().coerceIn(650, 1250)
+        val distancePx = velocity * durationMs / 2000f * 0.72f
+        var previousFraction = 0f
+        lastFlingPreviewUpdateMs = 0L
+        scrubFlingAnimator?.cancel()
+        scrubFlingAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs.toLong()
+            interpolator = DecelerateInterpolator(1.15f)
+            addUpdateListener { animator ->
+                val fraction = animator.animatedValue as Float
+                val delta = distancePx * (fraction - previousFraction)
+                previousFraction = fraction
+                if (delta != 0f) {
+                    controller.offsetPx -= delta
+                    controller.clampOffset()
+                    controller.positionMs = centerTime()
+                    val now = SystemClock.uptimeMillis()
+                    if (lastFlingPreviewUpdateMs == 0L || now - lastFlingPreviewUpdateMs >= 42L) {
+                        lastFlingPreviewUpdateMs = now
+                        onChange(controller.positionMs)
+                    }
+                    invalidate()
+                    onViewportChanged()
+                }
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (scrubFlingAnimator === this@apply) {
+                        scrubFlingAnimator = null
+                        onChange(controller.positionMs)
+                        removeCallbacks(scrubSettleRunnable)
+                        postDelayed(scrubSettleRunnable, 450L)
+                    }
+                }
+            })
+            start()
+        }
+    }
+
     private var moved = false
     private var isSelected = false
     private var selectedClipId: String? = null
@@ -16485,6 +16534,13 @@ class TimelineView(
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
 
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            scrubFlingAnimator?.cancel()
+            scrubFlingAnimator = null
+            scrubVelocityTracker?.recycle()
+            scrubVelocityTracker = VelocityTracker.obtain()
+        }
+        scrubVelocityTracker?.addMovement(event)
         scaleDetector.onTouchEvent(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -16662,6 +16718,10 @@ class TimelineView(
             }
 
             MotionEvent.ACTION_UP -> {
+                scrubVelocityTracker?.computeCurrentVelocity(1000)
+                val swipeVelocityX = scrubVelocityTracker?.xVelocity ?: 0f
+                scrubVelocityTracker?.recycle()
+                scrubVelocityTracker = null
                 pointerDown = false
                 val tappedTransition = pressedTransition
                 pressedTransition = null
@@ -16729,6 +16789,9 @@ class TimelineView(
                     }
                 }
 
+                if (isScrubbingTimeline && trimClipId == null && !isDraggingClip && !isPinchGesture) {
+                    startTimelineFling(swipeVelocityX)
+                }
                 isDraggingClip = false
                 pressedClip = null
                 parent?.requestDisallowInterceptTouchEvent(false)
@@ -16737,6 +16800,10 @@ class TimelineView(
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                scrubVelocityTracker?.recycle()
+                scrubVelocityTracker = null
+                scrubFlingAnimator?.cancel()
+                scrubFlingAnimator = null
                 pressedTransition = null
                 pointerDown = false
                 removeCallbacks(scrubSettleRunnable)
