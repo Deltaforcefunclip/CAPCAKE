@@ -9,7 +9,10 @@ import android.net.Uri
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.sin
 
 /**
  * Membaca WAV PCM 16-bit atau mendekode audio dari container umum (MP4/M4A/MP3,
@@ -189,13 +192,35 @@ internal object AutoCaptionAudioInput {
         require(input.isNotEmpty()) { "Audio kosong." }
         require(sourceRate > 0) { "Sample rate audio tidak valid." }
         if (sourceRate == targetRate) return input
+
+        // Windowed-sinc low-pass resampling prevents high-frequency audio from
+        // folding into the speech band when common 44.1/48 kHz audio is reduced
+        // to Whisper's 16 kHz input rate.
         val outputSize = (input.size.toLong() * targetRate / sourceRate).coerceAtLeast(1).toInt()
+        val cutoff = minOf(1.0, targetRate.toDouble() / sourceRate) * 0.94
+        val radius = 12
         return FloatArray(outputSize) { index ->
             val sourcePosition = index.toDouble() * sourceRate / targetRate
-            val left = floor(sourcePosition).toInt().coerceIn(0, input.lastIndex)
-            val right = (left + 1).coerceAtMost(input.lastIndex)
-            val fraction = (sourcePosition - left).toFloat()
-            input[left] * (1f - fraction) + input[right] * fraction
+            val center = floor(sourcePosition).toInt()
+            var weighted = 0.0
+            var weightSum = 0.0
+            for (tap in (center - radius + 1)..(center + radius)) {
+                val distance = sourcePosition - tap
+                val normalizedDistance = distance / radius
+                if (kotlin.math.abs(normalizedDistance) >= 1.0) continue
+                val window = 0.5 * (1.0 + cos(PI * normalizedDistance))
+                val scaledDistance = cutoff * distance
+                val sinc = if (kotlin.math.abs(scaledDistance) < 1e-9) {
+                    1.0
+                } else {
+                    sin(PI * scaledDistance) / (PI * scaledDistance)
+                }
+                val weight = cutoff * sinc * window
+                val sample = input[tap.coerceIn(0, input.lastIndex)].toDouble()
+                weighted += sample * weight
+                weightSum += weight
+            }
+            if (kotlin.math.abs(weightSum) < 1e-9) 0f else (weighted / weightSum).toFloat()
         }
     }
 }
