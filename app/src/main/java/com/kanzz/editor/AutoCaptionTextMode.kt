@@ -26,7 +26,7 @@ internal object AutoCaptionTextMode {
 
     fun apply(text: String, mode: Int): String {
         if (mode != 1 || text.isBlank()) return text
-        val match = Regex("""^([^\\p{L}\\p{N}]*)([\\p{L}\\p{N}]+)([^\\p{L}\\p{N}]*)$""").matchEntire(text)
+        val match = Regex("""^([^\p{L}\p{N}]*)([\p{L}\p{N}]+)([^\p{L}\p{N}]*)$""").matchEntire(text)
             ?: return text
         val prefix = match.groupValues[1]
         val word = match.groupValues[2]
