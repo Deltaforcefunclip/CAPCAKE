@@ -11084,15 +11084,18 @@ class MainActivity : AppCompatActivity() {
         dialog.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
             setWindowAnimations(R.style.CapcakeBottomSheetAnimation)
-            setLayout(
-                (resources.displayMetrics.widthPixels * 0.96f).toInt(),
-                WindowManager.LayoutParams.WRAP_CONTENT
-            )
             val previewLocation = IntArray(2)
             previewFrameContainer.getLocationInWindow(previewLocation)
+            val popupTop = previewLocation[1] + previewFrameContainer.height
+            val availableBelowPreview = (resources.displayMetrics.heightPixels - popupTop - dp(8)).coerceAtLeast(dp(220))
+            val popupHeight = minOf(availableBelowPreview, dp(430))
+            setLayout(
+                (resources.displayMetrics.widthPixels * 0.96f).toInt(),
+                popupHeight
+            )
             setGravity(Gravity.TOP)
             attributes = attributes.apply {
-                y = previewLocation[1] + previewFrameContainer.height
+                y = popupTop
                 dimAmount = 0f
             }
             setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
