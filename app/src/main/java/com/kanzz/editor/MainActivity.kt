@@ -23,6 +23,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.VelocityTracker
 import android.animation.ValueAnimator
+import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.view.View
 import android.view.ViewGroup
@@ -15479,7 +15480,8 @@ class TimelineView(
         scrubFlingAnimator?.cancel()
         scrubFlingAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = durationMs.toLong()
-            interpolator = DecelerateInterpolator(1.15f)
+            // Kurva simetris: awal tidak langsung melesat, perlambatan mendapat porsi waktu lebih panjang.
+            interpolator = AccelerateDecelerateInterpolator()
             addUpdateListener { animator ->
                 val fraction = animator.animatedValue as Float
                 val delta = distancePx * (fraction - previousFraction)
