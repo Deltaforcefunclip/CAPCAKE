@@ -106,6 +106,8 @@ internal object AutoCaptionAudioInput {
             var sampleRate = if (format.containsKey(MediaFormat.KEY_SAMPLE_RATE)) format.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 0
             var channels = if (format.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) format.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 0
             var pcmEncoding = 2
+            var firstOutputPtsUs: Long? = null
+            var lastOutputPtsUs = Long.MIN_VALUE
             var idleLoops = 0
 
             while (!outputDone) {
@@ -143,7 +145,48 @@ internal object AutoCaptionAudioInput {
                             buffer.limit(info.offset + info.size)
                             val chunk = ByteArray(info.size)
                             buffer.get(chunk)
-                            pcm.write(chunk)
+
+                            // Tempatkan setiap blok PCM berdasarkan presentation timestamp.
+                            // Sebelumnya blok hanya ditempel berurutan, sehingga celah PTS
+                            // dari decoder (mis. priming/packet gap) hilang dan seluruh kata
+                            // setelahnya dapat bergeser dari posisi audio aslinya.
+                            val bytesPerSample = when (pcmEncoding) {
+                                4 -> 4 // PCM float
+                                3 -> 1 // PCM 8-bit
+                                else -> 2 // PCM 16-bit
+                            }
+                            val frameSize = channels * bytesPerSample
+                            if (frameSize > 0) {
+                                val alignedSize = chunk.size - (chunk.size % frameSize)
+                                val chunkFrames = alignedSize / frameSize
+                                if (chunkFrames > 0) {
+                                    val pts = info.presentationTimeUs
+                                    val basePts = firstOutputPtsUs
+                                    val canUsePts = basePts == null || pts > lastOutputPtsUs
+                                    if (basePts == null) firstOutputPtsUs = pts
+
+                                    val currentFrames = pcm.size() / frameSize
+                                    val targetFrame = if (canUsePts) {
+                                        (((pts - (firstOutputPtsUs ?: pts)).coerceAtLeast(0L) *
+                                            sampleRate.toLong()) / 1_000_000L)
+                                    } else currentFrames.toLong()
+
+                                    if (targetFrame > currentFrames) {
+                                        val gapFrames = (targetFrame - currentFrames).coerceAtMost(
+                                            sampleRate.toLong() * 30L
+                                        ).toInt()
+                                        if (gapFrames > 0) pcm.write(ByteArray(gapFrames * frameSize))
+                                    }
+                                    val framesNow = pcm.size() / frameSize
+                                    val overlapFrames = (framesNow.toLong() - targetFrame)
+                                        .coerceAtLeast(0L).coerceAtMost(chunkFrames.toLong()).toInt()
+                                    val startByte = overlapFrames * frameSize
+                                    if (alignedSize > startByte) {
+                                        pcm.write(chunk, startByte, alignedSize - startByte)
+                                    }
+                                    if (canUsePts) lastOutputPtsUs = pts
+                                }
+                            }
                         }
                         outputDone = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         codec.releaseOutputBuffer(outputIndex, false)
