@@ -719,6 +719,7 @@ class MainActivity : AppCompatActivity() {
     private val proxyQueue = ArrayDeque<VideoClip>()
     private var proxyTargetQuality = 720
     private var proxyTargetFps = 30
+    private var proxyGeneratingScrubPass = false
     private var previewProxyFps = 30
     private var dreamyIntensity = 0f
     private val dreamyPreviewState = DreamyPreviewState()
@@ -4225,6 +4226,7 @@ class MainActivity : AppCompatActivity() {
         if (quality <= 0 || videoClipManager.clips.isEmpty() || proxyTransformer != null) return
         proxyTargetQuality = quality
         proxyTargetFps = fps
+        proxyGeneratingScrubPass = false
         proxyQueue.clear()
 
         // Setiap segmen timeline dibuatkan proxy sesuai batas potongannya,
@@ -4275,16 +4277,39 @@ class MainActivity : AppCompatActivity() {
 
     private fun startNextPreviewProxy() {
         if (proxyQueue.isEmpty()) {
+            // Tahap kedua membuat proxy ringan khusus decoder scrubbing.
+            // Proxy utama (mis. 720p/60 atau 1080p/30) tetap dipertahankan
+            // untuk preview normal; ekspor selalu memakai sumber asli.
+            if (!proxyGeneratingScrubPass) {
+                proxyGeneratingScrubPass = true
+                proxyTargetQuality = 540
+                proxyTargetFps = 30
+                videoClipManager.clips.filter { !it.isImage }
+                    .distinctBy { previewProxyFile(it, 540, 30).name }
+                    .forEach { clip ->
+                        val cached = previewProxyFile(clip, 540, 30)
+                        if (!cached.exists() || cached.length() < 1024L) {
+                            cached.delete()
+                            proxyQueue.addLast(clip)
+                        }
+                    }
+                if (proxyQueue.isNotEmpty()) {
+                    proxyProgressText?.text = "Menyiapkan proxy scrubbing 540p..."
+                    startNextPreviewProxy()
+                    return
+                }
+            }
             handler.removeCallbacks(proxyProgressRunnable)
             proxyTransformer = null
             proxyDialog?.dismiss()
             proxyDialog = null
             proxyProgressBar = null
             proxyProgressText = null
+            proxyGeneratingScrubPass = false
             val position = currentTimelinePosition()
             refreshEditedPreview(position)
             showMessage(
-                if (proxyFailedCount == 0) "Proxy klip selesai dibuat."
+                if (proxyFailedCount == 0) "Proxy preview dan scrubbing selesai dibuat."
                 else "Sebagian proxy gagal. Klip tersebut tetap memakai video asli."
             )
             return
@@ -4748,7 +4773,7 @@ class MainActivity : AppCompatActivity() {
         val clip = videoClipManager.clips.firstOrNull {
             positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs && !it.isImage
         } ?: return
-        val proxy = previewProxyFile(clip, previewQualityShortSide, previewProxyFps)
+        val proxy = previewProxyFile(clip, 540, 30)
             .takeIf { it.exists() && it.length() >= 1024L } ?: run {
                 recordPlaybackDiagnostic("SCRUB_PROXY_UNAVAILABLE clip=${clip.id.take(8)}")
                 return
@@ -4835,7 +4860,7 @@ class MainActivity : AppCompatActivity() {
         val clip = videoClipManager.clips.firstOrNull {
             positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs && !it.isImage
         } ?: run { stopDedicatedScrubProxy(); return false }
-        val proxy = previewProxyFile(clip, previewQualityShortSide, previewProxyFps)
+        val proxy = previewProxyFile(clip, 540, 30)
             .takeIf { it.exists() && it.length() >= 1024L } ?: run {
                 stopDedicatedScrubProxy()
                 return false
