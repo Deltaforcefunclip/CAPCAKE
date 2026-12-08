@@ -5927,48 +5927,53 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     } else {
-                        // Versi 3: setiap kata adalah TextClip/layer tersendiri.
-                        // Jeda panjang memulai kelompok baru; pemeriksaan start-to-start
-                        // tetap mendeteksi jeda meskipun timestamp end Whisper terlalu panjang.
-                        val speechGroups = mutableListOf<MutableList<Triple<String, Long, Long>>>()
+                        // Versi 3: satu CaptionSegment menjadi satu TextClip.
+                        // Segmen dipotong berdasarkan jeda, tanda baca, jumlah kata,
+                        // dan panjang karakter agar timeline tetap satu track.
+                        val segments = mutableListOf<MutableList<Triple<String, Long, Long>>>()
                         mapped.forEach { word ->
-                            val current = speechGroups.lastOrNull()
+                            val current = segments.lastOrNull()
                             val previous = current?.lastOrNull()
+                            val currentText = current.orEmpty().joinToString(" ") { it.first }
+                            val candidateText = if (currentText.isEmpty()) word.first else "$currentText ${word.first}"
                             val previousText = previous?.first.orEmpty()
-                            val sentenceEnded = previousText
                                 .trimEnd('"', '\'', ')', ']', '}', '»', '”', '’')
-                                .let { it.endsWith(".") || it.endsWith("?") || it.endsWith("!") || it.endsWith("…") }
-                            val pauseAfterPrevious = previous != null && (
-                                word.second - previous.third > 650L ||
-                                    word.second - previous.second > 1_100L
-                                )
-                            if (current == null || sentenceEnded || pauseAfterPrevious) {
-                                speechGroups.add(mutableListOf())
+                            val punctuationEnded = previousText.endsWith(".") ||
+                                previousText.endsWith(",") || previousText.endsWith("?") ||
+                                previousText.endsWith("!") || previousText.endsWith("…")
+                            val silenceGap = previous != null && word.second - previous.third > 350L
+                            val wordLimit = current != null && current.size >= 5
+                            val characterLimit = current != null && candidateText.length > 30
+                            if (current == null || punctuationEnded || silenceGap || wordLimit || characterLimit) {
+                                segments.add(mutableListOf())
                             }
-                            speechGroups.last().add(word)
+                            segments.last().add(word)
                         }
 
-                        speechGroups.forEach { group ->
-                            val groupEnd = group.maxOf { it.third }
-                            val rowCount = (group.size + 1) / 2
-                            val rowStep = if (rowCount <= 1) 0f
-                                else (previewH * 0.30f / (rowCount - 1)).coerceAtMost(previewH * 0.12f)
-                            val laneScale = (0.82f * (3f / rowCount).coerceAtMost(1f)).coerceAtLeast(0.48f)
-                            group.forEachIndexed { index, item ->
-                                val column = index % 2
-                                val row = index / 2
-                                val x = if (column == 0) -previewW * 0.22f else previewW * 0.22f
-                                val y = previewH * 0.10f + row * rowStep
-                                generated.add(TextClip(
-                                    text = item.first,
-                                    startTimeMs = item.second,
-                                    durationMs = (groupEnd - item.second).coerceAtLeast(40L)
-                                ).apply {
-                                    positionX = x
-                                    positionY = y
-                                    scale = laneScale
-                                })
-                            }
+                        val segmentRanges = segments.map { segment ->
+                            Triple(
+                                segment.joinToString(" ") { it.first },
+                                segment.first().second,
+                                segment.maxOf { it.third }
+                            )
+                        }
+                        segmentRanges.forEachIndexed { index, segment ->
+                            val nextStart = segmentRanges.getOrNull(index + 1)?.second
+                            // Segmen berurutan tidak boleh saling tumpang tindih.
+                            val safeEnd = if (nextStart != null)
+                                minOf(segment.third, nextStart - 1L)
+                            else segment.third
+                            val duration = (safeEnd - segment.second).coerceAtLeast(40L)
+                            generated.add(TextClip(
+                                text = segment.first,
+                                startTimeMs = segment.second,
+                                durationMs = duration
+                            ).apply {
+                                // Anchor tengah-bawah: baseline area caption berada sekitar 85% tinggi video.
+                                positionX = 0f
+                                positionY = previewH * 0.20f
+                                scale = 1f
+                            })
                         }
                     }
                 }
@@ -11580,6 +11585,12 @@ class MainActivity : AppCompatActivity() {
         val primary = selected ?: activeClips.lastOrNull()
         fun applyText(view: TextView, clip: TextClip?) {
             view.text = clip?.text ?: ""
+            // Batas lebar konsisten dengan caption CapCut: 80% kanvas, maksimal dua baris.
+            view.maxWidth = (previewFrameContainer.width * 0.80f).toInt().coerceAtLeast(dp(120))
+            view.setHorizontallyScrolling(false)
+            view.maxLines = 2
+            view.gravity = Gravity.CENTER
+            view.textAlignment = View.TEXT_ALIGNMENT_CENTER
             view.setTextColor(clip?.let { visualEffectTextColor(it.color, position) } ?: Color.WHITE)
             val textGlow = if (clip != null) visualEffectTextGlow(position, resources.displayMetrics.density) else null
             if (textGlow != null) {
@@ -14286,18 +14297,23 @@ class MainActivity : AppCompatActivity() {
                 
                 val centerX = canvas.width / 2f + textClip.positionX * sx
                 val centerY = canvas.height / 2f + textClip.positionY * sy
-                val lines = textClip.text.split('\n')
-                val lineHeight = textPaint.fontSpacing
-                val firstBaseline = centerY -
-                ((lines.size - 1) * lineHeight / 2f) -
-                (textPaint.ascent() + textPaint.descent()) / 2f
+                val maxTextWidth = (canvas.width * 0.80f).toInt().coerceAtLeast(1)
+                textPaint.textAlign = Paint.Align.LEFT
+                val textLayout = android.text.StaticLayout.Builder
+                    .obtain(textClip.text, 0, textClip.text.length, textPaint, maxTextWidth)
+                    .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
+                    .setIncludePad(false)
+                    .setMaxLines(2)
+                    .setBreakStrategy(android.text.Layout.BREAK_STRATEGY_HIGH_QUALITY)
+                    .build()
+                val bottomY = if (textClip.positionY != 0f) centerY + canvas.height * 0.15f
+                    else centerY + textLayout.height / 2f
                 canvas.save()
                 canvas.rotate(textClip.rotation, centerX, centerY)
-                lines.forEachIndexed { index, line ->
-                canvas.drawText(line, centerX,
-                firstBaseline + index * lineHeight, textPaint)
-                }
+                canvas.translate(centerX - textLayout.width / 2f, bottomY - textLayout.height)
+                textLayout.draw(canvas)
                 canvas.restore()
+                textPaint.textAlign = Paint.Align.CENTER
                 textPaint.clearShadowLayer()
                 }
                 } catch (_: Exception) {
