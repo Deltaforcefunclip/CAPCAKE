@@ -5972,7 +5972,7 @@ class MainActivity : AppCompatActivity() {
                             ).apply {
                                 // Anchor tengah-bawah: baseline area caption berada sekitar 85% tinggi video.
                                 positionX = 0f
-                                positionY = previewH * 0.20f
+                                positionY = previewH * 0.35f
                                 scale = 1f
                                 autoCaptionSegment = true
                             })
@@ -11614,7 +11614,9 @@ class MainActivity : AppCompatActivity() {
             view.scaleY = animatedScale
             view.rotation = clip?.rotation ?: 0f
             view.translationX = clip?.positionX ?: 0f
-            view.translationY = clip?.positionY ?: 0f
+            view.translationY = if (clip?.autoCaptionSegment == true) {
+                previewFrameContainer.height * 0.35f - view.height / 2f
+            } else clip?.positionY ?: 0f
         }
 
         previewTextOverlay.elevation = visualGroupElevation("TEXT")
