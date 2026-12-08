@@ -141,6 +141,9 @@ internal object AutoCaptionEngine {
                         decoder = File(dir, "decoder.int8.onnx").absolutePath,
                         language = "id",
                         task = "transcribe",
+                        // 300 tail frames are recommended for multilingual Whisper exports.
+                        // Keep token timestamps enabled for the existing per-word timeline.
+                        tailPaddings = 300,
                         enableTokenTimestamps = true
                     ),
                     tokens = File(dir, "tokens.txt").absolutePath,
