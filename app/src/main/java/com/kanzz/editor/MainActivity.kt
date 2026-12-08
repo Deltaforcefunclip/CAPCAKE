@@ -5761,7 +5761,8 @@ class MainActivity : AppCompatActivity() {
                     .setItems(languageModes) { _, languageMode ->
                         val captionStyles = arrayOf(
                             "Versi 1 • Satu kata bergantian",
-                            "Versi 2 • Empat kata, susunan 2×2"
+                            "Versi 2 • Empat kata, susunan 2×2",
+                            "Versi 3 • Perkata dalam kelompok kalimat"
                         )
                         androidx.appcompat.app.AlertDialog.Builder(this)
                             .setTitle(languageModes[languageMode])
@@ -5889,10 +5890,8 @@ class MainActivity : AppCompatActivity() {
                             generated.add(TextClip(text = word, startTimeMs = start,
                                 durationMs = (end - start).coerceIn(40L, 1_500L)))
                         }
-                    } else {
-                        // Satu kelompok berisi maksimal empat kata. Akhiri lebih awal
-                        // pada tanda akhir kalimat atau jeda panjang agar sisa kata dari
-                        // kalimat pendek tidak tercampur dengan kalimat berikutnya.
+                    } else if (captionMode == 1) {
+                        // Versi 2: satu kelompok maksimal empat kata dengan susunan 2×2.
                         val speechGroups = mutableListOf<MutableList<Triple<String, Long, Long>>>()
                         mapped.forEach { word ->
                             val current = speechGroups.lastOrNull()
@@ -5927,6 +5926,50 @@ class MainActivity : AppCompatActivity() {
                                 })
                             }
                         }
+                    } else {
+                        // Versi 3: setiap kata adalah TextClip/layer tersendiri.
+                        // Jeda panjang memulai kelompok baru; pemeriksaan start-to-start
+                        // tetap mendeteksi jeda meskipun timestamp end Whisper terlalu panjang.
+                        val speechGroups = mutableListOf<MutableList<Triple<String, Long, Long>>>()
+                        mapped.forEach { word ->
+                            val current = speechGroups.lastOrNull()
+                            val previous = current?.lastOrNull()
+                            val previousText = previous?.first.orEmpty()
+                            val sentenceEnded = previousText
+                                .trimEnd('"', '\'', ')', ']', '}', '»', '”', '’')
+                                .let { it.endsWith(".") || it.endsWith("?") || it.endsWith("!") || it.endsWith("…") }
+                            val pauseAfterPrevious = previous != null && (
+                                word.second - previous.third > 650L ||
+                                    word.second - previous.second > 1_100L
+                                )
+                            if (current == null || sentenceEnded || pauseAfterPrevious) {
+                                speechGroups.add(mutableListOf())
+                            }
+                            speechGroups.last().add(word)
+                        }
+
+                        speechGroups.forEach { group ->
+                            val groupEnd = group.maxOf { it.third }
+                            val rowCount = (group.size + 1) / 2
+                            val rowStep = if (rowCount <= 1) 0f
+                                else (previewH * 0.30f / (rowCount - 1)).coerceAtMost(previewH * 0.12f)
+                            val laneScale = (0.82f * (3f / rowCount).coerceAtMost(1f)).coerceAtLeast(0.48f)
+                            group.forEachIndexed { index, item ->
+                                val column = index % 2
+                                val row = index / 2
+                                val x = if (column == 0) -previewW * 0.22f else previewW * 0.22f
+                                val y = previewH * 0.10f + row * rowStep
+                                generated.add(TextClip(
+                                    text = item.first,
+                                    startTimeMs = item.second,
+                                    durationMs = (groupEnd - item.second).coerceAtLeast(40L)
+                                ).apply {
+                                    positionX = x
+                                    positionY = y
+                                    scale = laneScale
+                                })
+                            }
+                        }
                     }
                 }
 
@@ -5948,7 +5991,11 @@ class MainActivity : AppCompatActivity() {
                     updateTextPreview()
                     saveCurrentProject()
                     updateToolMenu()
-                    showMessage(if (captionMode == 1) "AUTO CAPTION selesai: susunan empat kata 2×2 ditambahkan ke layer Text." else "AUTO CAPTION selesai: caption satu kata ditambahkan ke layer Text.")
+                    showMessage(when (captionMode) {
+                        1 -> "AUTO CAPTION selesai: susunan empat kata 2×2 ditambahkan ke layer Text."
+                        2 -> "AUTO CAPTION selesai: caption perkata dalam kelompok kalimat ditambahkan ke layer Text."
+                        else -> "AUTO CAPTION selesai: caption satu kata ditambahkan ke layer Text."
+                    })
                 }
             } catch (error: Exception) {
                 handler.post {
