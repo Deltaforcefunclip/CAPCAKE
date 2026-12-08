@@ -175,10 +175,13 @@ internal object AutoCaptionEngine {
     }
 
     /**
-     * Move a word start forward only when Whisper placed it inside clear silence.
-     * Audio is examined in 10 ms RMS frames. This deliberately does not perform
-     * general speech recognition/VAD: it preserves Whisper timing whenever audio
-     * is already active at the predicted timestamp.
+     * Koreksi timestamp setelah jeda dengan menjadikan onset audio sebagai acuan.
+     *
+     * Whisper kadang menaruh beberapa kata berturut-turut di dalam jeda yang sama.
+     * Karena itu pencarian onset tidak boleh berhenti pada timestamp kata berikutnya.
+     * Jika onset ditemukan setelah beberapa timestamp yang masih berada di area hening,
+     * seluruh kata yang timestamp-nya mendahului onset digeser dengan offset yang sama.
+     * Jarak relatif antarkata tetap dipertahankan.
      */
     private fun refineStartsAfterSilence(
         samples: FloatArray,
@@ -200,54 +203,86 @@ internal object AutoCaptionEngine {
             kotlin.math.sqrt(energy / (to - from).coerceAtLeast(1)).toFloat()
         }
 
-        return words.mapIndexed { index, word ->
+        val aligned = words.toMutableList()
+        var index = 0
+        while (index < aligned.size) {
+            val word = aligned[index]
             val startFrame = (word.startMs / 10L).toInt().coerceIn(0, rms.lastIndex)
-            // Gunakan level audio lokal, bukan noise floor seluruh video. Cara ini
-            // lebih tahan terhadap musik latar atau noise yang berubah-ubah.
-            val nextWordFrame = words.getOrNull(index + 1)?.startMs?.div(10L)?.toInt()
-                ?: rms.lastIndex
-            val localEnd = minOf(rms.lastIndex, startFrame + 150)
-            val localLevels = (startFrame..localEnd).map { rms[it] }.sorted()
-            val localPeak = localLevels[(localLevels.size * 90 / 100).coerceIn(0, localLevels.lastIndex)]
-            val localThreshold = maxOf(0.004f, minOf(0.06f, localPeak * 0.12f))
 
-            // Cukup 30 ms hening di titik prediksi. Ambang relatif lokal membantu
-            // menangkap jeda pendek yang sebelumnya lolos dari syarat 80 ms.
-            val probeEnd = minOf(rms.size, startFrame + 3)
-            val beginsInSilence = probeEnd - startFrame == 3 &&
-                (startFrame until probeEnd).count { rms[it] < localThreshold } >= 2 &&
+            // Analisis sampai 2,5 detik ke depan. Jangan membatasi pencarian pada
+            // timestamp kata berikutnya karena timestamp berikutnya bisa sama-sama
+            // salah dan masih berada di dalam jeda yang sama.
+            val searchEnd = minOf(rms.lastIndex, startFrame + 250)
+            if (searchEnd - startFrame < 5) {
+                index++
+                continue
+            }
+
+            val localLevels = (startFrame..searchEnd).map { rms[it] }.sorted()
+            val localPeak = localLevels[
+                (localLevels.size * 90 / 100).coerceIn(0, localLevels.lastIndex)
+            ]
+            val localThreshold = maxOf(0.003f, minOf(0.06f, localPeak * 0.12f))
+
+            // Koreksi hanya jika titik awal prediksi memang berada dalam hening.
+            // Tiga dari empat frame harus berada di bawah ambang.
+            val probeEnd = minOf(rms.size, startFrame + 4)
+            val beginsInSilence = probeEnd - startFrame == 4 &&
+                (startFrame until probeEnd).count { rms[it] < localThreshold } >= 3 &&
                 localPeak >= localThreshold * 2.5f
-            if (!beginsInSilence) return@mapIndexed word
+            if (!beginsInSilence) {
+                index++
+                continue
+            }
 
-            val searchEnd = minOf(
-                rms.lastIndex,
-                startFrame + 250, // batas koreksi 2,5 detik
-                maxOf(startFrame, nextWordFrame - 1)
-            )
+            // Cari onset nyata: tiga frame aktif berurutan (30 ms), agar satu
+            // letupan/noise singkat tidak dianggap sebagai awal ucapan.
             var detectedFrame = -1
-            var frame = startFrame + 2
+            var frame = startFrame + 1
             while (frame + 2 <= searchEnd) {
                 if (rms[frame] >= localThreshold &&
                     rms[frame + 1] >= localThreshold &&
-                    rms[frame + 2] >= localThreshold) {
+                    rms[frame + 2] >= localThreshold
+                ) {
                     detectedFrame = frame
                     break
                 }
                 frame++
             }
+
             if (detectedFrame < 0) {
-                word
-            } else {
-                val correctedStartMs = detectedFrame * 10L
-                val durationMs = (word.endMs - word.startMs).coerceAtLeast(40L)
-                val correctedEndMs = (correctedStartMs + durationMs)
-                    .coerceAtMost(samples.size * 1000L / sampleRate)
-                word.copy(
-                    startMs = correctedStartMs,
-                    endMs = correctedEndMs.coerceAtLeast(correctedStartMs + 40L)
-                )
+                index++
+                continue
             }
+
+            val detectedStartMs = detectedFrame * 10L
+            val deltaMs = detectedStartMs - word.startMs
+            if (deltaMs <= 0L) {
+                index++
+                continue
+            }
+
+            // Semua kata yang timestamp-nya masih mendahului onset berada pada
+            // bagian jeda yang sama. Geser bersama-sama agar urutan dan jarak
+            // relatif antarkata tidak rusak.
+            var shiftedUntil = index
+            while (shiftedUntil < aligned.size &&
+                aligned[shiftedUntil].startMs < detectedStartMs
+            ) {
+                val current = aligned[shiftedUntil]
+                val newStart = current.startMs + deltaMs
+                val newEnd = maxOf(current.endMs + deltaMs, newStart + 40L)
+                    .coerceAtMost(samples.size * 1000L / sampleRate)
+                aligned[shiftedUntil] = current.copy(
+                    startMs = newStart,
+                    endMs = maxOf(newStart + 40L, newEnd)
+                )
+                shiftedUntil++
+            }
+            index = maxOf(index + 1, shiftedUntil)
         }
+
+        return aligned
     }
 
     private fun groupWords(
