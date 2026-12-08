@@ -6335,6 +6335,18 @@ class MainActivity : AppCompatActivity() {
             if (pair.second == "Normalisasi") item.tag = "tool:Normalisasi"
 
             item.setOnClickListener {
+                if (pair.second != "Font" && ::fontPickerPanel.isInitialized &&
+                    fontPickerPanel.visibility == View.VISIBLE) {
+                    fontPickerClipId?.let { id ->
+                        textClipManager.find(id)?.let { target ->
+                            target.fontName = fontPickerOriginalFont ?: target.fontName
+                        }
+                    }
+                    fontPickerPanel.visibility = View.GONE
+                    fontPickerClipId = null
+                    fontPickerOriginalFont = null
+                    updateTextPreview()
+                }
 
                 when (pair.second) {
 
@@ -10829,14 +10841,10 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
         }
         val textColorPanel = makePanel("WARNA TEXT")
-        val wheel = HueSaturationWheel(this, hue, hsv[1]) { selectedHue, saturation ->
-            hue = selectedHue
-            wheelColor = Color.HSVToColor(floatArrayOf(hue, saturation.coerceIn(0f, 1f), 1f))
-            wheelColorChanged?.invoke(wheelColor)
+        val colorPickerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        textColorPanel.addView(wheel, LinearLayout.LayoutParams(dp(210), dp(210)).apply {
-            gravity = Gravity.CENTER
-        })
         val preview = View(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(originalColor)
@@ -10844,14 +10852,16 @@ class MainActivity : AppCompatActivity() {
                 cornerRadius = dp(8).toFloat()
             }
         }
-        textColorPanel.addView(TextView(this).apply {
-            text = "PREVIEW WARNA"
-            textSize = 10f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.LTGRAY)
-            setPadding(0, dp(7), 0, dp(4))
+        colorPickerRow.addView(preview, LinearLayout.LayoutParams(dp(66), dp(66)).apply {
+            marginEnd = dp(10)
         })
-        textColorPanel.addView(preview, LinearLayout.LayoutParams(-1, dp(18)))
+        val wheel = HueSaturationWheel(this, hue, hsv[1]) { selectedHue, saturation ->
+            hue = selectedHue
+            wheelColor = Color.HSVToColor(floatArrayOf(hue, saturation.coerceIn(0f, 1f), 1f))
+            wheelColorChanged?.invoke(wheelColor)
+        }
+        colorPickerRow.addView(wheel, LinearLayout.LayoutParams(0, dp(92), 1f))
+        textColorPanel.addView(colorPickerRow, LinearLayout.LayoutParams(-1, dp(96)))
 
         fun blend(from: Int, to: Int, amount: Float): Int {
             val t = amount.coerceIn(0f, 1f)
@@ -10929,7 +10939,7 @@ class MainActivity : AppCompatActivity() {
         })
         textColorPanel.addView(opacityLabel)
         textColorPanel.addView(opacitySlider, LinearLayout.LayoutParams(-1, dp(36)))
-        content.addView(textColorPanel)
+        content.addView(textColorPanel, LinearLayout.LayoutParams(-1, -1))
 
         val groupPanel = makePanel("WARNA GROUP TEXT")
         groupPanel.addView(TextView(this).apply {
@@ -10956,9 +10966,7 @@ class MainActivity : AppCompatActivity() {
         repeat(laneCount.coerceAtLeast(1)) { lane ->
             addTarget("Layer ${lane + 1}", "LAYER:$lane")
         }
-        content.addView(groupPanel, LinearLayout.LayoutParams(-1, -2).apply {
-            topMargin = dp(10)
-        })
+        content.addView(groupPanel, LinearLayout.LayoutParams(-1, -1))
 
         // Bilah menu mengganti halaman di dalam popup; tidak ada ScrollView.
         groupPanel.visibility = View.GONE
@@ -11078,9 +11086,15 @@ class MainActivity : AppCompatActivity() {
             setWindowAnimations(R.style.CapcakeBottomSheetAnimation)
             setLayout(
                 (resources.displayMetrics.widthPixels * 0.96f).toInt(),
-                (resources.displayMetrics.heightPixels * 0.60f).toInt()
+                WindowManager.LayoutParams.WRAP_CONTENT
             )
-            setGravity(Gravity.BOTTOM)
+            val previewLocation = IntArray(2)
+            previewFrameContainer.getLocationInWindow(previewLocation)
+            setGravity(Gravity.TOP)
+            attributes = attributes.apply {
+                y = previewLocation[1] + previewFrameContainer.height
+                dimAmount = 0f
+            }
             setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING)
             attributes = attributes.apply { dimAmount = 0f }
         }
@@ -11101,55 +11115,44 @@ class MainActivity : AppCompatActivity() {
         private val onColorChanged: (Float, Float) -> Unit
     ) : View(context) {
         private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-        private var wheelBitmap: android.graphics.Bitmap? = null
+        private var pickerBitmap: android.graphics.Bitmap? = null
         private var selectedHue = initialHue
         private var selectedSaturation = initialSaturation
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
             super.onSizeChanged(w, h, oldw, oldh)
-            val size = minOf(w, h).coerceAtLeast(1)
-            val pixels = IntArray(size * size)
-            val center = (size - 1) / 2f
-            val radius = center
-            for (y in 0 until size) for (x in 0 until size) {
-                val dx = x - center
-                val dy = y - center
-                val distance = kotlin.math.sqrt(dx * dx + dy * dy)
-                if (distance <= radius) {
-                    val hueValue = (Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())) + 360.0) % 360.0
-                    val saturation = (distance / radius).coerceIn(0f, 1f)
-                    pixels[y * size + x] = Color.HSVToColor(floatArrayOf(hueValue.toFloat(), saturation, 1f))
-                } else pixels[y * size + x] = Color.TRANSPARENT
+            if (w <= 0 || h <= 0) return
+            val pixels = IntArray(w * h)
+            for (y in 0 until h) for (x in 0 until w) {
+                val hueValue = x.toFloat() / (w - 1).coerceAtLeast(1) * 360f
+                val saturation = 1f - y.toFloat() / (h - 1).coerceAtLeast(1)
+                pixels[y * w + x] = Color.HSVToColor(floatArrayOf(hueValue, saturation, 1f))
             }
-            wheelBitmap = android.graphics.Bitmap.createBitmap(pixels, size, size, android.graphics.Bitmap.Config.ARGB_8888)
+            pickerBitmap = android.graphics.Bitmap.createBitmap(
+                pixels, w, h, android.graphics.Bitmap.Config.ARGB_8888
+            )
         }
 
         override fun onDraw(canvas: android.graphics.Canvas) {
             super.onDraw(canvas)
-            val bitmap = wheelBitmap ?: return
-            val side = minOf(width, height).toFloat()
-            val left = (width - side) / 2f
-            val top = (height - side) / 2f
-            canvas.drawBitmap(bitmap, null, android.graphics.RectF(left, top, left + side, top + side), paint)
-            val angle = Math.toRadians(selectedHue.toDouble())
-            val radius = side * 0.46f * selectedSaturation
-            val cx = width / 2f + kotlin.math.cos(angle).toFloat() * radius
-            val cy = height / 2f + kotlin.math.sin(angle).toFloat() * radius
+            val bitmap = pickerBitmap ?: return
+            canvas.drawBitmap(bitmap, null, android.graphics.Rect(0, 0, width, height), paint)
+            val x = selectedHue / 360f * width
+            val y = (1f - selectedSaturation) * height
             paint.style = android.graphics.Paint.Style.STROKE
-            paint.strokeWidth = dp(3).toFloat()
+            paint.strokeWidth = dp(2).toFloat()
+            paint.color = Color.BLACK
+            canvas.drawCircle(x, y, dp(8).toFloat(), paint)
             paint.color = Color.WHITE
-            canvas.drawCircle(cx, cy, dp(8).toFloat(), paint)
+            canvas.drawCircle(x, y, dp(6).toFloat(), paint)
             paint.style = android.graphics.Paint.Style.FILL
         }
 
         override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
             if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN ||
                 event.actionMasked == android.view.MotionEvent.ACTION_MOVE) {
-                val dx = event.x - width / 2f
-                val dy = event.y - height / 2f
-                val radius = (minOf(width, height) / 2f).coerceAtLeast(1f)
-                selectedHue = ((Math.toDegrees(kotlin.math.atan2(dy.toDouble(), dx.toDouble())) + 360.0) % 360.0).toFloat()
-                selectedSaturation = (kotlin.math.sqrt(dx * dx + dy * dy) / radius).coerceIn(0f, 1f)
+                selectedHue = (event.x / width.coerceAtLeast(1) * 360f).coerceIn(0f, 360f)
+                selectedSaturation = (1f - event.y / height.coerceAtLeast(1)).coerceIn(0f, 1f)
                 onColorChanged(selectedHue, selectedSaturation)
                 invalidate()
                 return true
