@@ -820,6 +820,8 @@ class MainActivity : AppCompatActivity() {
                         if (isTimelineScrubbing && !dedicatedScrubProxyActive && scrubSeekInFlight) {
                             scrubSeekInFlight = false
                             handler.removeCallbacks(scrubSeekWatchdogRunnable)
+                            // Frame decoder utama sudah siap; lepaskan overlay cache.
+                            handoffScrubPreviewFrame()
                             recordPlaybackDiagnostic(
                                 "SCRUB_SEEK_FRAME_MATCH pts=${frameMs}ms expected=${expectedMs}ms " +
                                     "timelineTarget=${pendingScrubPositionMs}ms finishing=${scrubFinishing}"
