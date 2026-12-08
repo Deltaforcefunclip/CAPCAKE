@@ -183,12 +183,18 @@ internal object AutoCaptionEngine {
      * onset suara nyata. Progress 0-55% adalah pemindaian energi; 55-100%
      * adalah pemeriksaan timestamp kata.
      */
+    /**
+     * Membagi audio menjadi wilayah suara dan jeda berdasarkan energi RMS 10 ms.
+     * Setiap jeda disimpan dengan awal, akhir, dan durasi aslinya. Timestamp kata
+     * hanya dikoreksi jika Whisper menempatkannya di dalam jeda sebelum onset suara.
+     * Koreksi dilakukan per kata, bukan menggeser satu kelompok kata sekaligus.
+     */
     private fun refineStartsAfterSilence(
         samples: FloatArray,
         words: List<Word>,
         onProgress: (Int) -> Unit
     ): List<Word> {
-        if (samples.isEmpty()) {
+        if (samples.isEmpty() || words.isEmpty()) {
             onProgress(100)
             return words
         }
@@ -212,77 +218,105 @@ internal object AutoCaptionEngine {
             }
         }
 
-        if (words.isEmpty()) {
-            onProgress(100)
-            return words
+        // Ambang adaptif: memperhitungkan noise floor dan puncak energi rekaman.
+        val levels = rms.sorted()
+        val noiseFloor = levels[(levels.size * 20 / 100).coerceIn(0, levels.lastIndex)]
+        val upperLevel = levels[(levels.size * 90 / 100).coerceIn(0, levels.lastIndex)]
+        val threshold = maxOf(0.003f, minOf(0.06f, noiseFloor + (upperLevel - noiseFloor).coerceAtLeast(0f) * 0.18f))
+
+        // Tandai frame suara dengan hysteresis sederhana untuk mengurangi putus-sambung.
+        val active = BooleanArray(frameCount) { rms[it] >= threshold }
+        val rawSpeech = mutableListOf<Pair<Int, Int>>()
+        var frame = 0
+        while (frame < frameCount) {
+            if (!active[frame]) {
+                frame++
+                continue
+            }
+            val regionStart = frame
+            while (frame < frameCount && active[frame]) frame++
+            rawSpeech.add(regionStart to frame)
+        }
+
+        // Gabungkan celah sangat pendek (maksimal 80 ms) yang biasanya berasal dari
+        // konsonan atau fluktuasi energi, bukan jeda bicara yang nyata.
+        val speechRegions = mutableListOf<Pair<Int, Int>>()
+        rawSpeech.forEach { region ->
+            val previous = speechRegions.lastOrNull()
+            if (previous != null && (region.first - previous.second) * 10 <= 80) {
+                speechRegions[speechRegions.lastIndex] = previous.first to region.second
+            } else {
+                speechRegions.add(region)
+            }
+        }
+
+        // Catat setiap jeda yang terdeteksi secara terpisah beserta durasi aslinya.
+        data class SilenceRegion(val startMs: Long, val endMs: Long) {
+            val durationMs: Long get() = (endMs - startMs).coerceAtLeast(0L)
+        }
+        val silenceRegions = mutableListOf<SilenceRegion>()
+        var cursorFrame = 0
+        speechRegions.forEach { region ->
+            if (region.first > cursorFrame) {
+                silenceRegions.add(SilenceRegion(cursorFrame * 10L, region.first * 10L))
+            }
+            cursorFrame = maxOf(cursorFrame, region.second)
+        }
+        if (cursorFrame < frameCount) {
+            silenceRegions.add(SilenceRegion(cursorFrame * 10L, frameCount * 10L))
         }
 
         val aligned = words.toMutableList()
-        var index = 0
-        val wordReportEvery = maxOf(1, aligned.size / 40)
-        while (index < aligned.size) {
-            val word = aligned[index]
-            val startFrame = (word.startMs / 10L).toInt().coerceIn(0, rms.lastIndex)
-            val searchEnd = minOf(rms.lastIndex, startFrame + 250)
-
-            if (searchEnd - startFrame >= 5) {
-                val localLevels = (startFrame..searchEnd).map { rms[it] }.sorted()
-                val localPeak = localLevels[
-                    (localLevels.size * 90 / 100).coerceIn(0, localLevels.lastIndex)
-                ]
-                val localThreshold = maxOf(0.003f, minOf(0.06f, localPeak * 0.12f))
-                val probeEnd = minOf(rms.size, startFrame + 4)
-                val beginsInSilence = probeEnd - startFrame == 4 &&
-                    (startFrame until probeEnd).count { rms[it] < localThreshold } >= 3 &&
-                    localPeak >= localThreshold * 2.5f
-
-                if (beginsInSilence) {
-                    var detectedFrame = -1
-                    var frame = startFrame + 1
-                    while (frame + 2 <= searchEnd) {
-                        if (rms[frame] >= localThreshold &&
-                            rms[frame + 1] >= localThreshold &&
-                            rms[frame + 2] >= localThreshold
-                        ) {
-                            detectedFrame = frame
-                            break
-                        }
-                        frame++
-                    }
-
-                    if (detectedFrame >= 0) {
-                        val detectedStartMs = detectedFrame * 10L
-                        val deltaMs = detectedStartMs - word.startMs
-                        if (deltaMs > 0L) {
-                            var shiftedUntil = index
-                            while (shiftedUntil < aligned.size &&
-                                aligned[shiftedUntil].startMs < detectedStartMs
-                            ) {
-                                val current = aligned[shiftedUntil]
-                                val newStart = current.startMs + deltaMs
-                                val newEnd = maxOf(current.endMs + deltaMs, newStart + 40L)
-                                    .coerceAtMost(samples.size * 1000L / sampleRate)
-                                aligned[shiftedUntil] = current.copy(
-                                    startMs = newStart,
-                                    endMs = maxOf(newStart + 40L, newEnd)
-                                )
-                                shiftedUntil++
-                            }
-                            index = maxOf(index, shiftedUntil - 1)
-                        }
+        val usedSpeechOnsets = mutableSetOf<Int>()
+        val wordReportEvery = maxOf(1, words.size / 40)
+        words.forEachIndexed { index, original ->
+            val containingPause = silenceRegions.firstOrNull {
+                original.startMs >= it.startMs && original.startMs < it.endMs &&
+                    it.durationMs >= 30L
+            }
+            if (containingPause != null) {
+                val onset = speechRegions.firstOrNull { region ->
+                    region.first !in usedSpeechOnsets &&
+                        region.first * 10L >= containingPause.endMs &&
+                        region.first * 10L - original.startMs <= 2_500L
+                }
+                if (onset != null) {
+                    val onsetFrame = onset.first
+                    val correctedStart = onsetFrame * 10L
+                    val delta = correctedStart - original.startMs
+                    if (delta > 0L) {
+                        val audioEnd = samples.size * 1000L / sampleRate
+                        val nextStart = words.getOrNull(index + 1)?.startMs
+                        val shiftedEnd = (original.endMs + delta).coerceAtMost(audioEnd)
+                        val safeEnd = if (nextStart != null && nextStart > correctedStart)
+                            minOf(shiftedEnd, nextStart) else shiftedEnd
+                        aligned[index] = original.copy(
+                            startMs = correctedStart,
+                            endMs = safeEnd.coerceAtLeast(correctedStart + 40L).coerceAtMost(audioEnd)
+                        )
+                        usedSpeechOnsets.add(onsetFrame)
                     }
                 }
             }
-
-            if (index % wordReportEvery == 0 || index == aligned.lastIndex) {
-                val wordPercent = ((index + 1) * 45 / aligned.size)
-                onProgress((55 + wordPercent).coerceIn(56, 100))
+            if (index % wordReportEvery == 0 || index == words.lastIndex) {
+                onProgress((55 + ((index + 1) * 45 / words.size)).coerceIn(56, 100))
             }
-            index++
         }
 
+        // Pastikan hasil tetap berurutan dan tidak melewati batas audio.
+        val audioEnd = samples.size * 1000L / sampleRate
+        val ordered = aligned.mapIndexed { index, word ->
+            val nextStart = aligned.getOrNull(index + 1)?.startMs
+            val safeStart = word.startMs.coerceIn(0L, audioEnd)
+            val safeEnd = minOf(word.endMs.coerceAtLeast(safeStart + 40L), audioEnd)
+            if (nextStart != null && nextStart > safeStart && safeEnd > nextStart) {
+                word.copy(startMs = safeStart, endMs = nextStart)
+            } else {
+                word.copy(startMs = safeStart, endMs = safeEnd.coerceAtLeast(minOf(audioEnd, safeStart + 40L)))
+            }
+        }
         onProgress(100)
-        return aligned
+        return ordered
     }
 
     private fun groupWords(
