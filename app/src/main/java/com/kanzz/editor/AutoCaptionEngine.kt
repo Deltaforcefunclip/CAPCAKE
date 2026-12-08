@@ -162,10 +162,87 @@ internal object AutoCaptionEngine {
             val result = recognizer.getResult(stream)
             val durationSec = samples.size / 16_000f
             val words = groupWords(result.tokens, result.timestamps, result.durations, durationSec)
+            // Whisper timestamps can occasionally point to the beginning of a silence
+            // instead of the audible word onset. Refine only timestamps that are
+            // demonstrably inside a sustained low-energy region. This shared engine
+            // correction applies equally to caption versions 1, 2, and 3.
+            val alignedWords = refineStartsAfterSilence(samples, words)
             onProgress(100)
-            return words
+            return alignedWords
         } finally {
             recognizer.release()
+        }
+    }
+
+    /**
+     * Move a word start forward only when Whisper placed it inside clear silence.
+     * Audio is examined in 10 ms RMS frames. This deliberately does not perform
+     * general speech recognition/VAD: it preserves Whisper timing whenever audio
+     * is already active at the predicted timestamp.
+     */
+    private fun refineStartsAfterSilence(
+        samples: FloatArray,
+        words: List<Word>
+    ): List<Word> {
+        if (samples.isEmpty() || words.isEmpty()) return words
+
+        val sampleRate = 16_000
+        val frameSamples = 160 // 10 ms
+        val frameCount = (samples.size + frameSamples - 1) / frameSamples
+        val rms = FloatArray(frameCount) { frame ->
+            val from = frame * frameSamples
+            val to = minOf(samples.size, from + frameSamples)
+            var energy = 0.0
+            for (i in from until to) {
+                val value = samples[i].toDouble()
+                energy += value * value
+            }
+            kotlin.math.sqrt(energy / (to - from).coerceAtLeast(1)).toFloat()
+        }
+        val sorted = rms.sorted()
+        val noiseFloor = sorted[(sorted.size * 20 / 100).coerceIn(0, sorted.lastIndex)]
+        val peakLevel = sorted[(sorted.size * 95 / 100).coerceIn(0, sorted.lastIndex)]
+        val threshold = maxOf(0.006f, minOf(0.03f, noiseFloor * 2.5f), peakLevel * 0.02f)
+
+        return words.mapIndexed { index, word ->
+            val startFrame = (word.startMs / 10L).toInt().coerceIn(0, rms.lastIndex)
+            // Require at least 80 ms of low energy at the predicted start. If speech
+            // is already audible there, do not alter the model's timestamp.
+            val silenceFrames = 8
+            val silenceEnd = minOf(rms.size, startFrame + silenceFrames)
+            val beginsInSilence = silenceEnd - startFrame >= silenceFrames &&
+                (startFrame until silenceEnd).count { rms[it] < threshold } >= 7
+            if (!beginsInSilence) return@mapIndexed word
+
+            val nextWordFrame = words.getOrNull(index + 1)?.startMs?.div(10L)?.toInt()
+                ?: rms.lastIndex
+            val searchEnd = minOf(
+                rms.lastIndex,
+                startFrame + 250, // at most 2.5 seconds of forward correction
+                maxOf(startFrame, nextWordFrame - 1)
+            )
+            var detectedFrame = -1
+            var frame = startFrame + silenceFrames
+            while (frame + 2 <= searchEnd) {
+                if (rms[frame] >= threshold &&
+                    rms[frame + 1] >= threshold &&
+                    rms[frame + 2] >= threshold) {
+                    detectedFrame = frame
+                    break
+                }
+                frame++
+            }
+            if (detectedFrame < 0) {
+                word
+            } else {
+                val correctedStartMs = detectedFrame * 10L
+                val correctedEndMs = maxOf(word.endMs, correctedStartMs + 40L)
+                    .coerceAtMost(samples.size * 1000L / sampleRate)
+                word.copy(
+                    startMs = correctedStartMs,
+                    endMs = correctedEndMs.coerceAtLeast(correctedStartMs + 40L)
+                )
+            }
         }
     }
 
