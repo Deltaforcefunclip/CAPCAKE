@@ -5815,18 +5815,26 @@ class MainActivity : AppCompatActivity() {
                                 durationMs = (end - start).coerceIn(40L, 1_500L)))
                         }
                     } else {
-                        // Jeda lebih dari 650 ms menutup kelompok lebih awal.
+                        // Satu kelompok berisi maksimal empat kata. Akhiri lebih awal
+                        // pada tanda akhir kalimat atau jeda panjang agar sisa kata dari
+                        // kalimat pendek tidak tercampur dengan kalimat berikutnya.
                         val speechGroups = mutableListOf<MutableList<Triple<String, Long, Long>>>()
                         mapped.forEach { word ->
                             val current = speechGroups.lastOrNull()
-                            if (current == null || current.size >= 4 ||
+                            val previousText = current?.lastOrNull()?.first.orEmpty()
+                            val sentenceEnded = previousText
+                                .trimEnd('"', '\'', ')', ']', '}', '»', '”', '’')
+                                .let { it.endsWith(".") || it.endsWith("?") || it.endsWith("!") || it.endsWith("…") }
+                            if (current == null || current.size >= 4 || sentenceEnded ||
                                 word.second - current.last().third > 650L) {
                                 speechGroups.add(mutableListOf())
                             }
                             speechGroups.last().add(word)
                         }
                         speechGroups.forEach { group ->
-                            val groupEnd = group.last().third
+                            // Pakai akhir timestamp terjauh agar overlap token tidak
+                            // memotong tampilan kata terakhir dalam kelompok.
+                            val groupEnd = group.maxOf { it.third }
                             group.forEachIndexed { index, item ->
                                 val column = index % 2
                                 val row = index / 2
