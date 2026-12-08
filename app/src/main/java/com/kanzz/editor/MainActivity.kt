@@ -5961,9 +5961,14 @@ class MainActivity : AppCompatActivity() {
                         segmentRanges.forEachIndexed { index, segment ->
                             val nextStart = segmentRanges.getOrNull(index + 1)?.second
                             // Segmen berurutan tidak boleh saling tumpang tindih.
+                            // Minimal 400 ms agar caption satu kata yang sangat singkat
+                            // tetap sempat dibaca. Tetap batasi di awal segmen berikutnya
+                            // supaya caption tidak saling tumpang tindih.
+                            val minimumEnd = segment.second + 400L
+                            val desiredEnd = maxOf(segment.third, minimumEnd)
                             val safeEnd = if (nextStart != null)
-                                minOf(segment.third, nextStart - 1L)
-                            else segment.third
+                                minOf(desiredEnd, nextStart - 1L)
+                            else desiredEnd
                             val duration = (safeEnd - segment.second).coerceAtLeast(40L)
                             generated.add(TextClip(
                                 text = segment.first,
