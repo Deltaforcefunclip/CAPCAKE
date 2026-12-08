@@ -14319,9 +14319,11 @@ class MainActivity : AppCompatActivity() {
                 canvas.rotate(textClip.rotation, centerX, centerY)
                 if (textClip.autoCaptionSegment) {
                     val maxTextWidth = (canvas.width * 0.80f).toInt().coerceAtLeast(1)
-                    textPaint.textAlign = Paint.Align.LEFT
+                    val layoutPaint = android.text.TextPaint(textPaint).apply {
+                        textAlign = Paint.Align.LEFT
+                    }
                     val textLayout = android.text.StaticLayout.Builder
-                        .obtain(textClip.text, 0, textClip.text.length, textPaint, maxTextWidth)
+                        .obtain(textClip.text, 0, textClip.text.length, layoutPaint, maxTextWidth)
                         .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
                         .setIncludePad(false)
                         .setMaxLines(2)
@@ -14330,9 +14332,8 @@ class MainActivity : AppCompatActivity() {
                     val bottomY = canvas.height * 0.85f
                     canvas.translate(centerX - textLayout.width / 2f, bottomY - textLayout.height)
                     textLayout.draw(canvas)
-                    textPaint.textAlign = Paint.Align.CENTER
                 } else {
-                    val lines = textClip.text.split('\\n')
+                    val lines = textClip.text.split('\n')
                     val lineHeight = textPaint.fontSpacing
                     val firstBaseline = centerY -
                         ((lines.size - 1) * lineHeight / 2f) -
