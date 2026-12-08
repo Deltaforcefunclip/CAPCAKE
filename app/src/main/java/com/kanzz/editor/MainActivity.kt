@@ -5696,9 +5696,7 @@ class MainActivity : AppCompatActivity() {
                             showMessage("Impor cadangan model atau unduh model terlebih dahulu.")
                         } else {
                             val languageModes = arrayOf(
-                                "Bahasa Natural • informal & pengulangan dipertahankan",
-                                "Bahasa Baku • normalisasi kata informal",
-                                "Persis Audio • tanpa normalisasi"
+                                "Pertahankan ucapan asli • tanpa normalisasi"
                             )
                             androidx.appcompat.app.AlertDialog.Builder(this)
                                 .setTitle("PILIH GAYA BAHASA")
