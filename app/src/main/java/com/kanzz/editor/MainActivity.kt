@@ -882,6 +882,7 @@ class MainActivity : AppCompatActivity() {
                         if (isTimelineScrubbing && dedicatedScrubProxyActive && scrubSeekInFlight) {
                             scrubSeekInFlight = false
                             handler.removeCallbacks(scrubSeekWatchdogRunnable)
+                            handoffScrubPreviewFrame()
                             recordPlaybackDiagnostic(
                                 "SCRUB_PROXY_SEEK_FRAME pts=${presentationTimeUs}us " +
                                     "target=${expectedMs}ms"
@@ -4932,10 +4933,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun requestScrubPreviewFrame(positionMs: Long) {
         val imageView = scrubPreviewImageView ?: return
-        if (dedicatedScrubProxyActive) {
-            imageView.visibility = View.GONE
-            return
-        }
+        // Cache frame tetap ditampilkan meski proxy aktif; frame decoder akan mengambil alih.
         val clip = videoClipManager.clips.firstOrNull {
             positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
         }
@@ -15508,7 +15506,9 @@ class TimelineView(
         val clipId: String,
         val uri: Uri,
         val timeMs: Long,
-        val key: String
+        val key: String,
+        val prioritize: Boolean,
+        val viewportGeneration: Long
     )
     private val thumbnailFrameCache = object : java.util.LinkedHashMap<String, Bitmap>(256, 0.75f, true) {}
     private val thumbnailDurations = mutableMapOf<String, Long>()
@@ -15521,7 +15521,10 @@ class TimelineView(
     private val thumbnailPendingKeys = mutableSetOf<String>()
     private val deletedThumbnailClipIds = mutableSetOf<String>()
     private var thumbnailWorkerScheduled = false
+    private var thumbnailViewportGeneration = 0L
+    private var lastThumbnailViewportSignature = ""
     private val maxCachedVideoThumbnails = 240
+    private val maxPendingPreloadThumbnails = 48
 
     private val transitionHitBoxes = mutableListOf<Pair<RectF, VideoTransition>>()
     private var pressedTransition: VideoTransition? = null
@@ -15737,8 +15740,13 @@ class TimelineView(
         }
     }
 
-    private fun requestVideoThumbnail(
-        clipId: String,
+    private fun updateThumbnailViewportGeneration(
+        visibleStartMs: Long,
+        visibleEndMs: Long,
+        tileDurationMs: Long
+    ) {
+        val safeTile = tileDurationMs.coerceAtLeast(1L)
+        val signature = "${'        clipId: String,
         uri: Uri,
         sourceTimeMs: Long,
         prioritize: Boolean = true
@@ -15752,8 +15760,14 @@ class TimelineView(
         synchronized(thumbnailRequestLock) {
             if (key in thumbnailPendingKeys) return
             thumbnailPendingKeys.add(key)
-            val request = ThumbnailRequest(clipId, uri, safeTimeMs, key)
+            val request = ThumbnailRequest(
+                clipId, uri, safeTimeMs, key, prioritize, thumbnailViewportGeneration
+            )
             // Thumbnail viewport selalu mendahului pekerjaan preload di luar layar.
+            if (!prioritize && thumbnailRequests.count { !it.prioritize } >= maxPendingPreloadThumbnails) {
+                thumbnailPendingKeys.remove(key)
+                return
+            }
             if (prioritize) thumbnailRequests.addFirst(request)
             else thumbnailRequests.addLast(request)
             if (!thumbnailWorkerScheduled) {
@@ -15817,6 +15831,15 @@ class TimelineView(
                         null
                     } else thumbnailRequests.removeFirst()
                 } ?: break
+
+                val requestIsCurrent = synchronized(thumbnailRequestLock) {
+                    request.clipId !in deletedThumbnailClipIds &&
+                        (request.prioritize || request.viewportGeneration == thumbnailViewportGeneration)
+                }
+                if (!requestIsCurrent) {
+                    synchronized(thumbnailRequestLock) { thumbnailPendingKeys.remove(request.key) }
+                    continue
+                }
 
                 var resultBitmap: Bitmap? = null
                 try {
@@ -16065,12 +16088,3041 @@ class TimelineView(
         var tileTime = clipStartMs + firstTile * tileDurationMs
         if (tileTime + tileDurationMs <= visibleStart) tileTime += tileDurationMs
 
+        updateThumbnailViewportGeneration(visibleStart, visibleEnd, tileDurationMs)
+
         val imageSet = thumbnailSets[clip.sourceUri]
-        // Preload dua kali durasi viewport pada kedua sisi, melintasi batas klip.
+        // Preload di luar layar dibatasi dan mengikuti viewport terbaru.
         // Ini membuat klip berikut/sebelumnya ikut siap sebelum benar-benar masuk layar.
         val viewportDurationMs = (width.toFloat() /
             pixelsPerMs.coerceAtLeast(0.000001f)).toLong().coerceAtLeast(1L)
-        val preloadDistanceMs = viewportDurationMs * 2L
+        val preloadDistanceMs = (viewportDurationMs * 3L / 4L).coerceAtLeast(tileDurationMs)
+        val preloadLeftBoundary = (visibleStart - preloadDistanceMs).coerceAtLeast(0L)
+        val preloadRightBoundary = minOf(duration, visibleEnd + preloadDistanceMs)
+        if (preloadRightBoundary > preloadLeftBoundary) {
+            videoClips.clips.forEach { candidate ->
+                if (!candidate.isImage) {
+                    val candidateStart = candidate.timelineStartMs
+                    val candidateEnd = candidateStart + candidate.timelineDurationMs
+                    val preloadSourceDuration = thumbnailDurations[candidate.sourceUri]
+                        ?: candidate.sourceDurationMs
+                    if (preloadSourceDuration > 0L &&
+                        candidateEnd > preloadLeftBoundary && candidateStart < preloadRightBoundary
+                    ) {
+                        preloadThumbnailRange(
+                            candidate,
+                            candidateStart,
+                            maxOf(preloadLeftBoundary, candidateStart),
+                            minOf(visibleStart, candidateEnd),
+                            tileDurationMs,
+                            preloadSourceDuration,
+                            Uri.parse(candidate.sourceUri)
+                        )
+                        preloadThumbnailRange(
+                            candidate,
+                            candidateStart,
+                            maxOf(visibleEnd, candidateStart),
+                            minOf(preloadRightBoundary, candidateEnd),
+                            tileDurationMs,
+                            preloadSourceDuration,
+                            Uri.parse(candidate.sourceUri)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Durasi metadata bisa belum terdaftar untuk clip selain sumber awal.
+        // sourceDurationMs pada model clip menjadi fallback agar permintaan tidak terblokir.
+        val sourceDuration = thumbnailDurations[clip.sourceUri]
+            ?: imageSet?.durationMs
+            ?: clip.sourceDurationMs
+        val sourceUri = Uri.parse(clip.sourceUri)
+
+        while (tileTime < clipEndMs && tileTime <= visibleEnd) {
+            val sampleTime = minOf(clipEndMs - 1L, tileTime + tileDurationMs / 2L)
+            val sourceTime = clip.sourceStartMs +
+                ((sampleTime - clipStartMs).coerceAtLeast(0L) *
+                    clip.speed.coerceIn(0.25f, 4f)).toLong()
+            // Sampling time dibulatkan ke bucket 500 ms. Zoom yang berubah-ubah
+            // tidak membuat key cache baru untuk setiap selisih beberapa milidetik.
+            val cacheStepMs = minOf(500L, maxOf(100L, tileDurationMs / 2L))
+            val cacheTime = ((sourceTime.coerceAtLeast(0L) + cacheStepMs / 2L) /
+                cacheStepMs) * cacheStepMs
+            val tileEnd = minOf(clipEndMs, tileTime + tileDurationMs)
+            thumbnailDestinationRect.set(timeToX(tileTime), trackTop, timeToX(tileEnd), trackBottom)
+            paint.alpha = alpha
+
+            val imageFrames = imageSet?.frames.orEmpty()
+            val bitmap = if (imageFrames.isNotEmpty()) {
+                val imageDuration = imageSet?.durationMs?.coerceAtLeast(1L) ?: 1L
+                val index = (sourceTime.coerceAtLeast(0L) * imageFrames.size / imageDuration)
+                    .toInt().coerceIn(0, imageFrames.lastIndex)
+                imageFrames[index]
+            } else {
+                val frameKey = "${clip.id}#${cacheTime}"
+                thumbnailFrameCache[frameKey] ?: run {
+                    if (sourceDuration > 0L && sourceTime < sourceDuration) {
+                        requestVideoThumbnail(clip.id, sourceUri, cacheTime.coerceAtMost(sourceDuration - 1L))
+                    }
+                    null
+                }
+            }
+            if (bitmap != null && !bitmap.isRecycled) {
+                canvas.drawBitmap(bitmap, null, thumbnailDestinationRect, paint)
+            }
+            tileTime += tileDurationMs
+        }
+
+        paint.alpha = 255
+        canvas.restore()
+    }
+
+    private fun centerTime(): Long {
+        return controller.xToTime(width / 2f)
+    }
+
+    // =====================================
+    // DRAW
+    // =====================================
+
+    override fun onDraw(canvas: Canvas) {
+
+        super.onDraw(canvas)
+
+        // Diagnosis: pastikan offset auto-scroll benar-benar sampai ke View
+        // timeline utama dan dipakai saat menggambar, bukan hanya berubah di controller.
+        val diagnosticNow = android.os.SystemClock.uptimeMillis()
+        if (controller.trimAutoScrollActive && diagnosticNow - lastTrimDrawDiagnosticMs >= 250L) {
+            lastTrimDrawDiagnosticMs = diagnosticNow
+            val activeTrimClip = videoClips.clips.firstOrNull { it.id == trimClipId }
+            val clipStart = activeTrimClip?.timelineStartMs ?: -1L
+            val clipEnd = if (activeTrimClip != null) activeTrimClip.timelineEndMs else -1L
+            controller.onDiagnostic?.invoke(
+                "TRIM_VIEWPORT_DRAW offset=${controller.offsetPx} pps=$pixelsPerMs " +
+                    "width=$width height=$height shown=$isShown visibility=$visibility " +
+                    "scrollX=$scrollX translationX=$translationX duration=$duration " +
+                    "clipStart=$clipStart clipEnd=$clipEnd clipLeft=${if (clipStart >= 0L) timeToX(clipStart) else -1f} " +
+                    "clipRight=${if (clipEnd >= 0L) timeToX(clipEnd) else -1f}"
+            )
+        }
+
+        if (duration <= 0) {
+
+            paint.color = Color.GRAY
+            paint.textSize = 12f * density
+
+            canvas.drawText(
+                "Pilih video",
+                10f,
+                height / 2f,
+                paint
+            )
+
+            return
+        }
+
+        // TIME RULER
+
+        paint.color = Color.LTGRAY
+        paint.textSize = 10f * density
+        paint.strokeWidth = 1f * density
+
+        val visibleStart = controller.xToTime(0f)
+
+        val interval =
+            max(5000L, (10000f / pixelsPerMs).toLong())
+
+        var time =
+            (visibleStart / interval) * interval
+
+        while (time <= duration) {
+
+            val x = timeToX(time)
+
+            if (x >= 0 && x <= width) {
+
+                canvas.drawLine(
+                    x,
+                    5f * density,
+                    x,
+                    17f * density,
+                    paint
+                )
+
+                canvas.drawText(
+                    formatTime(time),
+                    x + 3f,
+                    12f * density,
+                    paint
+                )
+            }
+
+            time += interval
+        }
+
+        // VIDEO TRACK
+
+        val trackTop = 27f * density
+        val trackBottom = 92f * density
+        val left = max(0f, timeToX(0))
+        val right = min(width.toFloat(), timeToX(duration))
+
+        paint.color = Color.rgb(43, 43, 43)
+
+        canvas.drawRect(
+            0f,
+            trackTop,
+            width.toFloat(),
+            trackBottom,
+            paint
+        )
+
+        // GAMBAR KLIP: thumbnail melekat pada waktu klip, sehingga ikut bergerak
+        // ketika playhead berjalan dan tidak lagi diam di koordinat layar.
+        transitionHitBoxes.clear()
+        val displayedClips = displayedClipPositions()
+        displayedClips.forEachIndexed { index, (videoClip, clipStartMs) ->
+            val isLiveTrimming = trimClipId == videoClip.id
+            val speed = videoClip.speed.coerceIn(0.25f, 4f)
+            val previewSourceDelta = if (isLiveTrimming) (trimDeltaMs * speed).toLong() else 0L
+            val previewClip = if (isLiveTrimming && trimEdge < 0) {
+                val left = previewSourceDelta.coerceIn(
+                    -videoClip.sourceStartMs.coerceAtLeast(0L),
+                    (videoClip.durationMs - 1L).coerceAtLeast(0L)
+                )
+                if (videoClip.isImage) {
+                    videoClip.copy(durationMs = (videoClip.durationMs - left).coerceAtLeast(1L))
+                } else {
+                    videoClip.copy(
+                        sourceStartMs = (videoClip.sourceStartMs + left).coerceAtLeast(0L),
+                        durationMs = (videoClip.durationMs - left).coerceAtLeast(1L)
+                    )
+                }
+            } else if (isLiveTrimming && trimEdge > 0) {
+                if (videoClip.isImage) {
+                    // Gambar adalah sumber statis; tepi kanan boleh diperpanjang
+                    // melewati durasi default 5 detik tanpa batas durasi sumber.
+                    videoClip.copy(durationMs = (videoClip.durationMs + previewSourceDelta).coerceAtLeast(1L))
+                } else {
+                    val maxDuration = (videoClip.sourceDurationMs - videoClip.sourceStartMs).coerceAtLeast(1L)
+                    val newDuration = (videoClip.durationMs + previewSourceDelta)
+                        .coerceIn(1L, maxDuration)
+                    videoClip.copy(durationMs = newDuration)
+                }
+            } else videoClip
+            // Sisi kanan clip tetap menjadi jangkar saat handle kiri digerakkan.
+            // Memperlebar clip menarik tepi kiri ke kiri; memangkas menariknya ke kanan.
+            val previewClipStartMs = if (isLiveTrimming && trimEdge < 0) {
+                clipStartMs + (videoClip.timelineDurationMs - previewClip.timelineDurationMs)
+            } else clipStartMs
+            val clipEndMs = previewClipStartMs + previewClip.timelineDurationMs
+            val clipLeft = timeToX(previewClipStartMs)
+            val clipRight = timeToX(clipEndMs)
+            val isMoving = isDraggingClip && videoClip.id == pressedClip?.id
+
+            // Lewati seluruh proses thumbnail dan dekorasi untuk klip yang
+            // benar-benar berada di luar viewport. Margin menjaga handle/tepi
+            // klip tetap tergambar ketika baru masuk atau keluar layar.
+            val visibleMargin = 24f * density
+            if (clipRight < -visibleMargin || clipLeft > width + visibleMargin) {
+                return@forEachIndexed
+            }
+
+            // Thumbnail dan batas clip memakai salinan sementara agar pemendekan
+            // maupun pemulihan durasi terlihat mengikuti jari sebelum dilepas.
+            drawClipThumbnails(
+                canvas,
+                previewClip,
+                previewClipStartMs,
+                trackTop,
+                trackBottom,
+                if (isMoving) 220 else 255
+            )
+
+            paint.alpha = if (isMoving) 230 else 255
+            paint.color = if (isMoving || videoClip.id == selectedClipId) green else Color.WHITE
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = if (videoClip.id == selectedClipId || isMoving) {
+                3f * density
+            } else {
+                1f * density
+            }
+            clipBorderRect.set(clipLeft, trackTop, clipRight, trackBottom)
+            canvas.drawRoundRect(
+                clipBorderRect,
+                4f * density, 4f * density, paint
+            )
+            paint.alpha = 255
+            paint.style = Paint.Style.FILL
+
+            // Handle trim putih pada klip terpilih (non-drag).
+            if (videoClip.id == selectedClipId && !isDraggingClip) {
+                val handleWidth = 9f * density
+                paint.color = Color.WHITE
+                leftHandleRect.set(
+                    clipLeft, trackTop + 3f * density,
+                    clipLeft + handleWidth, trackBottom - 3f * density
+                )
+                rightHandleRect.set(
+                    clipRight - handleWidth, trackTop + 3f * density,
+                    clipRight, trackBottom - 3f * density
+                )
+                canvas.drawRoundRect(leftHandleRect, 2f * density, 2f * density, paint)
+                canvas.drawRoundRect(rightHandleRect, 2f * density, 2f * density, paint)
+            }
+
+        }
+
+        // Gambar tombol transisi paling akhir agar tidak tertutup clip di sebelah kanan.
+        displayedClips.forEachIndexed { index, (videoClip, clipStartMs) ->
+            if (index < displayedClips.lastIndex) {
+                val next = displayedClips[index + 1].first
+                val transition = videoClips.transitionBetween(videoClip.id, next.id)
+                    ?: VideoTransition(leftClipId = videoClip.id, rightClipId = next.id)
+                val x = timeToX(clipStartMs + videoClip.timelineDurationMs)
+                val halfSize = 10.8f * density // 20% lebih besar dari ukuran sebelumnya.
+                // Tombol transisi di luar layar tidak perlu digambar atau
+                // dimasukkan ke daftar hit-test sampai masuk viewport.
+                if (x + halfSize < 0f || x - halfSize > width.toFloat()) {
+                    return@forEachIndexed
+                }
+                val boxIndex = transitionHitBoxes.size
+                val box = if (boxIndex < transitionRectPool.size) {
+                    transitionRectPool[boxIndex]
+                } else {
+                    RectF().also { transitionRectPool.add(it) }
+                }
+                box.set(
+                    x - halfSize,
+                    (trackTop + trackBottom) / 2f - halfSize,
+                    x + halfSize,
+                    (trackTop + trackBottom) / 2f + halfSize
+                )
+                paint.color = Color.WHITE
+                canvas.drawRoundRect(box, 3.6f * density, 3.6f * density, paint)
+                paint.color = Color.DKGRAY
+                paint.textSize = 15.6f * density
+                val plusWidth = paint.measureText("+")
+                canvas.drawText(
+                    "+",
+                    x - plusWidth / 2f,
+                    box.centerY() + paint.textSize * 0.34f,
+                    paint
+                )
+                transitionHitBoxes.add(box to transition)
+            }
+        }
+
+        // Garis kuning menandai titik snap saat klip sedang digeser.
+        if (isDraggingClip) {
+            dragSnapTargetMs?.let { snapTime ->
+                val snapX = timeToX(snapTime)
+                paint.color = Color.YELLOW
+                paint.strokeWidth = 1.5f * density
+                canvas.drawLine(snapX, trackTop, snapX, trackBottom, paint)
+            }
+        }
+
+        // FIXED CENTER PLAYHEAD
+
+        val center = width / 2f
+
+        paint.color = Color.WHITE
+        paint.strokeWidth = 2f * density
+
+        canvas.drawLine(
+            center,
+            0f,
+            center,
+            height.toFloat(),
+            paint
+        )
+
+        canvas.drawCircle(
+            center,
+            23f * density,
+            4f * density,
+            paint
+        )
+    }
+
+    // =====================================
+    // TOUCH
+    // =====================================
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+
+        scaleDetector.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                removeCallbacks(scrubSettleRunnable)
+                // Deteksi tombol transisi langsung saat DOWN. Jangan bergantung pada
+                // hit-box hasil onDraw karena redraw bisa belum terjadi saat disentuh.
+                pressedTransition = null
+                // Area tombol transisi mengikuti ukuran visualnya, bukan radius lebar
+                // yang sebelumnya menutupi area handle trim di kedua sisi klip.
+                val transitionTouchRadius = 12f * density
+                if (event.y in (27f * density)..(92f * density)) {
+                    val clipsOnScreen = displayedClipPositions()
+                    for (index in 0 until (clipsOnScreen.size - 1).coerceAtLeast(0)) {
+                        val (leftClip, leftStart) = clipsOnScreen[index]
+                        val (rightClip, _) = clipsOnScreen[index + 1]
+                        val seamX = timeToX(leftStart + leftClip.timelineDurationMs)
+                        if (kotlin.math.abs(event.x - seamX) <= transitionTouchRadius) {
+                            pressedTransition = videoClips.transitionBetween(leftClip.id, rightClip.id)
+                                ?: VideoTransition(leftClipId = leftClip.id, rightClipId = rightClip.id)
+                            break
+                        }
+                    }
+                }
+                // Jangan langsung mengambil alih gesture. Sentuhan yang bergerak
+                // tetap diteruskan ke sistem trim/drag; popup hanya dibuka saat tap.
+                downX = event.x
+                downY = event.y
+                lastX = event.x
+                dragDownX = event.x
+                moved = false
+                pointerDown = true
+                isPinchGesture = false
+                isDraggingClip = false
+                dragSnapTargetMs = null
+                trimClipId = null
+                trimEdge = 0
+                trimDeltaMs = 0L
+                trimDownX = event.x
+                trimOriginOffsetPx = controller.offsetPx
+
+                val trackTop = 27f * density
+                val trackBottom = 92f * density
+                val tappedTime = controller.xToTime(event.x)
+                val hitClip = if (event.y in trackTop..trackBottom) {
+                    videoClips.clips.firstOrNull { tappedTime >= it.timelineStartMs && tappedTime < it.timelineEndMs }
+                } else null
+                // Sinkronkan identitas seleksi sejak awal sentuhan agar border,
+                // handle trim, dan hit-test tidak memakai klip yang sebelumnya aktif.
+                selectedClipId = hitClip?.id
+                invalidate()
+
+                // Handle trim hanya aktif setelah klip dipilih; area sentuh diperlebar agar mudah di HP.
+                if (hitClip != null && hitClip.id == selectedClipId) {
+                    val leftX = timeToX(hitClip.timelineStartMs)
+                    val rightX = timeToX(hitClip.timelineEndMs)
+                    val handleHit = 16f * density
+                    if (abs(event.x - leftX) <= handleHit) {
+                        trimClipId = hitClip.id
+                        trimEdge = -1
+                    } else if (abs(event.x - rightX) <= handleHit) {
+                        trimClipId = hitClip.id
+                        trimEdge = 1
+                    }
+                }
+
+                if (trimClipId == null) {
+                    pressedClip = hitClip
+                    pressedClip?.let { clip ->
+                        dragInitialStartMs = clip.timelineStartMs
+                        dragTargetStartMs = clip.timelineStartMs
+                        postDelayed(dragLongPress, 250L)
+                    }
+                } else {
+                    pressedClip = null
+                    removeCallbacks(dragLongPress)
+                }
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Kunci gesture sebagai pinch sampai SEMUA jari terangkat.
+                isPinchGesture = true
+                trimAutoScroller.stop()
+                removeCallbacks(dragLongPress)
+                pressedClip = null
+                trimClipId = null
+                moved = true
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                // Jika jari bergerak dari tombol transisi, batalkan kandidat tap.
+                // Gesture kemudian diproses normal sebagai trim, drag, atau scrub.
+                if (pressedTransition != null &&
+                    (abs(event.x - downX) > dp(6) || abs(event.y - downY) > dp(6))
+                ) {
+                    pressedTransition = null
+                }
+                // Jari yang tersisa setelah pinch tidak boleh menggeser playhead.
+                if (isPinchGesture) return true
+                if (event.pointerCount == 1 && !scaleDetector.isInProgress) {
+                    if (trimClipId != null) {
+                        moved = true
+                        trimAutoScroller.update(event.x, event.y, event.downTime)
+                        val delta = ((event.x - trimDownX + controller.offsetPx - trimOriginOffsetPx) / pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
+                        // Trim kiri signed: geser handle ke kiri untuk memulihkan
+                        // bagian awal sumber, ke kanan untuk memangkasnya.
+                        trimDeltaMs = delta
+                        invalidate()
+                    } else {
+                        if (!isDraggingClip && abs(event.x - downX) > dp(10)) {
+                            removeCallbacks(dragLongPress)
+                            pressedClip = null
+                        }
+
+                        if (isDraggingClip && pressedClip != null) {
+                            moved = true
+                            val clip = pressedClip!!
+                            // Hitung perpindahan dari titik sentuh awal. Jangan memakai
+                            // xToTime() di sini karena koordinat timeline bisa berubah
+                            // saat playhead/viewport diperbarui selama gesture.
+                            val deltaMs = ((event.x - dragDownX) /
+                                pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
+                            val proposed = (dragInitialStartMs + deltaMs).coerceAtLeast(0L)
+                            // Hitung batas sisip setelah klip yang digeser dikeluarkan.
+                            // Perhitungan ini sama dengan VideoClipManager saat commit,
+                            // sehingga preview sementara dan hasil akhir tidak berbeda arah.
+                            val remaining = videoClips.clips.filter { it.id != clip.id }
+                            var cursor = 0L
+                            var nearestBoundary = 0L
+                            var nearestDistance = Long.MAX_VALUE
+                            for (index in 0..remaining.size) {
+                                val distance = kotlin.math.abs(cursor - proposed)
+                                if (distance < nearestDistance) {
+                                    nearestDistance = distance
+                                    nearestBoundary = cursor
+                                }
+                                if (index < remaining.size) cursor += remaining[index].timelineDurationMs
+                            }
+                            dragTargetStartMs = nearestBoundary
+                            dragSnapTargetMs = nearestBoundary
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (dragTargetStartMs != lastDragPreviewTargetMs &&
+                                now - lastDragPreviewAt >= 35L
+                            ) {
+                                lastDragPreviewTargetMs = dragTargetStartMs
+                                lastDragPreviewAt = now
+                                onPreviewMoveClip(clip.id, dragTargetStartMs)
+                            }
+                            invalidate()
+                        } else {
+                            val dx = event.x - lastX
+                            if (abs(event.x - downX) > dp(3)) moved = true
+                            if (moved) {
+                                isScrubbingTimeline = true
+                                offset -= dx
+                                clampOffset()
+                                lastX = event.x
+                                position = centerTime()
+                                onChange(position)
+                                invalidate()
+                                onViewportChanged()
+                            }
+                        }
+                    }
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                removeCallbacks(dragLongPress)
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                pointerDown = false
+                val tappedTransition = pressedTransition
+                pressedTransition = null
+                if (tappedTransition != null) {
+                    if (!moved && !isPinchGesture) onTransitionClick(tappedTransition)
+                    pressedClip = null
+                    trimClipId = null
+                    removeCallbacks(dragLongPress)
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    invalidate()
+                    return true
+                }
+                // Jangan langsung melepas kunci scrub. Callback seek player dapat
+                // datang terlambat dan menggeser timeline kembali setelah jari lepas.
+                if (isScrubbingTimeline) {
+                    removeCallbacks(scrubSettleRunnable)
+                    postDelayed(scrubSettleRunnable, 450L)
+                }
+                removeCallbacks(dragLongPress)
+
+                // Pinch selesai hanya saat pointer terakhir terangkat. Abaikan ACTION_UP
+                // agar posisi preview tidak ikut berubah setelah zoom.
+                if (isPinchGesture) {
+                    isPinchGesture = false
+                    pressedClip = null
+                    trimClipId = null
+                    isDraggingClip = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    invalidate()
+                    return true
+                }
+
+                trimAutoScroller.stop()
+                if (trimClipId != null) {
+                    val id = trimClipId!!
+                    val leftDelta = if (trimEdge < 0) trimDeltaMs else 0L
+                    val rightDelta = if (trimEdge > 0) trimDeltaMs else 0L
+                    trimClipId = null
+                    trimEdge = 0
+                    if (leftDelta != 0L || rightDelta != 0L) onTrimClip(id, leftDelta, rightDelta)
+                } else if (isDraggingClip && pressedClip != null) {
+                    val clipId = pressedClip!!.id
+                    val target = dragTargetStartMs
+                    isDraggingClip = false
+                    pressedClip = null
+                    dragSnapTargetMs = null
+                    onMoveClip(clipId, target)
+                    invalidate()
+                } else if (!moved && !scaleDetector.isInProgress) {
+                    val transition = transitionHitBoxes.firstOrNull { (rect, _) ->
+                        rect.contains(event.x, event.y)
+                    }?.second
+                    if (transition != null) {
+                        onTransitionClick(transition)
+                    } else {
+                        val trackTop = 27f * density
+                        val trackBottom = 92f * density
+                        val tappedClip = if (event.y in trackTop..trackBottom) {
+                            val tappedTime = controller.xToTime(event.x)
+                            videoClips.clips.firstOrNull { clip ->
+                                tappedTime >= clip.timelineStartMs && tappedTime < clip.timelineEndMs
+                            }
+                        } else null
+                        onTap(tappedClip)
+                    }
+                }
+
+                isDraggingClip = false
+                pressedClip = null
+                parent?.requestDisallowInterceptTouchEvent(false)
+                performClick()
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                pressedTransition = null
+                pointerDown = false
+                removeCallbacks(scrubSettleRunnable)
+                isScrubbingTimeline = false
+                isPinchGesture = false
+                removeCallbacks(dragLongPress)
+                isDraggingClip = false
+                pressedClip = null
+                trimAutoScroller.stop()
+                trimClipId = null
+                trimEdge = 0
+                trimDeltaMs = 0L
+                dragSnapTargetMs = null
+                parent?.requestDisallowInterceptTouchEvent(false)
+                invalidate()
+                return true
+            }
+        }
+        return true
+    }
+
+    override fun performClick(): Boolean {
+
+        super.performClick()
+
+        return true
+    }
+
+    private fun formatTime(ms: Long): String {
+
+        val seconds = ms / 1000
+
+        return String.format(
+            Locale.US,
+            "%02d:%02d",
+            seconds / 60,
+            seconds % 60
+        )
+    }
+}
+
+
+// ========================================
+// AUDIO TRACK
+// ========================================
+}{visibleStartMs.coerceAtLeast(0L) / safeTile}:" +
+            "${'        clipId: String,
+        uri: Uri,
+        sourceTimeMs: Long,
+        prioritize: Boolean = true
+    ) {
+        val safeTimeMs = sourceTimeMs.coerceAtLeast(0L)
+        // Identitas cache mengikuti project + clip, bukan URI sumber.
+        val key = "$clipId#$safeTimeMs"
+        if (clipId in deletedThumbnailClipIds || thumbnailFrameCache.containsKey(key)) return
+
+        var startWorker = false
+        synchronized(thumbnailRequestLock) {
+            if (key in thumbnailPendingKeys) return
+            thumbnailPendingKeys.add(key)
+            val request = ThumbnailRequest(
+                clipId, uri, safeTimeMs, key, prioritize, thumbnailViewportGeneration
+            )
+            // Thumbnail viewport selalu mendahului pekerjaan preload di luar layar.
+            if (!prioritize && thumbnailRequests.count { !it.prioritize } >= maxPendingPreloadThumbnails) {
+                thumbnailPendingKeys.remove(key)
+                return
+            }
+            if (prioritize) thumbnailRequests.addFirst(request)
+            else thumbnailRequests.addLast(request)
+            if (!thumbnailWorkerScheduled) {
+                thumbnailWorkerScheduled = true
+                startWorker = true
+            }
+        }
+        if (startWorker) executor.execute { processVideoThumbnailRequests() }
+    }
+
+    /**
+     * Siapkan thumbnail di luar viewport. Jarak preload adalah dua kali durasi
+     * layar pada setiap sisi, sehingga saat timeline digeser area berikutnya
+     * biasanya sudah memiliki frame. Sampling memakai skala zoom yang aktif.
+     */
+    private fun preloadThumbnailRange(
+        clip: VideoClip,
+        clipStartMs: Long,
+        rangeStartMs: Long,
+        rangeEndMs: Long,
+        tileDurationMs: Long,
+        sourceDurationMs: Long,
+        sourceUri: Uri
+    ) {
+        val clipEndMs = clipStartMs + clip.timelineDurationMs
+        var tileTime = maxOf(rangeStartMs, clipStartMs)
+        val end = minOf(rangeEndMs, clipEndMs)
+        if (tileTime >= end) return
+
+        // Selaraskan grid ke awal klip agar cache tetap dapat dipakai saat viewport bergerak.
+        val relative = (tileTime - clipStartMs).coerceAtLeast(0L)
+        tileTime = clipStartMs + (relative / tileDurationMs) * tileDurationMs
+        while (tileTime < end) {
+            val sampleTime = minOf(clipEndMs - 1L, tileTime + tileDurationMs / 2L)
+            val sourceTime = clip.sourceStartMs +
+                ((sampleTime - clipStartMs).coerceAtLeast(0L) *
+                    clip.speed.coerceIn(0.25f, 4f)).toLong()
+            val cacheStepMs = minOf(500L, maxOf(100L, tileDurationMs / 2L))
+            val cacheTime = ((sourceTime.coerceAtLeast(0L) + cacheStepMs / 2L) /
+                cacheStepMs) * cacheStepMs
+            if (sourceDurationMs > 0L && sourceTime < sourceDurationMs) {
+                requestVideoThumbnail(
+                    clip.id,
+                    sourceUri,
+                    cacheTime.coerceAtMost(sourceDurationMs - 1L),
+                    prioritize = false
+                )
+            }
+            tileTime += tileDurationMs
+        }
+    }
+
+    /** Reuse retrievers per URI while draining the background request queue. */
+    private fun processVideoThumbnailRequests() {
+        val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
+        try {
+            while (true) {
+                val request = synchronized(thumbnailRequestLock) {
+                    if (thumbnailRequests.isEmpty()) {
+                        thumbnailWorkerScheduled = false
+                        null
+                    } else thumbnailRequests.removeFirst()
+                } ?: break
+
+                val requestIsCurrent = synchronized(thumbnailRequestLock) {
+                    request.clipId !in deletedThumbnailClipIds &&
+                        (request.prioritize || request.viewportGeneration == thumbnailViewportGeneration)
+                }
+                if (!requestIsCurrent) {
+                    synchronized(thumbnailRequestLock) { thumbnailPendingKeys.remove(request.key) }
+                    continue
+                }
+
+                var resultBitmap: Bitmap? = null
+                try {
+                    val thumbW = dp(80).coerceAtLeast(1)
+                    val thumbH = dp(48).coerceAtLeast(1)
+                    val diskFile = thumbnailFileFor(request.clipId, request.timeMs)
+                    // Selalu coba cache disk lebih dahulu; ekstraksi hanya jika belum ada.
+                    val cachedBitmap = if (diskFile.isFile && diskFile.length() > 0L) {
+                        BitmapFactory.decodeFile(diskFile.absolutePath)
+                    } else null
+                    if (cachedBitmap != null) {
+                        resultBitmap = cachedBitmap
+                    } else {
+                        val uriKey = request.uri.toString()
+                        val retriever = retrievers.getOrPut(uriKey) {
+                            MediaMetadataRetriever().apply { setDataSource(context, request.uri) }
+                        }
+                        val extracted = if (android.os.Build.VERSION.SDK_INT >= 27) {
+                            retriever.getScaledFrameAtTime(
+                                request.timeMs * 1000L,
+                                MediaMetadataRetriever.OPTION_CLOSEST,
+                                thumbW, thumbH
+                            )
+                        } else {
+                            retriever.getFrameAtTime(
+                                request.timeMs * 1000L,
+                                MediaMetadataRetriever.OPTION_CLOSEST
+                            )
+                        }
+                        if (extracted != null) {
+                            resultBitmap = if (extracted.width != thumbW || extracted.height != thumbH) {
+                                Bitmap.createScaledBitmap(extracted, thumbW, thumbH, true).also {
+                                    if (it !== extracted && !extracted.isRecycled) extracted.recycle()
+                                }
+                            } else extracted
+                            // Simpan frame agar tetap tersedia setelah aplikasi ditutup.
+                            resultBitmap?.let { bitmap ->
+                                synchronized(thumbnailRequestLock) {
+                                    if (request.clipId !in deletedThumbnailClipIds) {
+                                        runCatching {
+                                            diskFile.parentFile?.mkdirs()
+                                            diskFile.outputStream().use { output ->
+                                                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // One bad frame must not stop other viewport requests.
+                }
+
+                val completedBitmap = resultBitmap
+                post {
+                    val clipWasDeleted = synchronized(thumbnailRequestLock) {
+                        thumbnailPendingKeys.remove(request.key)
+                        request.clipId in deletedThumbnailClipIds
+                    }
+                    if (clipWasDeleted) {
+                        completedBitmap?.let { if (!it.isRecycled) it.recycle() }
+                        return@post
+                    }
+                    if (completedBitmap != null && !completedBitmap.isRecycled) {
+                        thumbnailFrameCache[request.key] = completedBitmap
+                        while (thumbnailFrameCache.size > maxCachedVideoThumbnails) {
+                            val oldestKey = thumbnailFrameCache.entries.iterator().next().key
+                            val removed = thumbnailFrameCache.remove(oldestKey)
+                            if (removed != null && !removed.isRecycled) removed.recycle()
+                        }
+                    }
+                    invalidate()
+                }
+            }
+        } finally {
+            retrievers.values.forEach { try { it.release() } catch (_: Exception) {} }
+            val restart = synchronized(thumbnailRequestLock) {
+                if (thumbnailRequests.isNotEmpty() && !thumbnailWorkerScheduled) {
+                    thumbnailWorkerScheduled = true
+                    true
+                } else {
+                    if (thumbnailRequests.isEmpty()) thumbnailWorkerScheduled = false
+                    false
+                }
+            }
+            if (restart) executor.execute { processVideoThumbnailRequests() }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        // View bisa terlepas sementara dari parent ketika layout/editor diperbarui.
+        // Jangan matikan executor atau hapus cache thumbnail di sini: TimelineView
+        // masih dapat dipakai lagi dan harus tetap menerima hasil ekstraksi berikutnya.
+        super.onDetachedFromWindow()
+    }
+
+    private fun dp(value: Int): Int {
+        return (value * density).toInt()
+    }
+
+    // =====================================
+    // SCROLL LIMIT
+    // =====================================
+
+    private fun clampOffset() {
+        controller.clampOffset()
+    }
+
+    // =====================================
+    // PLAYER POSITION
+    // =====================================
+
+    fun updatePositionFromPlayer(value: Long) {
+
+        // Saat pengguna menggeser timeline, posisi yang benar berasal dari
+        // jari (onChange). Callback player bisa datang terlambat dari seek
+        // sebelumnya; jika diterapkan, controller.centerPlayhead() akan
+        // mengembalikan offset ke waktu lama dan timeline tampak meloncat.
+        if (isDraggingClip || isScrubbingTimeline || isNavigatingToClip ||
+            trimClipId != null || controller.trimAutoScrollActive ||
+            controller.shouldHoldPlayheadForLayerDrag()
+        ) return
+
+        controller.setPosition(value)
+
+        // Jadwalkan gambar pada frame layar berikutnya agar gerakan playhead
+        // mengikuti VSYNC dan tidak menumpuk invalidate di main thread.
+        postInvalidateOnAnimation()
+    }
+
+    /**
+     * Jalur khusus playback. Gesture aktif tetap memegang viewport, tetapi flag
+     * scrub/trim lama setelah ACTION_UP tidak boleh menghentikan auto-scroll.
+     */
+    fun updatePositionFromPlayback(value: Long) {
+        // Playback adalah pemilik tunggal playhead selama player berjalan.
+        // Abaikan flag pointer/trim/navigasi yang mungkin tertinggal dari gesture
+        // sebelumnya; flag tersebut hanya relevan ketika playback sedang berhenti.
+        controller.setPosition(value)
+        postInvalidateOnAnimation()
+    }
+
+    private fun timeToX(time: Long): Float {
+        return controller.timeToX(time)
+    }
+
+    /**
+     * Saat drag berlangsung, hitung susunan magnetic secara langsung tanpa
+     * mengubah data project sampai jari dilepas.
+     */
+    // Cache posisi dasar klip. Nilai hanya dihitung ulang ketika susunan,
+    // durasi, atau posisi timeline klip benar-benar berubah.
+    private var cachedClipPositions = emptyList<Pair<VideoClip, Long>>()
+    private var cachedClipPositionsKey = Long.MIN_VALUE
+
+    private fun clipPositionsKey(): Long {
+        var key = 17L
+        videoClips.clips.forEach { clip ->
+            key = key * 31L + clip.id.hashCode()
+            key = key * 31L + clip.timelineStartMs
+            key = key * 31L + clip.timelineDurationMs
+        }
+        return key * 31L + videoClips.clips.size
+    }
+
+    private fun displayedClipPositions(): List<Pair<VideoClip, Long>> {
+        if (!isDraggingClip || pressedClip == null) {
+            val key = clipPositionsKey()
+            if (key != cachedClipPositionsKey) {
+                cachedClipPositions = videoClips.clips.map { it to it.timelineStartMs }
+                cachedClipPositionsKey = key
+            }
+            return cachedClipPositions
+        }
+
+        // Saat drag, susunan sementara tetap dihitung langsung agar magnetic
+        // snapping dan preview posisi klip selalu mengikuti jari.
+        val moving = pressedClip!!
+        val remaining = videoClips.clips.filter { it.id != moving.id }
+        var cursor = 0L
+        val compacted = remaining.map { clip ->
+            val item = clip to cursor
+            cursor += clip.timelineDurationMs
+            item
+        }
+        // Gunakan batas sisip terdekat yang sama dengan proses commit ripple.
+        // Dengan begitu posisi sementara tidak melompat ke urutan berbeda.
+        val target = dragTargetStartMs.coerceAtLeast(0L)
+        var cursorAtBoundary = 0L
+        var insertIndex = 0
+        var nearestDistance = Long.MAX_VALUE
+        for (index in 0..compacted.size) {
+            val distance = kotlin.math.abs(cursorAtBoundary - target)
+            if (distance < nearestDistance) {
+                nearestDistance = distance
+                insertIndex = index
+            }
+            if (index < compacted.size) cursorAtBoundary += compacted[index].first.timelineDurationMs
+        }
+
+        val ordered = compacted.map { it.first }.toMutableList()
+        ordered.add(insertIndex, moving)
+
+        cursor = 0L
+        return ordered.map { clip ->
+            val item = clip to cursor
+            cursor += clip.timelineDurationMs
+            item
+        }
+    }
+
+    /** Gambar thumbnail berdasarkan waktu sumber klip, bukan berdasarkan posisi layar. */
+    private fun drawClipThumbnails(
+        canvas: Canvas,
+        clip: VideoClip,
+        clipStartMs: Long,
+        trackTop: Float,
+        trackBottom: Float,
+        alpha: Int = 255
+    ) {
+        val clipEndMs = clipStartMs + clip.timelineDurationMs
+        val clipLeft = timeToX(clipStartMs)
+        val clipRight = timeToX(clipEndMs)
+
+        canvas.save()
+        canvas.clipRect(clipLeft, trackTop, clipRight, trackBottom)
+
+        paint.style = Paint.Style.FILL
+        paint.alpha = alpha
+        paint.color = Color.rgb(43, 105, 85)
+        clipFillRect.set(clipLeft, trackTop, clipRight, trackBottom)
+        canvas.drawRoundRect(
+            clipFillRect,
+            5f * density, 5f * density, paint
+        )
+
+        val tileWidth = dp(70).toFloat().coerceAtLeast(1f)
+        // Tile interval follows pixelsPerMs: zooming in requests denser samples.
+        val tileDurationMs = (tileWidth / pixelsPerMs.coerceAtLeast(0.000001f))
+            .toLong().coerceAtLeast(1L)
+        val visibleStart = controller.xToTime(0f)
+        val visibleEnd = controller.xToTime(width.toFloat())
+        val localVisibleStart = (visibleStart - clipStartMs).coerceAtLeast(0L)
+        val firstTile = localVisibleStart / tileDurationMs
+        var tileTime = clipStartMs + firstTile * tileDurationMs
+        if (tileTime + tileDurationMs <= visibleStart) tileTime += tileDurationMs
+
+        updateThumbnailViewportGeneration(visibleStart, visibleEnd, tileDurationMs)
+
+        val imageSet = thumbnailSets[clip.sourceUri]
+        // Preload di luar layar dibatasi dan mengikuti viewport terbaru.
+        // Ini membuat klip berikut/sebelumnya ikut siap sebelum benar-benar masuk layar.
+        val viewportDurationMs = (width.toFloat() /
+            pixelsPerMs.coerceAtLeast(0.000001f)).toLong().coerceAtLeast(1L)
+        val preloadDistanceMs = (viewportDurationMs * 3L / 4L).coerceAtLeast(tileDurationMs)
+        val preloadLeftBoundary = (visibleStart - preloadDistanceMs).coerceAtLeast(0L)
+        val preloadRightBoundary = minOf(duration, visibleEnd + preloadDistanceMs)
+        if (preloadRightBoundary > preloadLeftBoundary) {
+            videoClips.clips.forEach { candidate ->
+                if (!candidate.isImage) {
+                    val candidateStart = candidate.timelineStartMs
+                    val candidateEnd = candidateStart + candidate.timelineDurationMs
+                    val preloadSourceDuration = thumbnailDurations[candidate.sourceUri]
+                        ?: candidate.sourceDurationMs
+                    if (preloadSourceDuration > 0L &&
+                        candidateEnd > preloadLeftBoundary && candidateStart < preloadRightBoundary
+                    ) {
+                        preloadThumbnailRange(
+                            candidate,
+                            candidateStart,
+                            maxOf(preloadLeftBoundary, candidateStart),
+                            minOf(visibleStart, candidateEnd),
+                            tileDurationMs,
+                            preloadSourceDuration,
+                            Uri.parse(candidate.sourceUri)
+                        )
+                        preloadThumbnailRange(
+                            candidate,
+                            candidateStart,
+                            maxOf(visibleEnd, candidateStart),
+                            minOf(preloadRightBoundary, candidateEnd),
+                            tileDurationMs,
+                            preloadSourceDuration,
+                            Uri.parse(candidate.sourceUri)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Durasi metadata bisa belum terdaftar untuk clip selain sumber awal.
+        // sourceDurationMs pada model clip menjadi fallback agar permintaan tidak terblokir.
+        val sourceDuration = thumbnailDurations[clip.sourceUri]
+            ?: imageSet?.durationMs
+            ?: clip.sourceDurationMs
+        val sourceUri = Uri.parse(clip.sourceUri)
+
+        while (tileTime < clipEndMs && tileTime <= visibleEnd) {
+            val sampleTime = minOf(clipEndMs - 1L, tileTime + tileDurationMs / 2L)
+            val sourceTime = clip.sourceStartMs +
+                ((sampleTime - clipStartMs).coerceAtLeast(0L) *
+                    clip.speed.coerceIn(0.25f, 4f)).toLong()
+            // Sampling time dibulatkan ke bucket 500 ms. Zoom yang berubah-ubah
+            // tidak membuat key cache baru untuk setiap selisih beberapa milidetik.
+            val cacheStepMs = minOf(500L, maxOf(100L, tileDurationMs / 2L))
+            val cacheTime = ((sourceTime.coerceAtLeast(0L) + cacheStepMs / 2L) /
+                cacheStepMs) * cacheStepMs
+            val tileEnd = minOf(clipEndMs, tileTime + tileDurationMs)
+            thumbnailDestinationRect.set(timeToX(tileTime), trackTop, timeToX(tileEnd), trackBottom)
+            paint.alpha = alpha
+
+            val imageFrames = imageSet?.frames.orEmpty()
+            val bitmap = if (imageFrames.isNotEmpty()) {
+                val imageDuration = imageSet?.durationMs?.coerceAtLeast(1L) ?: 1L
+                val index = (sourceTime.coerceAtLeast(0L) * imageFrames.size / imageDuration)
+                    .toInt().coerceIn(0, imageFrames.lastIndex)
+                imageFrames[index]
+            } else {
+                val frameKey = "${clip.id}#${cacheTime}"
+                thumbnailFrameCache[frameKey] ?: run {
+                    if (sourceDuration > 0L && sourceTime < sourceDuration) {
+                        requestVideoThumbnail(clip.id, sourceUri, cacheTime.coerceAtMost(sourceDuration - 1L))
+                    }
+                    null
+                }
+            }
+            if (bitmap != null && !bitmap.isRecycled) {
+                canvas.drawBitmap(bitmap, null, thumbnailDestinationRect, paint)
+            }
+            tileTime += tileDurationMs
+        }
+
+        paint.alpha = 255
+        canvas.restore()
+    }
+
+    private fun centerTime(): Long {
+        return controller.xToTime(width / 2f)
+    }
+
+    // =====================================
+    // DRAW
+    // =====================================
+
+    override fun onDraw(canvas: Canvas) {
+
+        super.onDraw(canvas)
+
+        // Diagnosis: pastikan offset auto-scroll benar-benar sampai ke View
+        // timeline utama dan dipakai saat menggambar, bukan hanya berubah di controller.
+        val diagnosticNow = android.os.SystemClock.uptimeMillis()
+        if (controller.trimAutoScrollActive && diagnosticNow - lastTrimDrawDiagnosticMs >= 250L) {
+            lastTrimDrawDiagnosticMs = diagnosticNow
+            val activeTrimClip = videoClips.clips.firstOrNull { it.id == trimClipId }
+            val clipStart = activeTrimClip?.timelineStartMs ?: -1L
+            val clipEnd = if (activeTrimClip != null) activeTrimClip.timelineEndMs else -1L
+            controller.onDiagnostic?.invoke(
+                "TRIM_VIEWPORT_DRAW offset=${controller.offsetPx} pps=$pixelsPerMs " +
+                    "width=$width height=$height shown=$isShown visibility=$visibility " +
+                    "scrollX=$scrollX translationX=$translationX duration=$duration " +
+                    "clipStart=$clipStart clipEnd=$clipEnd clipLeft=${if (clipStart >= 0L) timeToX(clipStart) else -1f} " +
+                    "clipRight=${if (clipEnd >= 0L) timeToX(clipEnd) else -1f}"
+            )
+        }
+
+        if (duration <= 0) {
+
+            paint.color = Color.GRAY
+            paint.textSize = 12f * density
+
+            canvas.drawText(
+                "Pilih video",
+                10f,
+                height / 2f,
+                paint
+            )
+
+            return
+        }
+
+        // TIME RULER
+
+        paint.color = Color.LTGRAY
+        paint.textSize = 10f * density
+        paint.strokeWidth = 1f * density
+
+        val visibleStart = controller.xToTime(0f)
+
+        val interval =
+            max(5000L, (10000f / pixelsPerMs).toLong())
+
+        var time =
+            (visibleStart / interval) * interval
+
+        while (time <= duration) {
+
+            val x = timeToX(time)
+
+            if (x >= 0 && x <= width) {
+
+                canvas.drawLine(
+                    x,
+                    5f * density,
+                    x,
+                    17f * density,
+                    paint
+                )
+
+                canvas.drawText(
+                    formatTime(time),
+                    x + 3f,
+                    12f * density,
+                    paint
+                )
+            }
+
+            time += interval
+        }
+
+        // VIDEO TRACK
+
+        val trackTop = 27f * density
+        val trackBottom = 92f * density
+        val left = max(0f, timeToX(0))
+        val right = min(width.toFloat(), timeToX(duration))
+
+        paint.color = Color.rgb(43, 43, 43)
+
+        canvas.drawRect(
+            0f,
+            trackTop,
+            width.toFloat(),
+            trackBottom,
+            paint
+        )
+
+        // GAMBAR KLIP: thumbnail melekat pada waktu klip, sehingga ikut bergerak
+        // ketika playhead berjalan dan tidak lagi diam di koordinat layar.
+        transitionHitBoxes.clear()
+        val displayedClips = displayedClipPositions()
+        displayedClips.forEachIndexed { index, (videoClip, clipStartMs) ->
+            val isLiveTrimming = trimClipId == videoClip.id
+            val speed = videoClip.speed.coerceIn(0.25f, 4f)
+            val previewSourceDelta = if (isLiveTrimming) (trimDeltaMs * speed).toLong() else 0L
+            val previewClip = if (isLiveTrimming && trimEdge < 0) {
+                val left = previewSourceDelta.coerceIn(
+                    -videoClip.sourceStartMs.coerceAtLeast(0L),
+                    (videoClip.durationMs - 1L).coerceAtLeast(0L)
+                )
+                if (videoClip.isImage) {
+                    videoClip.copy(durationMs = (videoClip.durationMs - left).coerceAtLeast(1L))
+                } else {
+                    videoClip.copy(
+                        sourceStartMs = (videoClip.sourceStartMs + left).coerceAtLeast(0L),
+                        durationMs = (videoClip.durationMs - left).coerceAtLeast(1L)
+                    )
+                }
+            } else if (isLiveTrimming && trimEdge > 0) {
+                if (videoClip.isImage) {
+                    // Gambar adalah sumber statis; tepi kanan boleh diperpanjang
+                    // melewati durasi default 5 detik tanpa batas durasi sumber.
+                    videoClip.copy(durationMs = (videoClip.durationMs + previewSourceDelta).coerceAtLeast(1L))
+                } else {
+                    val maxDuration = (videoClip.sourceDurationMs - videoClip.sourceStartMs).coerceAtLeast(1L)
+                    val newDuration = (videoClip.durationMs + previewSourceDelta)
+                        .coerceIn(1L, maxDuration)
+                    videoClip.copy(durationMs = newDuration)
+                }
+            } else videoClip
+            // Sisi kanan clip tetap menjadi jangkar saat handle kiri digerakkan.
+            // Memperlebar clip menarik tepi kiri ke kiri; memangkas menariknya ke kanan.
+            val previewClipStartMs = if (isLiveTrimming && trimEdge < 0) {
+                clipStartMs + (videoClip.timelineDurationMs - previewClip.timelineDurationMs)
+            } else clipStartMs
+            val clipEndMs = previewClipStartMs + previewClip.timelineDurationMs
+            val clipLeft = timeToX(previewClipStartMs)
+            val clipRight = timeToX(clipEndMs)
+            val isMoving = isDraggingClip && videoClip.id == pressedClip?.id
+
+            // Lewati seluruh proses thumbnail dan dekorasi untuk klip yang
+            // benar-benar berada di luar viewport. Margin menjaga handle/tepi
+            // klip tetap tergambar ketika baru masuk atau keluar layar.
+            val visibleMargin = 24f * density
+            if (clipRight < -visibleMargin || clipLeft > width + visibleMargin) {
+                return@forEachIndexed
+            }
+
+            // Thumbnail dan batas clip memakai salinan sementara agar pemendekan
+            // maupun pemulihan durasi terlihat mengikuti jari sebelum dilepas.
+            drawClipThumbnails(
+                canvas,
+                previewClip,
+                previewClipStartMs,
+                trackTop,
+                trackBottom,
+                if (isMoving) 220 else 255
+            )
+
+            paint.alpha = if (isMoving) 230 else 255
+            paint.color = if (isMoving || videoClip.id == selectedClipId) green else Color.WHITE
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = if (videoClip.id == selectedClipId || isMoving) {
+                3f * density
+            } else {
+                1f * density
+            }
+            clipBorderRect.set(clipLeft, trackTop, clipRight, trackBottom)
+            canvas.drawRoundRect(
+                clipBorderRect,
+                4f * density, 4f * density, paint
+            )
+            paint.alpha = 255
+            paint.style = Paint.Style.FILL
+
+            // Handle trim putih pada klip terpilih (non-drag).
+            if (videoClip.id == selectedClipId && !isDraggingClip) {
+                val handleWidth = 9f * density
+                paint.color = Color.WHITE
+                leftHandleRect.set(
+                    clipLeft, trackTop + 3f * density,
+                    clipLeft + handleWidth, trackBottom - 3f * density
+                )
+                rightHandleRect.set(
+                    clipRight - handleWidth, trackTop + 3f * density,
+                    clipRight, trackBottom - 3f * density
+                )
+                canvas.drawRoundRect(leftHandleRect, 2f * density, 2f * density, paint)
+                canvas.drawRoundRect(rightHandleRect, 2f * density, 2f * density, paint)
+            }
+
+        }
+
+        // Gambar tombol transisi paling akhir agar tidak tertutup clip di sebelah kanan.
+        displayedClips.forEachIndexed { index, (videoClip, clipStartMs) ->
+            if (index < displayedClips.lastIndex) {
+                val next = displayedClips[index + 1].first
+                val transition = videoClips.transitionBetween(videoClip.id, next.id)
+                    ?: VideoTransition(leftClipId = videoClip.id, rightClipId = next.id)
+                val x = timeToX(clipStartMs + videoClip.timelineDurationMs)
+                val halfSize = 10.8f * density // 20% lebih besar dari ukuran sebelumnya.
+                // Tombol transisi di luar layar tidak perlu digambar atau
+                // dimasukkan ke daftar hit-test sampai masuk viewport.
+                if (x + halfSize < 0f || x - halfSize > width.toFloat()) {
+                    return@forEachIndexed
+                }
+                val boxIndex = transitionHitBoxes.size
+                val box = if (boxIndex < transitionRectPool.size) {
+                    transitionRectPool[boxIndex]
+                } else {
+                    RectF().also { transitionRectPool.add(it) }
+                }
+                box.set(
+                    x - halfSize,
+                    (trackTop + trackBottom) / 2f - halfSize,
+                    x + halfSize,
+                    (trackTop + trackBottom) / 2f + halfSize
+                )
+                paint.color = Color.WHITE
+                canvas.drawRoundRect(box, 3.6f * density, 3.6f * density, paint)
+                paint.color = Color.DKGRAY
+                paint.textSize = 15.6f * density
+                val plusWidth = paint.measureText("+")
+                canvas.drawText(
+                    "+",
+                    x - plusWidth / 2f,
+                    box.centerY() + paint.textSize * 0.34f,
+                    paint
+                )
+                transitionHitBoxes.add(box to transition)
+            }
+        }
+
+        // Garis kuning menandai titik snap saat klip sedang digeser.
+        if (isDraggingClip) {
+            dragSnapTargetMs?.let { snapTime ->
+                val snapX = timeToX(snapTime)
+                paint.color = Color.YELLOW
+                paint.strokeWidth = 1.5f * density
+                canvas.drawLine(snapX, trackTop, snapX, trackBottom, paint)
+            }
+        }
+
+        // FIXED CENTER PLAYHEAD
+
+        val center = width / 2f
+
+        paint.color = Color.WHITE
+        paint.strokeWidth = 2f * density
+
+        canvas.drawLine(
+            center,
+            0f,
+            center,
+            height.toFloat(),
+            paint
+        )
+
+        canvas.drawCircle(
+            center,
+            23f * density,
+            4f * density,
+            paint
+        )
+    }
+
+    // =====================================
+    // TOUCH
+    // =====================================
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+
+        scaleDetector.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                removeCallbacks(scrubSettleRunnable)
+                // Deteksi tombol transisi langsung saat DOWN. Jangan bergantung pada
+                // hit-box hasil onDraw karena redraw bisa belum terjadi saat disentuh.
+                pressedTransition = null
+                // Area tombol transisi mengikuti ukuran visualnya, bukan radius lebar
+                // yang sebelumnya menutupi area handle trim di kedua sisi klip.
+                val transitionTouchRadius = 12f * density
+                if (event.y in (27f * density)..(92f * density)) {
+                    val clipsOnScreen = displayedClipPositions()
+                    for (index in 0 until (clipsOnScreen.size - 1).coerceAtLeast(0)) {
+                        val (leftClip, leftStart) = clipsOnScreen[index]
+                        val (rightClip, _) = clipsOnScreen[index + 1]
+                        val seamX = timeToX(leftStart + leftClip.timelineDurationMs)
+                        if (kotlin.math.abs(event.x - seamX) <= transitionTouchRadius) {
+                            pressedTransition = videoClips.transitionBetween(leftClip.id, rightClip.id)
+                                ?: VideoTransition(leftClipId = leftClip.id, rightClipId = rightClip.id)
+                            break
+                        }
+                    }
+                }
+                // Jangan langsung mengambil alih gesture. Sentuhan yang bergerak
+                // tetap diteruskan ke sistem trim/drag; popup hanya dibuka saat tap.
+                downX = event.x
+                downY = event.y
+                lastX = event.x
+                dragDownX = event.x
+                moved = false
+                pointerDown = true
+                isPinchGesture = false
+                isDraggingClip = false
+                dragSnapTargetMs = null
+                trimClipId = null
+                trimEdge = 0
+                trimDeltaMs = 0L
+                trimDownX = event.x
+                trimOriginOffsetPx = controller.offsetPx
+
+                val trackTop = 27f * density
+                val trackBottom = 92f * density
+                val tappedTime = controller.xToTime(event.x)
+                val hitClip = if (event.y in trackTop..trackBottom) {
+                    videoClips.clips.firstOrNull { tappedTime >= it.timelineStartMs && tappedTime < it.timelineEndMs }
+                } else null
+                // Sinkronkan identitas seleksi sejak awal sentuhan agar border,
+                // handle trim, dan hit-test tidak memakai klip yang sebelumnya aktif.
+                selectedClipId = hitClip?.id
+                invalidate()
+
+                // Handle trim hanya aktif setelah klip dipilih; area sentuh diperlebar agar mudah di HP.
+                if (hitClip != null && hitClip.id == selectedClipId) {
+                    val leftX = timeToX(hitClip.timelineStartMs)
+                    val rightX = timeToX(hitClip.timelineEndMs)
+                    val handleHit = 16f * density
+                    if (abs(event.x - leftX) <= handleHit) {
+                        trimClipId = hitClip.id
+                        trimEdge = -1
+                    } else if (abs(event.x - rightX) <= handleHit) {
+                        trimClipId = hitClip.id
+                        trimEdge = 1
+                    }
+                }
+
+                if (trimClipId == null) {
+                    pressedClip = hitClip
+                    pressedClip?.let { clip ->
+                        dragInitialStartMs = clip.timelineStartMs
+                        dragTargetStartMs = clip.timelineStartMs
+                        postDelayed(dragLongPress, 250L)
+                    }
+                } else {
+                    pressedClip = null
+                    removeCallbacks(dragLongPress)
+                }
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Kunci gesture sebagai pinch sampai SEMUA jari terangkat.
+                isPinchGesture = true
+                trimAutoScroller.stop()
+                removeCallbacks(dragLongPress)
+                pressedClip = null
+                trimClipId = null
+                moved = true
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                // Jika jari bergerak dari tombol transisi, batalkan kandidat tap.
+                // Gesture kemudian diproses normal sebagai trim, drag, atau scrub.
+                if (pressedTransition != null &&
+                    (abs(event.x - downX) > dp(6) || abs(event.y - downY) > dp(6))
+                ) {
+                    pressedTransition = null
+                }
+                // Jari yang tersisa setelah pinch tidak boleh menggeser playhead.
+                if (isPinchGesture) return true
+                if (event.pointerCount == 1 && !scaleDetector.isInProgress) {
+                    if (trimClipId != null) {
+                        moved = true
+                        trimAutoScroller.update(event.x, event.y, event.downTime)
+                        val delta = ((event.x - trimDownX + controller.offsetPx - trimOriginOffsetPx) / pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
+                        // Trim kiri signed: geser handle ke kiri untuk memulihkan
+                        // bagian awal sumber, ke kanan untuk memangkasnya.
+                        trimDeltaMs = delta
+                        invalidate()
+                    } else {
+                        if (!isDraggingClip && abs(event.x - downX) > dp(10)) {
+                            removeCallbacks(dragLongPress)
+                            pressedClip = null
+                        }
+
+                        if (isDraggingClip && pressedClip != null) {
+                            moved = true
+                            val clip = pressedClip!!
+                            // Hitung perpindahan dari titik sentuh awal. Jangan memakai
+                            // xToTime() di sini karena koordinat timeline bisa berubah
+                            // saat playhead/viewport diperbarui selama gesture.
+                            val deltaMs = ((event.x - dragDownX) /
+                                pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
+                            val proposed = (dragInitialStartMs + deltaMs).coerceAtLeast(0L)
+                            // Hitung batas sisip setelah klip yang digeser dikeluarkan.
+                            // Perhitungan ini sama dengan VideoClipManager saat commit,
+                            // sehingga preview sementara dan hasil akhir tidak berbeda arah.
+                            val remaining = videoClips.clips.filter { it.id != clip.id }
+                            var cursor = 0L
+                            var nearestBoundary = 0L
+                            var nearestDistance = Long.MAX_VALUE
+                            for (index in 0..remaining.size) {
+                                val distance = kotlin.math.abs(cursor - proposed)
+                                if (distance < nearestDistance) {
+                                    nearestDistance = distance
+                                    nearestBoundary = cursor
+                                }
+                                if (index < remaining.size) cursor += remaining[index].timelineDurationMs
+                            }
+                            dragTargetStartMs = nearestBoundary
+                            dragSnapTargetMs = nearestBoundary
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (dragTargetStartMs != lastDragPreviewTargetMs &&
+                                now - lastDragPreviewAt >= 35L
+                            ) {
+                                lastDragPreviewTargetMs = dragTargetStartMs
+                                lastDragPreviewAt = now
+                                onPreviewMoveClip(clip.id, dragTargetStartMs)
+                            }
+                            invalidate()
+                        } else {
+                            val dx = event.x - lastX
+                            if (abs(event.x - downX) > dp(3)) moved = true
+                            if (moved) {
+                                isScrubbingTimeline = true
+                                offset -= dx
+                                clampOffset()
+                                lastX = event.x
+                                position = centerTime()
+                                onChange(position)
+                                invalidate()
+                                onViewportChanged()
+                            }
+                        }
+                    }
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                removeCallbacks(dragLongPress)
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                pointerDown = false
+                val tappedTransition = pressedTransition
+                pressedTransition = null
+                if (tappedTransition != null) {
+                    if (!moved && !isPinchGesture) onTransitionClick(tappedTransition)
+                    pressedClip = null
+                    trimClipId = null
+                    removeCallbacks(dragLongPress)
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    invalidate()
+                    return true
+                }
+                // Jangan langsung melepas kunci scrub. Callback seek player dapat
+                // datang terlambat dan menggeser timeline kembali setelah jari lepas.
+                if (isScrubbingTimeline) {
+                    removeCallbacks(scrubSettleRunnable)
+                    postDelayed(scrubSettleRunnable, 450L)
+                }
+                removeCallbacks(dragLongPress)
+
+                // Pinch selesai hanya saat pointer terakhir terangkat. Abaikan ACTION_UP
+                // agar posisi preview tidak ikut berubah setelah zoom.
+                if (isPinchGesture) {
+                    isPinchGesture = false
+                    pressedClip = null
+                    trimClipId = null
+                    isDraggingClip = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    invalidate()
+                    return true
+                }
+
+                trimAutoScroller.stop()
+                if (trimClipId != null) {
+                    val id = trimClipId!!
+                    val leftDelta = if (trimEdge < 0) trimDeltaMs else 0L
+                    val rightDelta = if (trimEdge > 0) trimDeltaMs else 0L
+                    trimClipId = null
+                    trimEdge = 0
+                    if (leftDelta != 0L || rightDelta != 0L) onTrimClip(id, leftDelta, rightDelta)
+                } else if (isDraggingClip && pressedClip != null) {
+                    val clipId = pressedClip!!.id
+                    val target = dragTargetStartMs
+                    isDraggingClip = false
+                    pressedClip = null
+                    dragSnapTargetMs = null
+                    onMoveClip(clipId, target)
+                    invalidate()
+                } else if (!moved && !scaleDetector.isInProgress) {
+                    val transition = transitionHitBoxes.firstOrNull { (rect, _) ->
+                        rect.contains(event.x, event.y)
+                    }?.second
+                    if (transition != null) {
+                        onTransitionClick(transition)
+                    } else {
+                        val trackTop = 27f * density
+                        val trackBottom = 92f * density
+                        val tappedClip = if (event.y in trackTop..trackBottom) {
+                            val tappedTime = controller.xToTime(event.x)
+                            videoClips.clips.firstOrNull { clip ->
+                                tappedTime >= clip.timelineStartMs && tappedTime < clip.timelineEndMs
+                            }
+                        } else null
+                        onTap(tappedClip)
+                    }
+                }
+
+                isDraggingClip = false
+                pressedClip = null
+                parent?.requestDisallowInterceptTouchEvent(false)
+                performClick()
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                pressedTransition = null
+                pointerDown = false
+                removeCallbacks(scrubSettleRunnable)
+                isScrubbingTimeline = false
+                isPinchGesture = false
+                removeCallbacks(dragLongPress)
+                isDraggingClip = false
+                pressedClip = null
+                trimAutoScroller.stop()
+                trimClipId = null
+                trimEdge = 0
+                trimDeltaMs = 0L
+                dragSnapTargetMs = null
+                parent?.requestDisallowInterceptTouchEvent(false)
+                invalidate()
+                return true
+            }
+        }
+        return true
+    }
+
+    override fun performClick(): Boolean {
+
+        super.performClick()
+
+        return true
+    }
+
+    private fun formatTime(ms: Long): String {
+
+        val seconds = ms / 1000
+
+        return String.format(
+            Locale.US,
+            "%02d:%02d",
+            seconds / 60,
+            seconds % 60
+        )
+    }
+}
+
+
+// ========================================
+// AUDIO TRACK
+// ========================================
+}{visibleEndMs.coerceAtLeast(0L) / safeTile}:${'        clipId: String,
+        uri: Uri,
+        sourceTimeMs: Long,
+        prioritize: Boolean = true
+    ) {
+        val safeTimeMs = sourceTimeMs.coerceAtLeast(0L)
+        // Identitas cache mengikuti project + clip, bukan URI sumber.
+        val key = "$clipId#$safeTimeMs"
+        if (clipId in deletedThumbnailClipIds || thumbnailFrameCache.containsKey(key)) return
+
+        var startWorker = false
+        synchronized(thumbnailRequestLock) {
+            if (key in thumbnailPendingKeys) return
+            thumbnailPendingKeys.add(key)
+            val request = ThumbnailRequest(
+                clipId, uri, safeTimeMs, key, prioritize, thumbnailViewportGeneration
+            )
+            // Thumbnail viewport selalu mendahului pekerjaan preload di luar layar.
+            if (!prioritize && thumbnailRequests.count { !it.prioritize } >= maxPendingPreloadThumbnails) {
+                thumbnailPendingKeys.remove(key)
+                return
+            }
+            if (prioritize) thumbnailRequests.addFirst(request)
+            else thumbnailRequests.addLast(request)
+            if (!thumbnailWorkerScheduled) {
+                thumbnailWorkerScheduled = true
+                startWorker = true
+            }
+        }
+        if (startWorker) executor.execute { processVideoThumbnailRequests() }
+    }
+
+    /**
+     * Siapkan thumbnail di luar viewport. Jarak preload adalah dua kali durasi
+     * layar pada setiap sisi, sehingga saat timeline digeser area berikutnya
+     * biasanya sudah memiliki frame. Sampling memakai skala zoom yang aktif.
+     */
+    private fun preloadThumbnailRange(
+        clip: VideoClip,
+        clipStartMs: Long,
+        rangeStartMs: Long,
+        rangeEndMs: Long,
+        tileDurationMs: Long,
+        sourceDurationMs: Long,
+        sourceUri: Uri
+    ) {
+        val clipEndMs = clipStartMs + clip.timelineDurationMs
+        var tileTime = maxOf(rangeStartMs, clipStartMs)
+        val end = minOf(rangeEndMs, clipEndMs)
+        if (tileTime >= end) return
+
+        // Selaraskan grid ke awal klip agar cache tetap dapat dipakai saat viewport bergerak.
+        val relative = (tileTime - clipStartMs).coerceAtLeast(0L)
+        tileTime = clipStartMs + (relative / tileDurationMs) * tileDurationMs
+        while (tileTime < end) {
+            val sampleTime = minOf(clipEndMs - 1L, tileTime + tileDurationMs / 2L)
+            val sourceTime = clip.sourceStartMs +
+                ((sampleTime - clipStartMs).coerceAtLeast(0L) *
+                    clip.speed.coerceIn(0.25f, 4f)).toLong()
+            val cacheStepMs = minOf(500L, maxOf(100L, tileDurationMs / 2L))
+            val cacheTime = ((sourceTime.coerceAtLeast(0L) + cacheStepMs / 2L) /
+                cacheStepMs) * cacheStepMs
+            if (sourceDurationMs > 0L && sourceTime < sourceDurationMs) {
+                requestVideoThumbnail(
+                    clip.id,
+                    sourceUri,
+                    cacheTime.coerceAtMost(sourceDurationMs - 1L),
+                    prioritize = false
+                )
+            }
+            tileTime += tileDurationMs
+        }
+    }
+
+    /** Reuse retrievers per URI while draining the background request queue. */
+    private fun processVideoThumbnailRequests() {
+        val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
+        try {
+            while (true) {
+                val request = synchronized(thumbnailRequestLock) {
+                    if (thumbnailRequests.isEmpty()) {
+                        thumbnailWorkerScheduled = false
+                        null
+                    } else thumbnailRequests.removeFirst()
+                } ?: break
+
+                val requestIsCurrent = synchronized(thumbnailRequestLock) {
+                    request.clipId !in deletedThumbnailClipIds &&
+                        (request.prioritize || request.viewportGeneration == thumbnailViewportGeneration)
+                }
+                if (!requestIsCurrent) {
+                    synchronized(thumbnailRequestLock) { thumbnailPendingKeys.remove(request.key) }
+                    continue
+                }
+
+                var resultBitmap: Bitmap? = null
+                try {
+                    val thumbW = dp(80).coerceAtLeast(1)
+                    val thumbH = dp(48).coerceAtLeast(1)
+                    val diskFile = thumbnailFileFor(request.clipId, request.timeMs)
+                    // Selalu coba cache disk lebih dahulu; ekstraksi hanya jika belum ada.
+                    val cachedBitmap = if (diskFile.isFile && diskFile.length() > 0L) {
+                        BitmapFactory.decodeFile(diskFile.absolutePath)
+                    } else null
+                    if (cachedBitmap != null) {
+                        resultBitmap = cachedBitmap
+                    } else {
+                        val uriKey = request.uri.toString()
+                        val retriever = retrievers.getOrPut(uriKey) {
+                            MediaMetadataRetriever().apply { setDataSource(context, request.uri) }
+                        }
+                        val extracted = if (android.os.Build.VERSION.SDK_INT >= 27) {
+                            retriever.getScaledFrameAtTime(
+                                request.timeMs * 1000L,
+                                MediaMetadataRetriever.OPTION_CLOSEST,
+                                thumbW, thumbH
+                            )
+                        } else {
+                            retriever.getFrameAtTime(
+                                request.timeMs * 1000L,
+                                MediaMetadataRetriever.OPTION_CLOSEST
+                            )
+                        }
+                        if (extracted != null) {
+                            resultBitmap = if (extracted.width != thumbW || extracted.height != thumbH) {
+                                Bitmap.createScaledBitmap(extracted, thumbW, thumbH, true).also {
+                                    if (it !== extracted && !extracted.isRecycled) extracted.recycle()
+                                }
+                            } else extracted
+                            // Simpan frame agar tetap tersedia setelah aplikasi ditutup.
+                            resultBitmap?.let { bitmap ->
+                                synchronized(thumbnailRequestLock) {
+                                    if (request.clipId !in deletedThumbnailClipIds) {
+                                        runCatching {
+                                            diskFile.parentFile?.mkdirs()
+                                            diskFile.outputStream().use { output ->
+                                                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // One bad frame must not stop other viewport requests.
+                }
+
+                val completedBitmap = resultBitmap
+                post {
+                    val clipWasDeleted = synchronized(thumbnailRequestLock) {
+                        thumbnailPendingKeys.remove(request.key)
+                        request.clipId in deletedThumbnailClipIds
+                    }
+                    if (clipWasDeleted) {
+                        completedBitmap?.let { if (!it.isRecycled) it.recycle() }
+                        return@post
+                    }
+                    if (completedBitmap != null && !completedBitmap.isRecycled) {
+                        thumbnailFrameCache[request.key] = completedBitmap
+                        while (thumbnailFrameCache.size > maxCachedVideoThumbnails) {
+                            val oldestKey = thumbnailFrameCache.entries.iterator().next().key
+                            val removed = thumbnailFrameCache.remove(oldestKey)
+                            if (removed != null && !removed.isRecycled) removed.recycle()
+                        }
+                    }
+                    invalidate()
+                }
+            }
+        } finally {
+            retrievers.values.forEach { try { it.release() } catch (_: Exception) {} }
+            val restart = synchronized(thumbnailRequestLock) {
+                if (thumbnailRequests.isNotEmpty() && !thumbnailWorkerScheduled) {
+                    thumbnailWorkerScheduled = true
+                    true
+                } else {
+                    if (thumbnailRequests.isEmpty()) thumbnailWorkerScheduled = false
+                    false
+                }
+            }
+            if (restart) executor.execute { processVideoThumbnailRequests() }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        // View bisa terlepas sementara dari parent ketika layout/editor diperbarui.
+        // Jangan matikan executor atau hapus cache thumbnail di sini: TimelineView
+        // masih dapat dipakai lagi dan harus tetap menerima hasil ekstraksi berikutnya.
+        super.onDetachedFromWindow()
+    }
+
+    private fun dp(value: Int): Int {
+        return (value * density).toInt()
+    }
+
+    // =====================================
+    // SCROLL LIMIT
+    // =====================================
+
+    private fun clampOffset() {
+        controller.clampOffset()
+    }
+
+    // =====================================
+    // PLAYER POSITION
+    // =====================================
+
+    fun updatePositionFromPlayer(value: Long) {
+
+        // Saat pengguna menggeser timeline, posisi yang benar berasal dari
+        // jari (onChange). Callback player bisa datang terlambat dari seek
+        // sebelumnya; jika diterapkan, controller.centerPlayhead() akan
+        // mengembalikan offset ke waktu lama dan timeline tampak meloncat.
+        if (isDraggingClip || isScrubbingTimeline || isNavigatingToClip ||
+            trimClipId != null || controller.trimAutoScrollActive ||
+            controller.shouldHoldPlayheadForLayerDrag()
+        ) return
+
+        controller.setPosition(value)
+
+        // Jadwalkan gambar pada frame layar berikutnya agar gerakan playhead
+        // mengikuti VSYNC dan tidak menumpuk invalidate di main thread.
+        postInvalidateOnAnimation()
+    }
+
+    /**
+     * Jalur khusus playback. Gesture aktif tetap memegang viewport, tetapi flag
+     * scrub/trim lama setelah ACTION_UP tidak boleh menghentikan auto-scroll.
+     */
+    fun updatePositionFromPlayback(value: Long) {
+        // Playback adalah pemilik tunggal playhead selama player berjalan.
+        // Abaikan flag pointer/trim/navigasi yang mungkin tertinggal dari gesture
+        // sebelumnya; flag tersebut hanya relevan ketika playback sedang berhenti.
+        controller.setPosition(value)
+        postInvalidateOnAnimation()
+    }
+
+    private fun timeToX(time: Long): Float {
+        return controller.timeToX(time)
+    }
+
+    /**
+     * Saat drag berlangsung, hitung susunan magnetic secara langsung tanpa
+     * mengubah data project sampai jari dilepas.
+     */
+    // Cache posisi dasar klip. Nilai hanya dihitung ulang ketika susunan,
+    // durasi, atau posisi timeline klip benar-benar berubah.
+    private var cachedClipPositions = emptyList<Pair<VideoClip, Long>>()
+    private var cachedClipPositionsKey = Long.MIN_VALUE
+
+    private fun clipPositionsKey(): Long {
+        var key = 17L
+        videoClips.clips.forEach { clip ->
+            key = key * 31L + clip.id.hashCode()
+            key = key * 31L + clip.timelineStartMs
+            key = key * 31L + clip.timelineDurationMs
+        }
+        return key * 31L + videoClips.clips.size
+    }
+
+    private fun displayedClipPositions(): List<Pair<VideoClip, Long>> {
+        if (!isDraggingClip || pressedClip == null) {
+            val key = clipPositionsKey()
+            if (key != cachedClipPositionsKey) {
+                cachedClipPositions = videoClips.clips.map { it to it.timelineStartMs }
+                cachedClipPositionsKey = key
+            }
+            return cachedClipPositions
+        }
+
+        // Saat drag, susunan sementara tetap dihitung langsung agar magnetic
+        // snapping dan preview posisi klip selalu mengikuti jari.
+        val moving = pressedClip!!
+        val remaining = videoClips.clips.filter { it.id != moving.id }
+        var cursor = 0L
+        val compacted = remaining.map { clip ->
+            val item = clip to cursor
+            cursor += clip.timelineDurationMs
+            item
+        }
+        // Gunakan batas sisip terdekat yang sama dengan proses commit ripple.
+        // Dengan begitu posisi sementara tidak melompat ke urutan berbeda.
+        val target = dragTargetStartMs.coerceAtLeast(0L)
+        var cursorAtBoundary = 0L
+        var insertIndex = 0
+        var nearestDistance = Long.MAX_VALUE
+        for (index in 0..compacted.size) {
+            val distance = kotlin.math.abs(cursorAtBoundary - target)
+            if (distance < nearestDistance) {
+                nearestDistance = distance
+                insertIndex = index
+            }
+            if (index < compacted.size) cursorAtBoundary += compacted[index].first.timelineDurationMs
+        }
+
+        val ordered = compacted.map { it.first }.toMutableList()
+        ordered.add(insertIndex, moving)
+
+        cursor = 0L
+        return ordered.map { clip ->
+            val item = clip to cursor
+            cursor += clip.timelineDurationMs
+            item
+        }
+    }
+
+    /** Gambar thumbnail berdasarkan waktu sumber klip, bukan berdasarkan posisi layar. */
+    private fun drawClipThumbnails(
+        canvas: Canvas,
+        clip: VideoClip,
+        clipStartMs: Long,
+        trackTop: Float,
+        trackBottom: Float,
+        alpha: Int = 255
+    ) {
+        val clipEndMs = clipStartMs + clip.timelineDurationMs
+        val clipLeft = timeToX(clipStartMs)
+        val clipRight = timeToX(clipEndMs)
+
+        canvas.save()
+        canvas.clipRect(clipLeft, trackTop, clipRight, trackBottom)
+
+        paint.style = Paint.Style.FILL
+        paint.alpha = alpha
+        paint.color = Color.rgb(43, 105, 85)
+        clipFillRect.set(clipLeft, trackTop, clipRight, trackBottom)
+        canvas.drawRoundRect(
+            clipFillRect,
+            5f * density, 5f * density, paint
+        )
+
+        val tileWidth = dp(70).toFloat().coerceAtLeast(1f)
+        // Tile interval follows pixelsPerMs: zooming in requests denser samples.
+        val tileDurationMs = (tileWidth / pixelsPerMs.coerceAtLeast(0.000001f))
+            .toLong().coerceAtLeast(1L)
+        val visibleStart = controller.xToTime(0f)
+        val visibleEnd = controller.xToTime(width.toFloat())
+        val localVisibleStart = (visibleStart - clipStartMs).coerceAtLeast(0L)
+        val firstTile = localVisibleStart / tileDurationMs
+        var tileTime = clipStartMs + firstTile * tileDurationMs
+        if (tileTime + tileDurationMs <= visibleStart) tileTime += tileDurationMs
+
+        updateThumbnailViewportGeneration(visibleStart, visibleEnd, tileDurationMs)
+
+        val imageSet = thumbnailSets[clip.sourceUri]
+        // Preload di luar layar dibatasi dan mengikuti viewport terbaru.
+        // Ini membuat klip berikut/sebelumnya ikut siap sebelum benar-benar masuk layar.
+        val viewportDurationMs = (width.toFloat() /
+            pixelsPerMs.coerceAtLeast(0.000001f)).toLong().coerceAtLeast(1L)
+        val preloadDistanceMs = (viewportDurationMs * 3L / 4L).coerceAtLeast(tileDurationMs)
+        val preloadLeftBoundary = (visibleStart - preloadDistanceMs).coerceAtLeast(0L)
+        val preloadRightBoundary = minOf(duration, visibleEnd + preloadDistanceMs)
+        if (preloadRightBoundary > preloadLeftBoundary) {
+            videoClips.clips.forEach { candidate ->
+                if (!candidate.isImage) {
+                    val candidateStart = candidate.timelineStartMs
+                    val candidateEnd = candidateStart + candidate.timelineDurationMs
+                    val preloadSourceDuration = thumbnailDurations[candidate.sourceUri]
+                        ?: candidate.sourceDurationMs
+                    if (preloadSourceDuration > 0L &&
+                        candidateEnd > preloadLeftBoundary && candidateStart < preloadRightBoundary
+                    ) {
+                        preloadThumbnailRange(
+                            candidate,
+                            candidateStart,
+                            maxOf(preloadLeftBoundary, candidateStart),
+                            minOf(visibleStart, candidateEnd),
+                            tileDurationMs,
+                            preloadSourceDuration,
+                            Uri.parse(candidate.sourceUri)
+                        )
+                        preloadThumbnailRange(
+                            candidate,
+                            candidateStart,
+                            maxOf(visibleEnd, candidateStart),
+                            minOf(preloadRightBoundary, candidateEnd),
+                            tileDurationMs,
+                            preloadSourceDuration,
+                            Uri.parse(candidate.sourceUri)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Durasi metadata bisa belum terdaftar untuk clip selain sumber awal.
+        // sourceDurationMs pada model clip menjadi fallback agar permintaan tidak terblokir.
+        val sourceDuration = thumbnailDurations[clip.sourceUri]
+            ?: imageSet?.durationMs
+            ?: clip.sourceDurationMs
+        val sourceUri = Uri.parse(clip.sourceUri)
+
+        while (tileTime < clipEndMs && tileTime <= visibleEnd) {
+            val sampleTime = minOf(clipEndMs - 1L, tileTime + tileDurationMs / 2L)
+            val sourceTime = clip.sourceStartMs +
+                ((sampleTime - clipStartMs).coerceAtLeast(0L) *
+                    clip.speed.coerceIn(0.25f, 4f)).toLong()
+            // Sampling time dibulatkan ke bucket 500 ms. Zoom yang berubah-ubah
+            // tidak membuat key cache baru untuk setiap selisih beberapa milidetik.
+            val cacheStepMs = minOf(500L, maxOf(100L, tileDurationMs / 2L))
+            val cacheTime = ((sourceTime.coerceAtLeast(0L) + cacheStepMs / 2L) /
+                cacheStepMs) * cacheStepMs
+            val tileEnd = minOf(clipEndMs, tileTime + tileDurationMs)
+            thumbnailDestinationRect.set(timeToX(tileTime), trackTop, timeToX(tileEnd), trackBottom)
+            paint.alpha = alpha
+
+            val imageFrames = imageSet?.frames.orEmpty()
+            val bitmap = if (imageFrames.isNotEmpty()) {
+                val imageDuration = imageSet?.durationMs?.coerceAtLeast(1L) ?: 1L
+                val index = (sourceTime.coerceAtLeast(0L) * imageFrames.size / imageDuration)
+                    .toInt().coerceIn(0, imageFrames.lastIndex)
+                imageFrames[index]
+            } else {
+                val frameKey = "${clip.id}#${cacheTime}"
+                thumbnailFrameCache[frameKey] ?: run {
+                    if (sourceDuration > 0L && sourceTime < sourceDuration) {
+                        requestVideoThumbnail(clip.id, sourceUri, cacheTime.coerceAtMost(sourceDuration - 1L))
+                    }
+                    null
+                }
+            }
+            if (bitmap != null && !bitmap.isRecycled) {
+                canvas.drawBitmap(bitmap, null, thumbnailDestinationRect, paint)
+            }
+            tileTime += tileDurationMs
+        }
+
+        paint.alpha = 255
+        canvas.restore()
+    }
+
+    private fun centerTime(): Long {
+        return controller.xToTime(width / 2f)
+    }
+
+    // =====================================
+    // DRAW
+    // =====================================
+
+    override fun onDraw(canvas: Canvas) {
+
+        super.onDraw(canvas)
+
+        // Diagnosis: pastikan offset auto-scroll benar-benar sampai ke View
+        // timeline utama dan dipakai saat menggambar, bukan hanya berubah di controller.
+        val diagnosticNow = android.os.SystemClock.uptimeMillis()
+        if (controller.trimAutoScrollActive && diagnosticNow - lastTrimDrawDiagnosticMs >= 250L) {
+            lastTrimDrawDiagnosticMs = diagnosticNow
+            val activeTrimClip = videoClips.clips.firstOrNull { it.id == trimClipId }
+            val clipStart = activeTrimClip?.timelineStartMs ?: -1L
+            val clipEnd = if (activeTrimClip != null) activeTrimClip.timelineEndMs else -1L
+            controller.onDiagnostic?.invoke(
+                "TRIM_VIEWPORT_DRAW offset=${controller.offsetPx} pps=$pixelsPerMs " +
+                    "width=$width height=$height shown=$isShown visibility=$visibility " +
+                    "scrollX=$scrollX translationX=$translationX duration=$duration " +
+                    "clipStart=$clipStart clipEnd=$clipEnd clipLeft=${if (clipStart >= 0L) timeToX(clipStart) else -1f} " +
+                    "clipRight=${if (clipEnd >= 0L) timeToX(clipEnd) else -1f}"
+            )
+        }
+
+        if (duration <= 0) {
+
+            paint.color = Color.GRAY
+            paint.textSize = 12f * density
+
+            canvas.drawText(
+                "Pilih video",
+                10f,
+                height / 2f,
+                paint
+            )
+
+            return
+        }
+
+        // TIME RULER
+
+        paint.color = Color.LTGRAY
+        paint.textSize = 10f * density
+        paint.strokeWidth = 1f * density
+
+        val visibleStart = controller.xToTime(0f)
+
+        val interval =
+            max(5000L, (10000f / pixelsPerMs).toLong())
+
+        var time =
+            (visibleStart / interval) * interval
+
+        while (time <= duration) {
+
+            val x = timeToX(time)
+
+            if (x >= 0 && x <= width) {
+
+                canvas.drawLine(
+                    x,
+                    5f * density,
+                    x,
+                    17f * density,
+                    paint
+                )
+
+                canvas.drawText(
+                    formatTime(time),
+                    x + 3f,
+                    12f * density,
+                    paint
+                )
+            }
+
+            time += interval
+        }
+
+        // VIDEO TRACK
+
+        val trackTop = 27f * density
+        val trackBottom = 92f * density
+        val left = max(0f, timeToX(0))
+        val right = min(width.toFloat(), timeToX(duration))
+
+        paint.color = Color.rgb(43, 43, 43)
+
+        canvas.drawRect(
+            0f,
+            trackTop,
+            width.toFloat(),
+            trackBottom,
+            paint
+        )
+
+        // GAMBAR KLIP: thumbnail melekat pada waktu klip, sehingga ikut bergerak
+        // ketika playhead berjalan dan tidak lagi diam di koordinat layar.
+        transitionHitBoxes.clear()
+        val displayedClips = displayedClipPositions()
+        displayedClips.forEachIndexed { index, (videoClip, clipStartMs) ->
+            val isLiveTrimming = trimClipId == videoClip.id
+            val speed = videoClip.speed.coerceIn(0.25f, 4f)
+            val previewSourceDelta = if (isLiveTrimming) (trimDeltaMs * speed).toLong() else 0L
+            val previewClip = if (isLiveTrimming && trimEdge < 0) {
+                val left = previewSourceDelta.coerceIn(
+                    -videoClip.sourceStartMs.coerceAtLeast(0L),
+                    (videoClip.durationMs - 1L).coerceAtLeast(0L)
+                )
+                if (videoClip.isImage) {
+                    videoClip.copy(durationMs = (videoClip.durationMs - left).coerceAtLeast(1L))
+                } else {
+                    videoClip.copy(
+                        sourceStartMs = (videoClip.sourceStartMs + left).coerceAtLeast(0L),
+                        durationMs = (videoClip.durationMs - left).coerceAtLeast(1L)
+                    )
+                }
+            } else if (isLiveTrimming && trimEdge > 0) {
+                if (videoClip.isImage) {
+                    // Gambar adalah sumber statis; tepi kanan boleh diperpanjang
+                    // melewati durasi default 5 detik tanpa batas durasi sumber.
+                    videoClip.copy(durationMs = (videoClip.durationMs + previewSourceDelta).coerceAtLeast(1L))
+                } else {
+                    val maxDuration = (videoClip.sourceDurationMs - videoClip.sourceStartMs).coerceAtLeast(1L)
+                    val newDuration = (videoClip.durationMs + previewSourceDelta)
+                        .coerceIn(1L, maxDuration)
+                    videoClip.copy(durationMs = newDuration)
+                }
+            } else videoClip
+            // Sisi kanan clip tetap menjadi jangkar saat handle kiri digerakkan.
+            // Memperlebar clip menarik tepi kiri ke kiri; memangkas menariknya ke kanan.
+            val previewClipStartMs = if (isLiveTrimming && trimEdge < 0) {
+                clipStartMs + (videoClip.timelineDurationMs - previewClip.timelineDurationMs)
+            } else clipStartMs
+            val clipEndMs = previewClipStartMs + previewClip.timelineDurationMs
+            val clipLeft = timeToX(previewClipStartMs)
+            val clipRight = timeToX(clipEndMs)
+            val isMoving = isDraggingClip && videoClip.id == pressedClip?.id
+
+            // Lewati seluruh proses thumbnail dan dekorasi untuk klip yang
+            // benar-benar berada di luar viewport. Margin menjaga handle/tepi
+            // klip tetap tergambar ketika baru masuk atau keluar layar.
+            val visibleMargin = 24f * density
+            if (clipRight < -visibleMargin || clipLeft > width + visibleMargin) {
+                return@forEachIndexed
+            }
+
+            // Thumbnail dan batas clip memakai salinan sementara agar pemendekan
+            // maupun pemulihan durasi terlihat mengikuti jari sebelum dilepas.
+            drawClipThumbnails(
+                canvas,
+                previewClip,
+                previewClipStartMs,
+                trackTop,
+                trackBottom,
+                if (isMoving) 220 else 255
+            )
+
+            paint.alpha = if (isMoving) 230 else 255
+            paint.color = if (isMoving || videoClip.id == selectedClipId) green else Color.WHITE
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = if (videoClip.id == selectedClipId || isMoving) {
+                3f * density
+            } else {
+                1f * density
+            }
+            clipBorderRect.set(clipLeft, trackTop, clipRight, trackBottom)
+            canvas.drawRoundRect(
+                clipBorderRect,
+                4f * density, 4f * density, paint
+            )
+            paint.alpha = 255
+            paint.style = Paint.Style.FILL
+
+            // Handle trim putih pada klip terpilih (non-drag).
+            if (videoClip.id == selectedClipId && !isDraggingClip) {
+                val handleWidth = 9f * density
+                paint.color = Color.WHITE
+                leftHandleRect.set(
+                    clipLeft, trackTop + 3f * density,
+                    clipLeft + handleWidth, trackBottom - 3f * density
+                )
+                rightHandleRect.set(
+                    clipRight - handleWidth, trackTop + 3f * density,
+                    clipRight, trackBottom - 3f * density
+                )
+                canvas.drawRoundRect(leftHandleRect, 2f * density, 2f * density, paint)
+                canvas.drawRoundRect(rightHandleRect, 2f * density, 2f * density, paint)
+            }
+
+        }
+
+        // Gambar tombol transisi paling akhir agar tidak tertutup clip di sebelah kanan.
+        displayedClips.forEachIndexed { index, (videoClip, clipStartMs) ->
+            if (index < displayedClips.lastIndex) {
+                val next = displayedClips[index + 1].first
+                val transition = videoClips.transitionBetween(videoClip.id, next.id)
+                    ?: VideoTransition(leftClipId = videoClip.id, rightClipId = next.id)
+                val x = timeToX(clipStartMs + videoClip.timelineDurationMs)
+                val halfSize = 10.8f * density // 20% lebih besar dari ukuran sebelumnya.
+                // Tombol transisi di luar layar tidak perlu digambar atau
+                // dimasukkan ke daftar hit-test sampai masuk viewport.
+                if (x + halfSize < 0f || x - halfSize > width.toFloat()) {
+                    return@forEachIndexed
+                }
+                val boxIndex = transitionHitBoxes.size
+                val box = if (boxIndex < transitionRectPool.size) {
+                    transitionRectPool[boxIndex]
+                } else {
+                    RectF().also { transitionRectPool.add(it) }
+                }
+                box.set(
+                    x - halfSize,
+                    (trackTop + trackBottom) / 2f - halfSize,
+                    x + halfSize,
+                    (trackTop + trackBottom) / 2f + halfSize
+                )
+                paint.color = Color.WHITE
+                canvas.drawRoundRect(box, 3.6f * density, 3.6f * density, paint)
+                paint.color = Color.DKGRAY
+                paint.textSize = 15.6f * density
+                val plusWidth = paint.measureText("+")
+                canvas.drawText(
+                    "+",
+                    x - plusWidth / 2f,
+                    box.centerY() + paint.textSize * 0.34f,
+                    paint
+                )
+                transitionHitBoxes.add(box to transition)
+            }
+        }
+
+        // Garis kuning menandai titik snap saat klip sedang digeser.
+        if (isDraggingClip) {
+            dragSnapTargetMs?.let { snapTime ->
+                val snapX = timeToX(snapTime)
+                paint.color = Color.YELLOW
+                paint.strokeWidth = 1.5f * density
+                canvas.drawLine(snapX, trackTop, snapX, trackBottom, paint)
+            }
+        }
+
+        // FIXED CENTER PLAYHEAD
+
+        val center = width / 2f
+
+        paint.color = Color.WHITE
+        paint.strokeWidth = 2f * density
+
+        canvas.drawLine(
+            center,
+            0f,
+            center,
+            height.toFloat(),
+            paint
+        )
+
+        canvas.drawCircle(
+            center,
+            23f * density,
+            4f * density,
+            paint
+        )
+    }
+
+    // =====================================
+    // TOUCH
+    // =====================================
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+
+        scaleDetector.onTouchEvent(event)
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                removeCallbacks(scrubSettleRunnable)
+                // Deteksi tombol transisi langsung saat DOWN. Jangan bergantung pada
+                // hit-box hasil onDraw karena redraw bisa belum terjadi saat disentuh.
+                pressedTransition = null
+                // Area tombol transisi mengikuti ukuran visualnya, bukan radius lebar
+                // yang sebelumnya menutupi area handle trim di kedua sisi klip.
+                val transitionTouchRadius = 12f * density
+                if (event.y in (27f * density)..(92f * density)) {
+                    val clipsOnScreen = displayedClipPositions()
+                    for (index in 0 until (clipsOnScreen.size - 1).coerceAtLeast(0)) {
+                        val (leftClip, leftStart) = clipsOnScreen[index]
+                        val (rightClip, _) = clipsOnScreen[index + 1]
+                        val seamX = timeToX(leftStart + leftClip.timelineDurationMs)
+                        if (kotlin.math.abs(event.x - seamX) <= transitionTouchRadius) {
+                            pressedTransition = videoClips.transitionBetween(leftClip.id, rightClip.id)
+                                ?: VideoTransition(leftClipId = leftClip.id, rightClipId = rightClip.id)
+                            break
+                        }
+                    }
+                }
+                // Jangan langsung mengambil alih gesture. Sentuhan yang bergerak
+                // tetap diteruskan ke sistem trim/drag; popup hanya dibuka saat tap.
+                downX = event.x
+                downY = event.y
+                lastX = event.x
+                dragDownX = event.x
+                moved = false
+                pointerDown = true
+                isPinchGesture = false
+                isDraggingClip = false
+                dragSnapTargetMs = null
+                trimClipId = null
+                trimEdge = 0
+                trimDeltaMs = 0L
+                trimDownX = event.x
+                trimOriginOffsetPx = controller.offsetPx
+
+                val trackTop = 27f * density
+                val trackBottom = 92f * density
+                val tappedTime = controller.xToTime(event.x)
+                val hitClip = if (event.y in trackTop..trackBottom) {
+                    videoClips.clips.firstOrNull { tappedTime >= it.timelineStartMs && tappedTime < it.timelineEndMs }
+                } else null
+                // Sinkronkan identitas seleksi sejak awal sentuhan agar border,
+                // handle trim, dan hit-test tidak memakai klip yang sebelumnya aktif.
+                selectedClipId = hitClip?.id
+                invalidate()
+
+                // Handle trim hanya aktif setelah klip dipilih; area sentuh diperlebar agar mudah di HP.
+                if (hitClip != null && hitClip.id == selectedClipId) {
+                    val leftX = timeToX(hitClip.timelineStartMs)
+                    val rightX = timeToX(hitClip.timelineEndMs)
+                    val handleHit = 16f * density
+                    if (abs(event.x - leftX) <= handleHit) {
+                        trimClipId = hitClip.id
+                        trimEdge = -1
+                    } else if (abs(event.x - rightX) <= handleHit) {
+                        trimClipId = hitClip.id
+                        trimEdge = 1
+                    }
+                }
+
+                if (trimClipId == null) {
+                    pressedClip = hitClip
+                    pressedClip?.let { clip ->
+                        dragInitialStartMs = clip.timelineStartMs
+                        dragTargetStartMs = clip.timelineStartMs
+                        postDelayed(dragLongPress, 250L)
+                    }
+                } else {
+                    pressedClip = null
+                    removeCallbacks(dragLongPress)
+                }
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                // Kunci gesture sebagai pinch sampai SEMUA jari terangkat.
+                isPinchGesture = true
+                trimAutoScroller.stop()
+                removeCallbacks(dragLongPress)
+                pressedClip = null
+                trimClipId = null
+                moved = true
+                parent?.requestDisallowInterceptTouchEvent(true)
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                // Jika jari bergerak dari tombol transisi, batalkan kandidat tap.
+                // Gesture kemudian diproses normal sebagai trim, drag, atau scrub.
+                if (pressedTransition != null &&
+                    (abs(event.x - downX) > dp(6) || abs(event.y - downY) > dp(6))
+                ) {
+                    pressedTransition = null
+                }
+                // Jari yang tersisa setelah pinch tidak boleh menggeser playhead.
+                if (isPinchGesture) return true
+                if (event.pointerCount == 1 && !scaleDetector.isInProgress) {
+                    if (trimClipId != null) {
+                        moved = true
+                        trimAutoScroller.update(event.x, event.y, event.downTime)
+                        val delta = ((event.x - trimDownX + controller.offsetPx - trimOriginOffsetPx) / pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
+                        // Trim kiri signed: geser handle ke kiri untuk memulihkan
+                        // bagian awal sumber, ke kanan untuk memangkasnya.
+                        trimDeltaMs = delta
+                        invalidate()
+                    } else {
+                        if (!isDraggingClip && abs(event.x - downX) > dp(10)) {
+                            removeCallbacks(dragLongPress)
+                            pressedClip = null
+                        }
+
+                        if (isDraggingClip && pressedClip != null) {
+                            moved = true
+                            val clip = pressedClip!!
+                            // Hitung perpindahan dari titik sentuh awal. Jangan memakai
+                            // xToTime() di sini karena koordinat timeline bisa berubah
+                            // saat playhead/viewport diperbarui selama gesture.
+                            val deltaMs = ((event.x - dragDownX) /
+                                pixelsPerMs.coerceAtLeast(0.000001f)).toLong()
+                            val proposed = (dragInitialStartMs + deltaMs).coerceAtLeast(0L)
+                            // Hitung batas sisip setelah klip yang digeser dikeluarkan.
+                            // Perhitungan ini sama dengan VideoClipManager saat commit,
+                            // sehingga preview sementara dan hasil akhir tidak berbeda arah.
+                            val remaining = videoClips.clips.filter { it.id != clip.id }
+                            var cursor = 0L
+                            var nearestBoundary = 0L
+                            var nearestDistance = Long.MAX_VALUE
+                            for (index in 0..remaining.size) {
+                                val distance = kotlin.math.abs(cursor - proposed)
+                                if (distance < nearestDistance) {
+                                    nearestDistance = distance
+                                    nearestBoundary = cursor
+                                }
+                                if (index < remaining.size) cursor += remaining[index].timelineDurationMs
+                            }
+                            dragTargetStartMs = nearestBoundary
+                            dragSnapTargetMs = nearestBoundary
+                            val now = android.os.SystemClock.uptimeMillis()
+                            if (dragTargetStartMs != lastDragPreviewTargetMs &&
+                                now - lastDragPreviewAt >= 35L
+                            ) {
+                                lastDragPreviewTargetMs = dragTargetStartMs
+                                lastDragPreviewAt = now
+                                onPreviewMoveClip(clip.id, dragTargetStartMs)
+                            }
+                            invalidate()
+                        } else {
+                            val dx = event.x - lastX
+                            if (abs(event.x - downX) > dp(3)) moved = true
+                            if (moved) {
+                                isScrubbingTimeline = true
+                                offset -= dx
+                                clampOffset()
+                                lastX = event.x
+                                position = centerTime()
+                                onChange(position)
+                                invalidate()
+                                onViewportChanged()
+                            }
+                        }
+                    }
+                }
+                return true
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                removeCallbacks(dragLongPress)
+                return true
+            }
+
+            MotionEvent.ACTION_UP -> {
+                pointerDown = false
+                val tappedTransition = pressedTransition
+                pressedTransition = null
+                if (tappedTransition != null) {
+                    if (!moved && !isPinchGesture) onTransitionClick(tappedTransition)
+                    pressedClip = null
+                    trimClipId = null
+                    removeCallbacks(dragLongPress)
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    invalidate()
+                    return true
+                }
+                // Jangan langsung melepas kunci scrub. Callback seek player dapat
+                // datang terlambat dan menggeser timeline kembali setelah jari lepas.
+                if (isScrubbingTimeline) {
+                    removeCallbacks(scrubSettleRunnable)
+                    postDelayed(scrubSettleRunnable, 450L)
+                }
+                removeCallbacks(dragLongPress)
+
+                // Pinch selesai hanya saat pointer terakhir terangkat. Abaikan ACTION_UP
+                // agar posisi preview tidak ikut berubah setelah zoom.
+                if (isPinchGesture) {
+                    isPinchGesture = false
+                    pressedClip = null
+                    trimClipId = null
+                    isDraggingClip = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    invalidate()
+                    return true
+                }
+
+                trimAutoScroller.stop()
+                if (trimClipId != null) {
+                    val id = trimClipId!!
+                    val leftDelta = if (trimEdge < 0) trimDeltaMs else 0L
+                    val rightDelta = if (trimEdge > 0) trimDeltaMs else 0L
+                    trimClipId = null
+                    trimEdge = 0
+                    if (leftDelta != 0L || rightDelta != 0L) onTrimClip(id, leftDelta, rightDelta)
+                } else if (isDraggingClip && pressedClip != null) {
+                    val clipId = pressedClip!!.id
+                    val target = dragTargetStartMs
+                    isDraggingClip = false
+                    pressedClip = null
+                    dragSnapTargetMs = null
+                    onMoveClip(clipId, target)
+                    invalidate()
+                } else if (!moved && !scaleDetector.isInProgress) {
+                    val transition = transitionHitBoxes.firstOrNull { (rect, _) ->
+                        rect.contains(event.x, event.y)
+                    }?.second
+                    if (transition != null) {
+                        onTransitionClick(transition)
+                    } else {
+                        val trackTop = 27f * density
+                        val trackBottom = 92f * density
+                        val tappedClip = if (event.y in trackTop..trackBottom) {
+                            val tappedTime = controller.xToTime(event.x)
+                            videoClips.clips.firstOrNull { clip ->
+                                tappedTime >= clip.timelineStartMs && tappedTime < clip.timelineEndMs
+                            }
+                        } else null
+                        onTap(tappedClip)
+                    }
+                }
+
+                isDraggingClip = false
+                pressedClip = null
+                parent?.requestDisallowInterceptTouchEvent(false)
+                performClick()
+                return true
+            }
+
+            MotionEvent.ACTION_CANCEL -> {
+                pressedTransition = null
+                pointerDown = false
+                removeCallbacks(scrubSettleRunnable)
+                isScrubbingTimeline = false
+                isPinchGesture = false
+                removeCallbacks(dragLongPress)
+                isDraggingClip = false
+                pressedClip = null
+                trimAutoScroller.stop()
+                trimClipId = null
+                trimEdge = 0
+                trimDeltaMs = 0L
+                dragSnapTargetMs = null
+                parent?.requestDisallowInterceptTouchEvent(false)
+                invalidate()
+                return true
+            }
+        }
+        return true
+    }
+
+    override fun performClick(): Boolean {
+
+        super.performClick()
+
+        return true
+    }
+
+    private fun formatTime(ms: Long): String {
+
+        val seconds = ms / 1000
+
+        return String.format(
+            Locale.US,
+            "%02d:%02d",
+            seconds / 60,
+            seconds % 60
+        )
+    }
+}
+
+
+// ========================================
+// AUDIO TRACK
+// ========================================
+}safeTile"
+        if (signature == lastThumbnailViewportSignature) return
+        lastThumbnailViewportSignature = signature
+        synchronized(thumbnailRequestLock) {
+            thumbnailViewportGeneration++
+            val iterator = thumbnailRequests.iterator()
+            while (iterator.hasNext()) {
+                val request = iterator.next()
+                if (!request.prioritize) {
+                    iterator.remove()
+                    thumbnailPendingKeys.remove(request.key)
+                }
+            }
+        }
+    }
+
+    private fun requestVideoThumbnail(
+        clipId: String,
+        uri: Uri,
+        sourceTimeMs: Long,
+        prioritize: Boolean = true
+    ) {
+        val safeTimeMs = sourceTimeMs.coerceAtLeast(0L)
+        // Identitas cache mengikuti project + clip, bukan URI sumber.
+        val key = "$clipId#$safeTimeMs"
+        if (clipId in deletedThumbnailClipIds || thumbnailFrameCache.containsKey(key)) return
+
+        var startWorker = false
+        synchronized(thumbnailRequestLock) {
+            if (key in thumbnailPendingKeys) return
+            thumbnailPendingKeys.add(key)
+            val request = ThumbnailRequest(
+                clipId, uri, safeTimeMs, key, prioritize, thumbnailViewportGeneration
+            )
+            // Thumbnail viewport selalu mendahului pekerjaan preload di luar layar.
+            if (!prioritize && thumbnailRequests.count { !it.prioritize } >= maxPendingPreloadThumbnails) {
+                thumbnailPendingKeys.remove(key)
+                return
+            }
+            if (prioritize) thumbnailRequests.addFirst(request)
+            else thumbnailRequests.addLast(request)
+            if (!thumbnailWorkerScheduled) {
+                thumbnailWorkerScheduled = true
+                startWorker = true
+            }
+        }
+        if (startWorker) executor.execute { processVideoThumbnailRequests() }
+    }
+
+    /**
+     * Siapkan thumbnail di luar viewport. Jarak preload adalah dua kali durasi
+     * layar pada setiap sisi, sehingga saat timeline digeser area berikutnya
+     * biasanya sudah memiliki frame. Sampling memakai skala zoom yang aktif.
+     */
+    private fun preloadThumbnailRange(
+        clip: VideoClip,
+        clipStartMs: Long,
+        rangeStartMs: Long,
+        rangeEndMs: Long,
+        tileDurationMs: Long,
+        sourceDurationMs: Long,
+        sourceUri: Uri
+    ) {
+        val clipEndMs = clipStartMs + clip.timelineDurationMs
+        var tileTime = maxOf(rangeStartMs, clipStartMs)
+        val end = minOf(rangeEndMs, clipEndMs)
+        if (tileTime >= end) return
+
+        // Selaraskan grid ke awal klip agar cache tetap dapat dipakai saat viewport bergerak.
+        val relative = (tileTime - clipStartMs).coerceAtLeast(0L)
+        tileTime = clipStartMs + (relative / tileDurationMs) * tileDurationMs
+        while (tileTime < end) {
+            val sampleTime = minOf(clipEndMs - 1L, tileTime + tileDurationMs / 2L)
+            val sourceTime = clip.sourceStartMs +
+                ((sampleTime - clipStartMs).coerceAtLeast(0L) *
+                    clip.speed.coerceIn(0.25f, 4f)).toLong()
+            val cacheStepMs = minOf(500L, maxOf(100L, tileDurationMs / 2L))
+            val cacheTime = ((sourceTime.coerceAtLeast(0L) + cacheStepMs / 2L) /
+                cacheStepMs) * cacheStepMs
+            if (sourceDurationMs > 0L && sourceTime < sourceDurationMs) {
+                requestVideoThumbnail(
+                    clip.id,
+                    sourceUri,
+                    cacheTime.coerceAtMost(sourceDurationMs - 1L),
+                    prioritize = false
+                )
+            }
+            tileTime += tileDurationMs
+        }
+    }
+
+    /** Reuse retrievers per URI while draining the background request queue. */
+    private fun processVideoThumbnailRequests() {
+        val retrievers = mutableMapOf<String, MediaMetadataRetriever>()
+        try {
+            while (true) {
+                val request = synchronized(thumbnailRequestLock) {
+                    if (thumbnailRequests.isEmpty()) {
+                        thumbnailWorkerScheduled = false
+                        null
+                    } else thumbnailRequests.removeFirst()
+                } ?: break
+
+                val requestIsCurrent = synchronized(thumbnailRequestLock) {
+                    request.clipId !in deletedThumbnailClipIds &&
+                        (request.prioritize || request.viewportGeneration == thumbnailViewportGeneration)
+                }
+                if (!requestIsCurrent) {
+                    synchronized(thumbnailRequestLock) { thumbnailPendingKeys.remove(request.key) }
+                    continue
+                }
+
+                var resultBitmap: Bitmap? = null
+                try {
+                    val thumbW = dp(80).coerceAtLeast(1)
+                    val thumbH = dp(48).coerceAtLeast(1)
+                    val diskFile = thumbnailFileFor(request.clipId, request.timeMs)
+                    // Selalu coba cache disk lebih dahulu; ekstraksi hanya jika belum ada.
+                    val cachedBitmap = if (diskFile.isFile && diskFile.length() > 0L) {
+                        BitmapFactory.decodeFile(diskFile.absolutePath)
+                    } else null
+                    if (cachedBitmap != null) {
+                        resultBitmap = cachedBitmap
+                    } else {
+                        val uriKey = request.uri.toString()
+                        val retriever = retrievers.getOrPut(uriKey) {
+                            MediaMetadataRetriever().apply { setDataSource(context, request.uri) }
+                        }
+                        val extracted = if (android.os.Build.VERSION.SDK_INT >= 27) {
+                            retriever.getScaledFrameAtTime(
+                                request.timeMs * 1000L,
+                                MediaMetadataRetriever.OPTION_CLOSEST,
+                                thumbW, thumbH
+                            )
+                        } else {
+                            retriever.getFrameAtTime(
+                                request.timeMs * 1000L,
+                                MediaMetadataRetriever.OPTION_CLOSEST
+                            )
+                        }
+                        if (extracted != null) {
+                            resultBitmap = if (extracted.width != thumbW || extracted.height != thumbH) {
+                                Bitmap.createScaledBitmap(extracted, thumbW, thumbH, true).also {
+                                    if (it !== extracted && !extracted.isRecycled) extracted.recycle()
+                                }
+                            } else extracted
+                            // Simpan frame agar tetap tersedia setelah aplikasi ditutup.
+                            resultBitmap?.let { bitmap ->
+                                synchronized(thumbnailRequestLock) {
+                                    if (request.clipId !in deletedThumbnailClipIds) {
+                                        runCatching {
+                                            diskFile.parentFile?.mkdirs()
+                                            diskFile.outputStream().use { output ->
+                                                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, output)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // One bad frame must not stop other viewport requests.
+                }
+
+                val completedBitmap = resultBitmap
+                post {
+                    val clipWasDeleted = synchronized(thumbnailRequestLock) {
+                        thumbnailPendingKeys.remove(request.key)
+                        request.clipId in deletedThumbnailClipIds
+                    }
+                    if (clipWasDeleted) {
+                        completedBitmap?.let { if (!it.isRecycled) it.recycle() }
+                        return@post
+                    }
+                    if (completedBitmap != null && !completedBitmap.isRecycled) {
+                        thumbnailFrameCache[request.key] = completedBitmap
+                        while (thumbnailFrameCache.size > maxCachedVideoThumbnails) {
+                            val oldestKey = thumbnailFrameCache.entries.iterator().next().key
+                            val removed = thumbnailFrameCache.remove(oldestKey)
+                            if (removed != null && !removed.isRecycled) removed.recycle()
+                        }
+                    }
+                    invalidate()
+                }
+            }
+        } finally {
+            retrievers.values.forEach { try { it.release() } catch (_: Exception) {} }
+            val restart = synchronized(thumbnailRequestLock) {
+                if (thumbnailRequests.isNotEmpty() && !thumbnailWorkerScheduled) {
+                    thumbnailWorkerScheduled = true
+                    true
+                } else {
+                    if (thumbnailRequests.isEmpty()) thumbnailWorkerScheduled = false
+                    false
+                }
+            }
+            if (restart) executor.execute { processVideoThumbnailRequests() }
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        // View bisa terlepas sementara dari parent ketika layout/editor diperbarui.
+        // Jangan matikan executor atau hapus cache thumbnail di sini: TimelineView
+        // masih dapat dipakai lagi dan harus tetap menerima hasil ekstraksi berikutnya.
+        super.onDetachedFromWindow()
+    }
+
+    private fun dp(value: Int): Int {
+        return (value * density).toInt()
+    }
+
+    // =====================================
+    // SCROLL LIMIT
+    // =====================================
+
+    private fun clampOffset() {
+        controller.clampOffset()
+    }
+
+    // =====================================
+    // PLAYER POSITION
+    // =====================================
+
+    fun updatePositionFromPlayer(value: Long) {
+
+        // Saat pengguna menggeser timeline, posisi yang benar berasal dari
+        // jari (onChange). Callback player bisa datang terlambat dari seek
+        // sebelumnya; jika diterapkan, controller.centerPlayhead() akan
+        // mengembalikan offset ke waktu lama dan timeline tampak meloncat.
+        if (isDraggingClip || isScrubbingTimeline || isNavigatingToClip ||
+            trimClipId != null || controller.trimAutoScrollActive ||
+            controller.shouldHoldPlayheadForLayerDrag()
+        ) return
+
+        controller.setPosition(value)
+
+        // Jadwalkan gambar pada frame layar berikutnya agar gerakan playhead
+        // mengikuti VSYNC dan tidak menumpuk invalidate di main thread.
+        postInvalidateOnAnimation()
+    }
+
+    /**
+     * Jalur khusus playback. Gesture aktif tetap memegang viewport, tetapi flag
+     * scrub/trim lama setelah ACTION_UP tidak boleh menghentikan auto-scroll.
+     */
+    fun updatePositionFromPlayback(value: Long) {
+        // Playback adalah pemilik tunggal playhead selama player berjalan.
+        // Abaikan flag pointer/trim/navigasi yang mungkin tertinggal dari gesture
+        // sebelumnya; flag tersebut hanya relevan ketika playback sedang berhenti.
+        controller.setPosition(value)
+        postInvalidateOnAnimation()
+    }
+
+    private fun timeToX(time: Long): Float {
+        return controller.timeToX(time)
+    }
+
+    /**
+     * Saat drag berlangsung, hitung susunan magnetic secara langsung tanpa
+     * mengubah data project sampai jari dilepas.
+     */
+    // Cache posisi dasar klip. Nilai hanya dihitung ulang ketika susunan,
+    // durasi, atau posisi timeline klip benar-benar berubah.
+    private var cachedClipPositions = emptyList<Pair<VideoClip, Long>>()
+    private var cachedClipPositionsKey = Long.MIN_VALUE
+
+    private fun clipPositionsKey(): Long {
+        var key = 17L
+        videoClips.clips.forEach { clip ->
+            key = key * 31L + clip.id.hashCode()
+            key = key * 31L + clip.timelineStartMs
+            key = key * 31L + clip.timelineDurationMs
+        }
+        return key * 31L + videoClips.clips.size
+    }
+
+    private fun displayedClipPositions(): List<Pair<VideoClip, Long>> {
+        if (!isDraggingClip || pressedClip == null) {
+            val key = clipPositionsKey()
+            if (key != cachedClipPositionsKey) {
+                cachedClipPositions = videoClips.clips.map { it to it.timelineStartMs }
+                cachedClipPositionsKey = key
+            }
+            return cachedClipPositions
+        }
+
+        // Saat drag, susunan sementara tetap dihitung langsung agar magnetic
+        // snapping dan preview posisi klip selalu mengikuti jari.
+        val moving = pressedClip!!
+        val remaining = videoClips.clips.filter { it.id != moving.id }
+        var cursor = 0L
+        val compacted = remaining.map { clip ->
+            val item = clip to cursor
+            cursor += clip.timelineDurationMs
+            item
+        }
+        // Gunakan batas sisip terdekat yang sama dengan proses commit ripple.
+        // Dengan begitu posisi sementara tidak melompat ke urutan berbeda.
+        val target = dragTargetStartMs.coerceAtLeast(0L)
+        var cursorAtBoundary = 0L
+        var insertIndex = 0
+        var nearestDistance = Long.MAX_VALUE
+        for (index in 0..compacted.size) {
+            val distance = kotlin.math.abs(cursorAtBoundary - target)
+            if (distance < nearestDistance) {
+                nearestDistance = distance
+                insertIndex = index
+            }
+            if (index < compacted.size) cursorAtBoundary += compacted[index].first.timelineDurationMs
+        }
+
+        val ordered = compacted.map { it.first }.toMutableList()
+        ordered.add(insertIndex, moving)
+
+        cursor = 0L
+        return ordered.map { clip ->
+            val item = clip to cursor
+            cursor += clip.timelineDurationMs
+            item
+        }
+    }
+
+    /** Gambar thumbnail berdasarkan waktu sumber klip, bukan berdasarkan posisi layar. */
+    private fun drawClipThumbnails(
+        canvas: Canvas,
+        clip: VideoClip,
+        clipStartMs: Long,
+        trackTop: Float,
+        trackBottom: Float,
+        alpha: Int = 255
+    ) {
+        val clipEndMs = clipStartMs + clip.timelineDurationMs
+        val clipLeft = timeToX(clipStartMs)
+        val clipRight = timeToX(clipEndMs)
+
+        canvas.save()
+        canvas.clipRect(clipLeft, trackTop, clipRight, trackBottom)
+
+        paint.style = Paint.Style.FILL
+        paint.alpha = alpha
+        paint.color = Color.rgb(43, 105, 85)
+        clipFillRect.set(clipLeft, trackTop, clipRight, trackBottom)
+        canvas.drawRoundRect(
+            clipFillRect,
+            5f * density, 5f * density, paint
+        )
+
+        val tileWidth = dp(70).toFloat().coerceAtLeast(1f)
+        // Tile interval follows pixelsPerMs: zooming in requests denser samples.
+        val tileDurationMs = (tileWidth / pixelsPerMs.coerceAtLeast(0.000001f))
+            .toLong().coerceAtLeast(1L)
+        val visibleStart = controller.xToTime(0f)
+        val visibleEnd = controller.xToTime(width.toFloat())
+        val localVisibleStart = (visibleStart - clipStartMs).coerceAtLeast(0L)
+        val firstTile = localVisibleStart / tileDurationMs
+        var tileTime = clipStartMs + firstTile * tileDurationMs
+        if (tileTime + tileDurationMs <= visibleStart) tileTime += tileDurationMs
+
+        updateThumbnailViewportGeneration(visibleStart, visibleEnd, tileDurationMs)
+
+        val imageSet = thumbnailSets[clip.sourceUri]
+        // Preload di luar layar dibatasi dan mengikuti viewport terbaru.
+        // Ini membuat klip berikut/sebelumnya ikut siap sebelum benar-benar masuk layar.
+        val viewportDurationMs = (width.toFloat() /
+            pixelsPerMs.coerceAtLeast(0.000001f)).toLong().coerceAtLeast(1L)
+        val preloadDistanceMs = (viewportDurationMs * 3L / 4L).coerceAtLeast(tileDurationMs)
         val preloadLeftBoundary = (visibleStart - preloadDistanceMs).coerceAtLeast(0L)
         val preloadRightBoundary = minOf(duration, visibleEnd + preloadDistanceMs)
         if (preloadRightBoundary > preloadLeftBoundary) {
