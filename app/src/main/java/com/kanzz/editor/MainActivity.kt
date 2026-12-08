@@ -11617,6 +11617,13 @@ class MainActivity : AppCompatActivity() {
             view.translationY = if (clip?.autoCaptionSegment == true) {
                 previewFrameContainer.height * 0.35f - view.height / 2f
             } else clip?.positionY ?: 0f
+            if (clip?.autoCaptionSegment == true) {
+                view.post {
+                    if (view.isAttachedToWindow && clip.id in textClipManager.clips.map { it.id }) {
+                        view.translationY = previewFrameContainer.height * 0.35f - view.height / 2f
+                    }
+                }
+            }
         }
 
         previewTextOverlay.elevation = visualGroupElevation("TEXT")
