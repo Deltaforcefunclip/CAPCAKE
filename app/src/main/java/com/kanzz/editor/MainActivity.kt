@@ -4932,10 +4932,8 @@ class MainActivity : AppCompatActivity() {
      */
     private fun requestScrubPreviewFrame(positionMs: Long) {
         val imageView = scrubPreviewImageView ?: return
-        if (dedicatedScrubProxyActive) {
-            imageView.visibility = View.GONE
-            return
-        }
+        // Tetap tampilkan frame cache sebagai preview sementara meskipun proxy aktif.
+        // Frame decoder yang sesuai akan mengambil alih setelah tersedia.
         val clip = videoClipManager.clips.firstOrNull {
             positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
         }
@@ -15508,7 +15506,9 @@ class TimelineView(
         val clipId: String,
         val uri: Uri,
         val timeMs: Long,
-        val key: String
+        val key: String,
+        val prioritize: Boolean,
+        val viewportGeneration: Long
     )
     private val thumbnailFrameCache = object : java.util.LinkedHashMap<String, Bitmap>(256, 0.75f, true) {}
     private val thumbnailDurations = mutableMapOf<String, Long>()
@@ -15521,7 +15521,10 @@ class TimelineView(
     private val thumbnailPendingKeys = mutableSetOf<String>()
     private val deletedThumbnailClipIds = mutableSetOf<String>()
     private var thumbnailWorkerScheduled = false
+    private var thumbnailViewportGeneration = 0L
+    private var lastThumbnailViewportSignature = ""
     private val maxCachedVideoThumbnails = 240
+    private val maxPendingPreloadThumbnails = 48
 
     private val transitionHitBoxes = mutableListOf<Pair<RectF, VideoTransition>>()
     private var pressedTransition: VideoTransition? = null
@@ -15737,6 +15740,29 @@ class TimelineView(
         }
     }
 
+    private fun updateThumbnailViewportGeneration(
+        visibleStartMs: Long,
+        visibleEndMs: Long,
+        tileDurationMs: Long
+    ) {
+        val safeTile = tileDurationMs.coerceAtLeast(1L)
+        val signature = "${visibleStartMs.coerceAtLeast(0L) / safeTile}:" +
+            "${visibleEndMs.coerceAtLeast(0L) / safeTile}:$safeTile"
+        if (signature == lastThumbnailViewportSignature) return
+        lastThumbnailViewportSignature = signature
+        synchronized(thumbnailRequestLock) {
+            thumbnailViewportGeneration++
+            val iterator = thumbnailRequests.iterator()
+            while (iterator.hasNext()) {
+                val request = iterator.next()
+                if (!request.prioritize) {
+                    iterator.remove()
+                    thumbnailPendingKeys.remove(request.key)
+                }
+            }
+        }
+    }
+
     private fun requestVideoThumbnail(
         clipId: String,
         uri: Uri,
@@ -15750,9 +15776,14 @@ class TimelineView(
 
         var startWorker = false
         synchronized(thumbnailRequestLock) {
-            if (key in thumbnailPendingKeys) return
+            if (key in thumbnailPendingKeys || clipId in deletedThumbnailClipIds) return
+            if (!prioritize &&
+                thumbnailRequests.count { !it.prioritize } >= maxPendingPreloadThumbnails
+            ) return
             thumbnailPendingKeys.add(key)
-            val request = ThumbnailRequest(clipId, uri, safeTimeMs, key)
+            val request = ThumbnailRequest(
+                clipId, uri, safeTimeMs, key, prioritize, thumbnailViewportGeneration
+            )
             // Thumbnail viewport selalu mendahului pekerjaan preload di luar layar.
             if (prioritize) thumbnailRequests.addFirst(request)
             else thumbnailRequests.addLast(request)
@@ -15817,6 +15848,15 @@ class TimelineView(
                         null
                     } else thumbnailRequests.removeFirst()
                 } ?: break
+
+                val requestIsCurrent = synchronized(thumbnailRequestLock) {
+                    request.clipId !in deletedThumbnailClipIds &&
+                        (request.prioritize || request.viewportGeneration == thumbnailViewportGeneration)
+                }
+                if (!requestIsCurrent) {
+                    synchronized(thumbnailRequestLock) { thumbnailPendingKeys.remove(request.key) }
+                    continue
+                }
 
                 var resultBitmap: Bitmap? = null
                 try {
@@ -16065,12 +16105,14 @@ class TimelineView(
         var tileTime = clipStartMs + firstTile * tileDurationMs
         if (tileTime + tileDurationMs <= visibleStart) tileTime += tileDurationMs
 
+        updateThumbnailViewportGeneration(visibleStart, visibleEnd, tileDurationMs)
+
         val imageSet = thumbnailSets[clip.sourceUri]
-        // Preload dua kali durasi viewport pada kedua sisi, melintasi batas klip.
+        // Preload di luar viewport mengikuti area yang sedang terlihat.
         // Ini membuat klip berikut/sebelumnya ikut siap sebelum benar-benar masuk layar.
         val viewportDurationMs = (width.toFloat() /
             pixelsPerMs.coerceAtLeast(0.000001f)).toLong().coerceAtLeast(1L)
-        val preloadDistanceMs = viewportDurationMs * 2L
+        val preloadDistanceMs = (viewportDurationMs * 3L / 4L).coerceAtLeast(tileDurationMs)
         val preloadLeftBoundary = (visibleStart - preloadDistanceMs).coerceAtLeast(0L)
         val preloadRightBoundary = minOf(duration, visibleEnd + preloadDistanceMs)
         if (preloadRightBoundary > preloadLeftBoundary) {
