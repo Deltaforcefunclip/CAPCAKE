@@ -36,6 +36,7 @@ class ScrubPreviewCache(context: Context) {
     private val executor = Executors.newSingleThreadExecutor()
     private val lock = Any()
     private val queue = ArrayDeque<Request>()
+    private val queuedKeys = mutableSetOf<String>()
     private val callbacks = mutableMapOf<String, MutableList<(Bitmap?) -> Unit>>()
     private val clipGenerations = mutableMapOf<String, Long>()
     private val deletedProjects = mutableSetOf<String>()
@@ -79,13 +80,35 @@ class ScrubPreviewCache(context: Context) {
                 val existing = callbacks[key]
                 if (existing != null) {
                     existing.add(callback)
+                } else if (key in queuedKeys) {
+                    callbacks.getOrPut(key) { mutableListOf() }.add(callback)
                 } else {
                     callbacks[key] = mutableListOf(callback)
                     val clipGeneration = clipGenerations["$projectId/$clipId"] ?: 0L
                     queue.addFirst(Request(projectId, clipId, sourceUri, bucketMs, key, clipGeneration))
-                    // Bound backlog during fast finger movement; newest requests win.
+                    queuedKeys.add(key)
+
+                    // Prefetch satu frame di tiap sisi (±250 ms) sebagai buffer
+                    // arah maju/mundur. Request aktif selalu berada di depan antrean.
+                    listOf(bucketMs - SAMPLE_INTERVAL_MS, bucketMs + SAMPLE_INTERVAL_MS)
+                        .filter { it >= 0L }
+                        .forEach { nearbyMs ->
+                            val nearbyKey = "${safe(projectId)}/${safe(clipId)}/$nearbyMs"
+                            if (nearbyKey !in queuedKeys && memoryCache.get(nearbyKey) == null &&
+                                !frameFile(projectId, clipId, nearbyMs).isFile
+                            ) {
+                                queue.addLast(
+                                    Request(projectId, clipId, sourceUri, nearbyMs, nearbyKey, clipGeneration)
+                                )
+                                queuedKeys.add(nearbyKey)
+                                callbacks.putIfAbsent(nearbyKey, mutableListOf())
+                            }
+                        }
+
+                    // Batasi antrean agar gerakan jari terbaru tetap diprioritaskan.
                     while (queue.size > MAX_PENDING_REQUESTS) {
                         val dropped = queue.removeLast()
+                        queuedKeys.remove(dropped.key)
                         rejectedCallbacks += callbacks.remove(dropped.key).orEmpty()
                     }
                     if (!workerRunning) {
@@ -110,7 +133,7 @@ class ScrubPreviewCache(context: Context) {
         try {
             while (!closed) {
                 val request = synchronized(lock) {
-                    if (queue.isEmpty()) null else queue.removeFirst()
+                    if (queue.isEmpty()) null else queue.removeFirst().also { queuedKeys.remove(it.key) }
                 } ?: break
 
                 val bitmap = runCatching {
@@ -258,6 +281,7 @@ class ScrubPreviewCache(context: Context) {
                 val request = iterator.next()
                 if (request.projectId == projectId && request.clipId == clipId) {
                     iterator.remove()
+                    queuedKeys.remove(request.key)
                     droppedCallbacks += callbacks.remove(request.key).orEmpty()
                 }
             }
@@ -279,6 +303,7 @@ class ScrubPreviewCache(context: Context) {
                 val request = iterator.next()
                 if (request.projectId == projectId) {
                     iterator.remove()
+                    queuedKeys.remove(request.key)
                     droppedCallbacks += callbacks.remove(request.key).orEmpty()
                 }
             }
