@@ -5856,12 +5856,22 @@ class MainActivity : AppCompatActivity() {
                 val wordsByUri = linkedMapOf<String, List<AutoCaptionEngine.Word>>()
                 val uniqueUris = sourceClips.map { it.sourceUri }.distinct()
                 uniqueUris.forEachIndexed { index, source ->
-                    val words = AutoCaptionEngine.transcribe(this, Uri.parse(source)) { percent ->
-                        val overall = ((index + percent / 100f) / uniqueUris.size * 100f).toInt()
+                    val words = AutoCaptionEngine.transcribe(this, Uri.parse(source)) { stage, percent ->
+                        // Setiap sumber memakai dua tahap: AUTO CAPTION 0-50%,
+                        // lalu ENERGI AUDIO SCANNING 50-100%.
+                        val stageProgress = if (stage == "AUTO CAPTION") {
+                            percent.coerceIn(0, 100) * 0.5f
+                        } else {
+                            50f + percent.coerceIn(0, 100) * 0.5f
+                        }
+                        val overall = ((index + stageProgress / 100f) /
+                            uniqueUris.size * 100f).toInt().coerceIn(0, 100)
                         handler.post {
                             if (!isFinishing && !isDestroyed) {
                                 progressDialog.progress = overall
-                                progressDialog.setMessage("Mengenali ucapan • ${index + 1}/${uniqueUris.size}")
+                                progressDialog.setMessage(
+                                    "$stage • ${percent.coerceIn(0, 100)}% • Sumber ${index + 1}/${uniqueUris.size}"
+                                )
                             }
                         }
                     }
