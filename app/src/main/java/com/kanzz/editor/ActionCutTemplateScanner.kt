@@ -7,10 +7,6 @@ import android.net.Uri
 import org.opencv.android.OpenCVLoader
 import org.opencv.core.Core
 import org.opencv.core.Mat
-import org.opencv.core.MatOfDMatch
-import org.opencv.core.MatOfKeyPoint
-import org.opencv.features2d.BFMatcher
-import org.opencv.features2d.ORB
 import org.opencv.imgproc.Imgproc
 import org.opencv.android.Utils
 import java.util.concurrent.atomic.AtomicBoolean
@@ -65,13 +61,9 @@ object ActionCutTemplateScanner {
         val id: String,
         val name: String,
         val gray: Mat,
-        val descriptors: Mat,
         val source: ActionCutTemplate
     ) {
-        fun release() {
-            gray.release()
-            descriptors.release()
-        }
+        fun release() = gray.release()
     }
 
     private data class Candidate(
@@ -116,22 +108,19 @@ object ActionCutTemplateScanner {
         ensureOpenCv()
 
         val retriever = MediaMetadataRetriever()
-        val orb = ORB.create(900)
-        val matcher = BFMatcher.create(Core.NORM_HAMMING, false)
         val found = mutableListOf<ActionCutMatch>()
         val prepared = mutableListOf<PreparedTemplate>()
         try {
             retriever.setDataSource(context, Uri.parse(clip.sourceUri))
             templates.forEach { source ->
                 if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
-                prepare(source, orb)?.let(prepared::add)
+                prepare(source)?.let(prepared::add)
             }
             if (prepared.isEmpty()) return emptyList()
 
             // Nilai lebih tinggi berarti lebih peka dan lebih mudah menerima kecocokan.
             val level = sensitivity.coerceIn(0, 100)
             val threshold = (85f - level * 0.20f).coerceIn(65f, 85f)
-            val minOrbMatches = (9f - level * 0.05f).toInt().coerceIn(4, 9)
             val start = clip.sourceStartMs.coerceAtLeast(0L)
             val end = (clip.sourceStartMs + clip.durationMs).coerceAtLeast(start)
             val duration = (end - start).coerceAtLeast(1L)
@@ -179,7 +168,7 @@ object ActionCutTemplateScanner {
                                 val roiGray = frameGray.submat(
                                     org.opencv.core.Rect(left, top, right - left, bottom - top)
                                 )
-                                val best = findBest(roiGray, Mat(), template, matcher, minOrbMatches)
+                                val best = findBest(roiGray, template)
                                 if (best.score >= threshold && best.width > 0 && best.height > 0) {
                                     val boxCenterX = (left + best.x + best.width / 2f) / frameGray.cols()
                                     val boxCenterY = (top + best.y + best.height / 2f) / frameGray.rows()
@@ -237,31 +226,22 @@ object ActionCutTemplateScanner {
             }
         } finally {
             prepared.forEach { runCatching { it.release() } }
-            runCatching { matcher.clear() }
-            runCatching { orb.clear() }
             runCatching { retriever.release() }
         }
         return found.sortedBy { it.sourceTimeMs }
     }
 
-    private fun prepare(source: ActionCutTemplate, orb: ORB): PreparedTemplate? {
+    private fun prepare(source: ActionCutTemplate): PreparedTemplate? {
         if (source.bitmap.isRecycled || source.bitmap.width < 6 || source.bitmap.height < 6) return null
         val rgba = Mat()
         val gray = Mat()
-        val keypoints = MatOfKeyPoint()
-        val descriptors = Mat()
         try {
             Utils.bitmapToMat(source.bitmap, rgba)
             Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
-            // Jangan perkecil referensi: objek HUD kecil harus tetap memiliki detail piksel asli.
-            orb.detect(gray, keypoints)
-            orb.compute(gray, keypoints, descriptors)
-            return PreparedTemplate(source.id, source.name, gray.clone(), descriptors.clone(), source)
+            return PreparedTemplate(source.id, source.name, gray.clone(), source)
         } finally {
             rgba.release()
             gray.release()
-            keypoints.release()
-            descriptors.release()
         }
     }
 
@@ -276,10 +256,7 @@ object ActionCutTemplateScanner {
 
     private fun findBest(
         frameGray: Mat,
-        frameDescriptors: Mat,
         template: PreparedTemplate,
-        matcher: BFMatcher,
-        minOrbMatches: Int
     ): Candidate {
         // Penting: jangan lagi membandingkan skor ORB dengan skor korelasi template.
         // Skor ORB sebelumnya bisa menjadi kandidat tertinggi tanpa bounding box,
