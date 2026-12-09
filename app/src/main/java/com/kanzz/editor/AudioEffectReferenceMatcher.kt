@@ -82,6 +82,7 @@ internal object AudioEffectReferenceMatcher {
     private const val MEL_BANDS = 32
 
     private data class Features(val vectors: Array<FloatArray>, val rms: FloatArray)
+    private val referenceFeatureCache = java.util.concurrent.ConcurrentHashMap<String, Features>()
 
     /**
      * Frequency-time fingerprint matching. Normalized log-Mel bands distinguish sounds
@@ -96,11 +97,14 @@ internal object AudioEffectReferenceMatcher {
         onProgress: (Int) -> Unit
     ): List<Match> {
         require(references.isNotEmpty()) { "Pilih minimal satu audio referensi." }
-        onProgress(2)
-        val samples = AutoCaptionAudioInput.read16kMono(context, Uri.parse(sourceUri))
+        onProgress(1)
+        val samples = AutoCaptionAudioInput.read16kMono(context, Uri.parse(sourceUri)) { p ->
+            checkCancelled(cancelled)
+            onProgress(1 + p * 15 / 100)
+        }
         checkCancelled(cancelled)
-        onProgress(18)
-        val source = extractFeatures(samples, cancelled) { onProgress(18 + it * 10 / 100) }
+        onProgress(16)
+        val source = extractFeatures(samples, cancelled) { onProgress(16 + it * 12 / 100) }
         checkCancelled(cancelled)
         onProgress(28)
 
@@ -109,10 +113,16 @@ internal object AudioEffectReferenceMatcher {
             checkCancelled(cancelled)
             val base = 28 + index * 72 / references.size
             onProgress(base)
-            val refSamples = AutoCaptionAudioInput.read16kMono(context, Uri.fromFile(reference.file))
-            checkCancelled(cancelled)
-            val pattern = extractFeatures(refSamples, cancelled) {
-                onProgress(base + it * 8 / 100 / references.size)
+            val cacheKey = reference.file.absolutePath + ":" + reference.file.length() + ":" + reference.file.lastModified()
+            val pattern = referenceFeatureCache[cacheKey] ?: run {
+                val refSamples = AutoCaptionAudioInput.read16kMono(context, Uri.fromFile(reference.file)) { p ->
+                    checkCancelled(cancelled)
+                    onProgress(base + p * 8 / 100 / references.size)
+                }
+                checkCancelled(cancelled)
+                extractFeatures(refSamples, cancelled) {
+                    onProgress(base + 8 + it * 8 / 100 / references.size)
+                }.also { referenceFeatureCache[cacheKey] = it }
             }
             if (pattern.vectors.size >= 8 && source.vectors.size >= pattern.vectors.size) {
                 val maxRms = pattern.rms.maxOrNull() ?: 0f
@@ -124,6 +134,22 @@ internal object AudioEffectReferenceMatcher {
                         .coerceIn(0.67f, 0.91f)
                     val lastPosition = source.vectors.size - pattern.vectors.size
                     val found = mutableListOf<Match>()
+                    fun scoreAt(candidate: Int): Float {
+                        var dot = 0.0
+                        var compared = 0
+                        for (frame in active) {
+                            val sourceIndex = candidate + frame
+                            if (source.rms[sourceIndex] < 0.00025f) continue
+                            val a = pattern.vectors[frame]
+                            val b = source.vectors[sourceIndex]
+                            for (band in 0 until MEL_BANDS) dot += a[band] * b[band]
+                            compared++
+                        }
+                        return if (compared < active.size * 0.55f) -1f
+                            else (dot / (compared * MEL_BANDS)).toFloat()
+                    }
+                    // Tahap kasar melompati 3 dari 4 posisi. Kandidat yang lolos
+                    // diperiksa ulang pada posisi tetangga agar presisi waktu tetap terjaga.
                     var position = 0
                     var lastProgress = -1
                     while (position <= lastPosition) {
@@ -131,26 +157,29 @@ internal object AudioEffectReferenceMatcher {
                         val pct = if (lastPosition == 0) 100 else position * 100 / lastPosition
                         if (pct / 2 != lastProgress) {
                             lastProgress = pct / 2
-                            onProgress(base + 8 + pct * 64 / 100 / references.size)
+                            onProgress(base + 16 + pct * 56 / 100 / references.size)
                         }
-                        var dot = 0.0
-                        var compared = 0
-                        for (frame in active) {
-                            val sourceIndex = position + frame
-                            if (source.rms[sourceIndex] < 0.00025f) continue
-                            val a = pattern.vectors[frame]
-                            val b = source.vectors[sourceIndex]
-                            for (band in 0 until MEL_BANDS) dot += a[band] * b[band]
-                            compared++
-                        }
-                        val score = if (compared < active.size * 0.55f) -1f
-                            else (dot / (compared * MEL_BANDS)).toFloat()
-                        if (score >= threshold) {
-                            val start = position * HOP_SIZE * 1000L / RATE
-                            val end = (position + pattern.vectors.size) * HOP_SIZE * 1000L / RATE
-                            found.add(Match(start, end, reference.name, score))
-                            position += maxOf(2, pattern.vectors.size / 2)
-                        } else position++
+                        val coarseScore = scoreAt(position)
+                        if (coarseScore >= threshold) {
+                            var bestPosition = position
+                            var bestScore = coarseScore
+                            val from = maxOf(0, position - 3)
+                            val to = minOf(lastPosition, position + 3)
+                            for (candidate in from..to) {
+                                if ((candidate and 15) == 0) checkCancelled(cancelled)
+                                val score = scoreAt(candidate)
+                                if (score > bestScore) {
+                                    bestScore = score
+                                    bestPosition = candidate
+                                }
+                            }
+                            if (bestScore >= threshold) {
+                                val start = bestPosition * HOP_SIZE * 1000L / RATE
+                                val end = (bestPosition + pattern.vectors.size) * HOP_SIZE * 1000L / RATE
+                                found.add(Match(start, end, reference.name, bestScore))
+                                position = bestPosition + maxOf(2, pattern.vectors.size / 2)
+                            } else position += 4
+                        } else position += 4
                     }
                     output.addAll(found)
                 }
