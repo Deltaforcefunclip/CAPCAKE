@@ -6544,13 +6544,20 @@ class MainActivity : AppCompatActivity() {
         val templates = actionCutReferences.map { ActionCutTemplate(it.id, it.name, it.bitmap) }
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         actionCutCancelFlag = cancelled; actionCutRunning = true
+        // ACTION CUT mengambil alih sesi editor sementara: hentikan playback utama,
+        // decoder scrub, playback layer-tail, dan preview overlay. Dialog modal di bawah
+        // juga mengunci sentuhan ke timeline serta kontrol editor sampai scan selesai.
+        if (isLayerTailPlaying) pauseLayerTailPlayback()
         player.pause(); player.playWhenReady = false
+        dedicatedScrubPlayer?.pause()
+        overlayPreviewSessions.values.forEach { session -> runCatching { session.player.pause() } }
+        hideScrubPreviewFrame()
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(16), dp(18), dp(10))
             setBackgroundColor(Color.rgb(18, 18, 18))
         }
-        val status = TextView(this).apply { text = "Menyiapkan pemindaian visual..."; textSize = 12f; setTextColor(Color.WHITE) }
+        val status = TextView(this).apply { text = "Editor dijeda sementara • menyiapkan pemindaian..."; textSize = 12f; setTextColor(Color.WHITE) }
         val percent = TextView(this).apply { text = "0%"; textSize = 12f; setTextColor(green); gravity = Gravity.END }
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100; progressTintList = android.content.res.ColorStateList.valueOf(green)
@@ -6617,6 +6624,7 @@ class MainActivity : AppCompatActivity() {
                         }, 350L)
                     } else {
                         applyActionCutSelection(actionCutBeforeMs.toLong(), actionCutAfterMs.toLong())
+                        if (!isFinishing && !isDestroyed) syncOverlayVideoPreview()
                     }
                 }
             } catch (error: Exception) {
