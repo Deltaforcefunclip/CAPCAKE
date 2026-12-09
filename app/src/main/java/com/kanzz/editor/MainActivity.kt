@@ -426,6 +426,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var playButton: TextView
 
     private val actionCutReferences = mutableListOf<ActionCutReference>()
+    private val actionCutDetections = mutableListOf<ActionCutMatch>()
+    private val actionCutSelectedMatchKeys = linkedSetOf<String>()
+    private var actionCutBeforeMs = 2000
+    private var actionCutAfterMs = 1500
+    private var actionCutSensitivity = 85
+    private var actionCutRunning = false
+    private var actionCutCancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null
 
     private val projects = mutableListOf<VideoProject>()
 
@@ -6363,151 +6370,317 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showActionCutPopup() {
+        if (actionCutRunning) return
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(12), dp(18), dp(10))
+            setPadding(dp(16), dp(10), dp(16), dp(10))
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(Color.rgb(18, 18, 18)); setStroke(dp(1), Color.rgb(55, 55, 55)); cornerRadius = dp(14).toFloat()
             }
         }
-        fun sectionTitle(label: String) {
+        fun section(label: String) {
             root.addView(TextView(this).apply {
-                text = label; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(green)
-                setPadding(0, dp(12), 0, dp(6))
+                text = label; textSize = 11f; typeface = Typeface.DEFAULT_BOLD
+                setTextColor(green); setPadding(0, dp(9), 0, dp(4))
             })
         }
-        fun actionButton(label: String, onClick: () -> Unit) = TextView(this).apply {
-            text = label; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
-            setTextColor(Color.WHITE); setPadding(dp(8), dp(10), dp(8), dp(10))
+        fun button(label: String, action: () -> Unit) = TextView(this).apply {
+            text = label; textSize = 11f; typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER; setTextColor(Color.WHITE); setPadding(dp(6), dp(9), dp(6), dp(9))
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(Color.rgb(34, 34, 34)); setStroke(dp(1), Color.rgb(75, 75, 75)); cornerRadius = dp(7).toFloat()
             }
-            setOnClickListener { onClick() }
+            setOnClickListener { action() }
         }
         root.addView(TextView(this).apply {
-            text = "Tambahkan gambar kejadian gameplay. Ambil langsung dari preview, lalu tandai bagian gambar yang ingin dikenali."
-            textSize = 11f; setTextColor(Color.LTGRAY); setPadding(0, 0, 0, dp(6))
+            text = "Cari gambar target pada video, pilih kejadian yang ingin dipertahankan, lalu terapkan potongan ke timeline."
+            textSize = 11f; setTextColor(Color.LTGRAY)
         })
-        sectionTitle("GAMBAR REFERENSI")
-        val referenceList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        section("GAMBAR REFERENSI")
+        val refs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         if (actionCutReferences.isEmpty()) {
-            referenceList.addView(TextView(this).apply {
+            refs.addView(TextView(this).apply {
                 text = "Belum ada target. Contoh: BASOKA, KILL, HEADSHOT."
                 textSize = 11f; setTextColor(Color.GRAY); gravity = Gravity.CENTER
-                setPadding(dp(8), dp(16), dp(8), dp(16))
+                setPadding(dp(8), dp(12), dp(8), dp(12))
             })
-        } else actionCutReferences.forEach { reference ->
+        } else actionCutReferences.forEach { ref ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(7), dp(6), dp(7), dp(6))
+                setPadding(dp(6), dp(5), dp(6), dp(5))
                 background = android.graphics.drawable.GradientDrawable().apply {
                     setColor(Color.rgb(27, 27, 27)); cornerRadius = dp(8).toFloat()
                 }
             }
             row.addView(ImageView(this).apply {
-                setImageBitmap(reference.bitmap); scaleType = ImageView.ScaleType.CENTER_CROP
-                background = android.graphics.drawable.GradientDrawable().apply {
-                    setStroke(dp(1), Color.rgb(75, 75, 75)); cornerRadius = dp(5).toFloat()
-                }
-                clipToOutline = true
-            }, LinearLayout.LayoutParams(dp(48), dp(48)))
-            val details = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            details.addView(TextView(this).apply {
-                text = reference.name; textSize = 12f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
-            })
-            details.addView(TextView(this).apply {
-                text = if (reference.sourceTimeMs != null) "Dari preview • ${String.format(java.util.Locale.US, "%02d:%02d", reference.sourceTimeMs / 60000, (reference.sourceTimeMs / 1000) % 60)}" else "Gambar impor"
-                textSize = 9f; setTextColor(Color.GRAY)
-            })
-            row.addView(details, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10) })
+                setImageBitmap(ref.bitmap); scaleType = ImageView.ScaleType.CENTER_CROP; clipToOutline = true
+            }, LinearLayout.LayoutParams(dp(44), dp(44)))
             row.addView(TextView(this).apply {
-                text = "✕"; textSize = 17f; setTextColor(Color.rgb(255, 90, 90)); gravity = Gravity.CENTER
-                setPadding(dp(12), dp(8), dp(8), dp(8))
-                setOnClickListener { actionCutReferences.removeAll { it.id == reference.id }; showActionCutPopup() }
+                text = ref.name + (if (ref.sourceTimeMs != null) " • Preview " + formatTime(ref.sourceTimeMs) else " • Impor")
+                textSize = 11f; setTextColor(Color.WHITE)
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+            row.addView(TextView(this).apply {
+                text = "✕"; textSize = 17f; setTextColor(Color.RED); setPadding(dp(10), dp(5), dp(5), dp(5))
+                setOnClickListener {
+                    actionCutReferences.removeAll { it.id == ref.id }
+                    actionCutDetections.clear(); actionCutSelectedMatchKeys.clear()
+                    showActionCutPopup()
+                }
             })
-            referenceList.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(5) })
+            refs.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(4) })
         }
-        root.addView(referenceList, LinearLayout.LayoutParams(-1, -2))
-        val referenceActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
-        var actionDialog: androidx.appcompat.app.AlertDialog? = null
-        referenceActions.addView(actionButton("＋ AMBIL FRAME PREVIEW") {
-            actionDialog?.dismiss(); captureActionCutPreviewFrame()
-        }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(5) })
-        referenceActions.addView(actionButton("＋ PILIH GAMBAR") {
-            actionDialog?.dismiss(); pickActionCutImage.launch(arrayOf("image/*"))
-        }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(5) })
-        root.addView(referenceActions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        root.addView(refs)
+        var dialog: androidx.appcompat.app.AlertDialog? = null
+        val refButtons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        refButtons.addView(button("＋ AMBIL FRAME PREVIEW") {
+            dialog?.dismiss(); captureActionCutPreviewFrame()
+        }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(4) })
+        refButtons.addView(button("＋ PILIH GAMBAR") {
+            dialog?.dismiss(); pickActionCutImage.launch(arrayOf("image/*"))
+        }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginStart = dp(4) })
+        root.addView(refButtons)
 
-        sectionTitle("AREA PENCARIAN")
-        val searchMode = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                listOf("Seluruh area video", "Area tertentu (ROI)"))
-        }
-        root.addView(searchMode, LinearLayout.LayoutParams(-1, dp(42)))
+        section("AREA PENCARIAN")
         root.addView(TextView(this).apply {
-            text = "Area referensi dipilih dari gambar di atas. Area pencarian membatasi bagian layar video yang akan diperiksa."
+            text = "Seluruh frame video. Crop gambar referensi untuk fokus pada ikon atau objek tertentu."
             textSize = 10f; setTextColor(Color.LTGRAY)
         })
-        sectionTitle("JARAK POTONG")
-        var beforeMs = 2000; var afterMs = 1500
-        fun addDurationControl(label: String, initial: Int, update: (Int) -> Unit) {
+        section("JARAK POTONG DI SEKITAR KEJADIAN")
+        fun durationSlider(label: String, initial: Int, changed: (Int) -> Unit) {
             val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-            val title = TextView(this).apply { text = label; textSize = 11f; setTextColor(Color.WHITE) }
             val value = TextView(this).apply {
-                text = String.format(Locale.US, "%.1f dtk", initial / 1000f); textSize = 11f
-                typeface = Typeface.DEFAULT_BOLD; setTextColor(green)
+                text = String.format(Locale.US, "%.1f dtk", initial / 1000f)
+                textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(green)
             }
-            line.addView(title, LinearLayout.LayoutParams(0, -2, 1f)); line.addView(value); root.addView(line)
+            line.addView(TextView(this).apply { text = label; textSize = 11f; setTextColor(Color.WHITE) },
+                LinearLayout.LayoutParams(0, -2, 1f))
+            line.addView(value); root.addView(line)
             root.addView(SeekBar(this).apply {
-                max = 100; progress = (initial / 100).coerceIn(0, 100)
+                max = 100; progress = initial / 100
                 progressTintList = android.content.res.ColorStateList.valueOf(green)
                 thumbTintList = android.content.res.ColorStateList.valueOf(green)
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
-                        val ms = progress * 100
-                        value.text = String.format(Locale.US, "%.1f dtk", ms / 1000f); update(ms)
+                    override fun onProgressChanged(bar: SeekBar?, p: Int, fromUser: Boolean) {
+                        changed(p * 100); value.text = String.format(Locale.US, "%.1f dtk", p / 10f)
                     }
                     override fun onStartTrackingTouch(bar: SeekBar?) {}
                     override fun onStopTrackingTouch(bar: SeekBar?) {}
                 })
-            }, LinearLayout.LayoutParams(-1, dp(36)))
+            }, LinearLayout.LayoutParams(-1, dp(34)))
         }
-        addDurationControl("Sebelum kejadian", beforeMs) { beforeMs = it }
-        addDurationControl("Sesudah kejadian", afterMs) { afterMs = it }
-        sectionTitle("KEPEKAAN DETEKSI")
-        var sensitivity = 85
-        val sensitivityValue = TextView(this).apply {
-            text = "$sensitivity%"; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(green); gravity = Gravity.END
+        durationSlider("Sebelum kejadian", actionCutBeforeMs) { actionCutBeforeMs = it }
+        durationSlider("Sesudah kejadian", actionCutAfterMs) { actionCutAfterMs = it }
+        section("KEPEKAAN DETEKSI")
+        val sensitivityText = TextView(this).apply {
+            text = "$actionCutSensitivity%"; textSize = 11f; setTextColor(green); gravity = Gravity.END
         }
-        root.addView(sensitivityValue)
+        root.addView(sensitivityText)
         root.addView(SeekBar(this).apply {
-            max = 100; progress = sensitivity
+            max = 100; progress = actionCutSensitivity
             progressTintList = android.content.res.ColorStateList.valueOf(green)
             thumbTintList = android.content.res.ColorStateList.valueOf(green)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    sensitivity = progress; sensitivityValue.text = "$progress%"
+                override fun onProgressChanged(bar: SeekBar?, p: Int, fromUser: Boolean) {
+                    actionCutSensitivity = p; sensitivityText.text = "$p%"
                 }
                 override fun onStartTrackingTouch(bar: SeekBar?) {}
                 override fun onStopTrackingTouch(bar: SeekBar?) {}
             })
-        }, LinearLayout.LayoutParams(-1, dp(38)))
-        root.addView(TextView(this).apply {
-            text = "Pengelolaan gambar referensi aktif. Mesin pencarian kejadian dan penerapan hasil scan menyusul."
-            textSize = 10f; setTextColor(Color.GRAY); setPadding(0, dp(8), 0, 0)
-        })
-        val scroll = ScrollView(this).apply { isFillViewport = true; addView(root) }
-        actionDialog = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("ACTION CUT").setView(scroll)
+        }, LinearLayout.LayoutParams(-1, dp(34)))
+
+        section("HASIL SCAN")
+        val results = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (actionCutDetections.isEmpty()) {
+            results.addView(TextView(this).apply {
+                text = "Belum ada hasil scan."; textSize = 10f; setTextColor(Color.GRAY)
+            })
+        } else {
+            results.addView(TextView(this).apply {
+                text = actionCutDetections.size.toString() + " kejadian ditemukan • pilih yang ingin dipertahankan"
+                textSize = 10f; setTextColor(Color.LTGRAY)
+            })
+            actionCutDetections.forEach { match ->
+                val key = match.clipId + "|" + match.targetId + "|" + match.sourceTimeMs
+                results.addView(CheckBox(this).apply {
+                    text = match.targetName + " • " + formatTime(match.sourceTimeMs) + " • " + match.score + "%"
+                    textSize = 11f; setTextColor(Color.WHITE)
+                    buttonTintList = android.content.res.ColorStateList.valueOf(green)
+                    isChecked = actionCutSelectedMatchKeys.contains(key)
+                    setOnCheckedChangeListener { _, checked ->
+                        if (checked) actionCutSelectedMatchKeys.add(key) else actionCutSelectedMatchKeys.remove(key)
+                    }
+                })
+            }
+        }
+        root.addView(ScrollView(this).apply { addView(results) }, LinearLayout.LayoutParams(-1, dp(140)))
+        val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actionRow.addView(button("MULAI SCAN") {
+            dialog?.dismiss(); startActionCutScan()
+        }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(4) })
+        val apply = button("TERAPKAN CUT") {
+            dialog?.dismiss(); applyActionCutSelection(actionCutBeforeMs.toLong(), actionCutAfterMs.toLong())
+        }
+        apply.isEnabled = actionCutDetections.isNotEmpty() && actionCutSelectedMatchKeys.isNotEmpty()
+        apply.alpha = if (apply.isEnabled) 1f else 0.35f
+        actionRow.addView(apply, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(4) })
+        root.addView(actionRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+        dialog = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("ACTION CUT")
+            .setView(ScrollView(this).apply { isFillViewport = true; addView(root) })
             .setNegativeButton("TUTUP", null).create()
-        actionDialog?.setOnShowListener {
-            actionDialog?.window?.setBackgroundDrawable(android.graphics.drawable.GradientDrawable().apply {
+        dialog?.setOnShowListener {
+            dialog?.window?.setBackgroundDrawable(android.graphics.drawable.GradientDrawable().apply {
                 setColor(Color.rgb(18, 18, 18)); setStroke(dp(1), Color.rgb(55, 55, 55)); cornerRadius = dp(14).toFloat()
             })
-            actionDialog?.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.LTGRAY)
-            actionDialog?.window?.setLayout((resources.displayMetrics.widthPixels * 0.92f).toInt(),
-                (resources.displayMetrics.heightPixels * 0.78f).toInt())
+            dialog?.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.LTGRAY)
+            dialog?.window?.setLayout((resources.displayMetrics.widthPixels * 0.92f).toInt(),
+                (resources.displayMetrics.heightPixels * 0.82f).toInt())
         }
-        actionDialog?.show()
+        dialog?.show()
+    }
+
+    private fun startActionCutScan() {
+        if (actionCutRunning || autoCutRunning) return
+        if (actionCutReferences.isEmpty()) { showMessage("Tambahkan gambar referensi sebelum scan."); return }
+        if (autoCutLayerClipCount() > 0) {
+            showMessage("Kosongkan layer audio, text, effect, dan overlay sebelum ACTION CUT agar sinkronisasi aman.")
+            return
+        }
+        val clips = videoClipManager.clips.map { it.copy() }.filter { !it.isImage }
+        if (clips.isEmpty()) { showMessage("Tidak ada video di timeline utama."); return }
+        val templates = actionCutReferences.map { ActionCutTemplate(it.id, it.name, it.bitmap) }
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        actionCutCancelFlag = cancelled; actionCutRunning = true
+        player.pause(); player.playWhenReady = false
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(16), dp(18), dp(10))
+            setBackgroundColor(Color.rgb(18, 18, 18))
+        }
+        val status = TextView(this).apply { text = "Menyiapkan pemindaian visual..."; textSize = 12f; setTextColor(Color.WHITE) }
+        val percent = TextView(this).apply { text = "0%"; textSize = 12f; setTextColor(green); gravity = Gravity.END }
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100; progressTintList = android.content.res.ColorStateList.valueOf(green)
+        }
+        val cancel = TextView(this).apply {
+            text = "BATALKAN"; gravity = Gravity.CENTER; textSize = 12f; setTextColor(Color.WHITE)
+            setOnClickListener { cancelled.set(true); text = "MEMBATALKAN..."; isEnabled = false }
+        }
+        box.addView(status); box.addView(percent); box.addView(bar, LinearLayout.LayoutParams(-1, dp(8)))
+        box.addView(cancel, LinearLayout.LayoutParams(-1, dp(44)))
+        val progressDialog = androidx.appcompat.app.AlertDialog.Builder(this).setView(box).create()
+        progressDialog.setCancelable(false); progressDialog.setCanceledOnTouchOutside(false)
+        progressDialog.show()
+        progressDialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.86f).toInt(),
+            android.view.WindowManager.LayoutParams.WRAP_CONTENT)
+
+        autoCutExecutor.execute {
+            try {
+                val matches = mutableListOf<ActionCutMatch>()
+                clips.forEachIndexed { index, clip ->
+                    if (cancelled.get()) throw InterruptedException("Dibatalkan")
+                    matches.addAll(ActionCutTemplateScanner.scanClip(
+                        this, clip, templates, actionCutSensitivity, cancelled
+                    ) { local ->
+                        val total = (((index + local / 100f) / clips.size) * 100f).toInt().coerceIn(0, 99)
+                        handler.post {
+                            if (actionCutRunning && !isFinishing && !isDestroyed) {
+                                bar.progress = total; percent.text = "$total%"
+                                status.text = "Memindai video " + (index + 1) + "/" + clips.size
+                            }
+                        }
+                    })
+                }
+                if (cancelled.get()) throw InterruptedException("Dibatalkan")
+                handler.post {
+                    progressDialog.dismiss(); actionCutRunning = false; actionCutCancelFlag = null
+                    actionCutDetections.clear()
+                    actionCutDetections.addAll(matches.sortedBy { match ->
+                        val clip = clips.firstOrNull { it.id == match.clipId }
+                        (clip?.timelineStartMs ?: 0L) + ((match.sourceTimeMs - (clip?.sourceStartMs ?: 0L)) /
+                            (clip?.speed ?: 1f)).toLong()
+                    })
+                    actionCutSelectedMatchKeys.clear()
+                    actionCutDetections.forEach { match ->
+                        actionCutSelectedMatchKeys.add(match.clipId + "|" + match.targetId + "|" + match.sourceTimeMs)
+                    }
+                    showMessage(if (matches.isEmpty()) "Tidak ditemukan kecocokan. Crop referensi lebih rapat atau sesuaikan kepekaan."
+                        else "ACTION CUT SCAN : " + matches.size + " kejadian ditemukan.")
+                    showActionCutPopup()
+                }
+            } catch (error: Exception) {
+                val wasCancelled = cancelled.get() || error is InterruptedException
+                handler.post {
+                    progressDialog.dismiss(); actionCutRunning = false; actionCutCancelFlag = null
+                    if (!wasCancelled && !isFinishing && !isDestroyed) {
+                        showMessage("ACTION CUT gagal: " + (error.localizedMessage ?: error.javaClass.simpleName))
+                    }
+                    if (wasCancelled && !isFinishing && !isDestroyed) showActionCutPopup()
+                }
+            }
+        }
+    }
+
+    private fun applyActionCutSelection(beforeMs: Long, afterMs: Long) {
+        if (actionCutSelectedMatchKeys.isEmpty()) { showMessage("Pilih minimal satu kejadian."); return }
+        if (autoCutLayerClipCount() > 0) {
+            showMessage("Kosongkan layer audio, text, effect, dan overlay sebelum menerapkan ACTION CUT.")
+            return
+        }
+        val originals = videoClipManager.clips.map { it.copy() }
+        val selected = actionCutDetections.filter {
+            actionCutSelectedMatchKeys.contains(it.clipId + "|" + it.targetId + "|" + it.sourceTimeMs)
+        }.groupBy { it.clipId }
+        val result = mutableListOf<VideoClip>()
+        val firstIds = mutableMapOf<String, String>()
+        val lastIds = mutableMapOf<String, String>()
+        var eventCount = 0
+        originals.forEach { clip ->
+            if (clip.isImage) {
+                result.add(clip); firstIds[clip.id] = clip.id; lastIds[clip.id] = clip.id
+            } else {
+                val ranges = selected[clip.id].orEmpty().mapNotNull { match ->
+                    val a = (match.sourceTimeMs - beforeMs).coerceAtLeast(clip.sourceStartMs)
+                    val b = (match.sourceTimeMs + afterMs).coerceAtMost(clip.sourceStartMs + clip.durationMs)
+                    if (b - a >= 250L) a..b else null
+                }.sortedBy { it.first }
+                val merged = mutableListOf<LongRange>()
+                ranges.forEach { range ->
+                    val previous = merged.lastOrNull()
+                    if (previous != null && range.first <= previous.last + 250L) {
+                        merged[merged.lastIndex] = previous.first..maxOf(previous.last, range.last)
+                    } else merged.add(range)
+                }
+                val generated = merged.map { range ->
+                    clip.copy(id = java.util.UUID.randomUUID().toString(),
+                        sourceStartMs = range.first, durationMs = range.last - range.first)
+                }.filter { it.durationMs >= 250L }
+                result.addAll(generated)
+                if (generated.isNotEmpty()) {
+                    firstIds[clip.id] = generated.first().id; lastIds[clip.id] = generated.last().id
+                    eventCount += selected[clip.id].orEmpty().size
+                }
+            }
+        }
+        if (result.none { !it.isImage }) { showMessage("Tidak ada bagian video valid untuk dipertahankan."); return }
+        val transitions = videoClipManager.transitions.mapNotNull { old ->
+            val left = lastIds[old.leftClipId] ?: return@mapNotNull null
+            val right = firstIds[old.rightClipId] ?: return@mapNotNull null
+            old.copy(leftClipId = left, rightClipId = right)
+        }
+        pushUndoSnapshot()
+        videoClipManager.clips.clear(); videoClipManager.clips.addAll(result)
+        videoClipManager.transitions.clear(); videoClipManager.transitions.addAll(transitions)
+        videoClipManager.recalculateTimeline()
+        selectedVideoClipId = videoClipManager.clips.firstOrNull { !it.isImage }?.id
+            ?: videoClipManager.clips.firstOrNull()?.id
+        selectedAudioClipId = null; videoSelected = false
+        if (::timeline.isInitialized) timeline.selectClip(selectedVideoClipId)
+        val target = timelineController.positionMs.coerceIn(0L, projectDurationMs())
+        timelineController.positionMs = target; timelineController.centerPlayhead()
+        refreshEditedPreview(target); saveCurrentProject(); updateToolMenu()
+        actionCutDetections.clear(); actionCutSelectedMatchKeys.clear()
+        showMessage("ACTION CUT selesai. " + eventCount + " kejadian dipertahankan. Undo tersedia.")
     }
 
     private fun captureActionCutPreviewFrame() {
@@ -6632,6 +6805,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     val name = input.text.toString().trim().ifBlank { "TARGET ${actionCutReferences.size + 1}" }
                     actionCutReferences.add(ActionCutReference(java.util.UUID.randomUUID().toString(), name, bitmap, sourceTimeMs))
+                    actionCutDetections.clear(); actionCutSelectedMatchKeys.clear()
                     dialog.dismiss(); showActionCutPopup()
                 }
             }
