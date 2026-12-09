@@ -7045,6 +7045,15 @@ class MainActivity : AppCompatActivity() {
             "Semakin tinggi, semakin mudah percakapan terdeteksi.",
             100, speechSensitivity, { "$it%" }) { speechSensitivity = it }
 
+        var effectBeforeMs = 1000
+        var effectAfterMs = 500
+        addSlider(effectPage, "POTONGAN SEBELUM AUDIO",
+            "Jarak dihitung mundur dari awal suara referensi yang terdeteksi.",
+            5000, 1000, { "$it ms" }) { effectBeforeMs = it }
+        addSlider(effectPage, "POTONGAN SESUDAH AUDIO",
+            "Jarak dihitung maju dari akhir suara referensi yang terdeteksi.",
+            5000, 500, { "$it ms" }) { effectAfterMs = it }
+
         val assetList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun refreshAssets() {
             assetList.removeAllViews()
@@ -7166,7 +7175,7 @@ class MainActivity : AppCompatActivity() {
                             showMessage("Pilih atau tambahkan minimal satu audio referensi.")
                         } else {
                             dialog.dismiss()
-                            showMessage("Audio effect siap: ${selected.size} referensi. Mesin pencocokan terpisah sudah disiapkan; tahap pemindaian dan penerapan cut akan diaktifkan berikutnya.")
+                            startAudioEffectCut(selected, effectBeforeMs.toLong(), effectAfterMs.toLong())
                         }
                     }
                 }
@@ -7342,6 +7351,179 @@ class MainActivity : AppCompatActivity() {
                     dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null
                     if (!isFinishing && !isDestroyed && !wasCancelled) {
                         showMessage("AUTO CUT gagal: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
+    }
+
+
+    private fun startAudioEffectCut(references: List<AudioEffectReferenceLibrary.Asset>, beforeMs: Long, afterMs: Long) {
+        if (autoCutRunning || autoCutLayerClipCount() > 0) {
+            showMessage("Kosongkan semua layer sebelum menjalankan AUDIO EFFECT."); return
+        }
+        val sourceClips = videoClipManager.clips.map { it.copy() }
+        val videos = sourceClips.filter { !it.isImage }
+        if (videos.isEmpty()) { showMessage("Tidak ada video untuk dianalisis."); return }
+
+        autoCutRunning = true
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        autoCutCancelFlag = cancelled
+        player.pause()
+        player.playWhenReady = false
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(12))
+            setBackgroundColor(Color.rgb(18, 18, 18))
+        }
+        val status = TextView(this).apply {
+            text = "Menyiapkan pencarian audio effect..."; textSize = 13f; setTextColor(Color.WHITE)
+        }
+        val percent = TextView(this).apply {
+            text = "0%"; textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+            setTextColor(green); gravity = Gravity.END
+        }
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100; progress = 0
+            progressTintList = android.content.res.ColorStateList.valueOf(green)
+        }
+        val cancel = TextView(this).apply {
+            text = "BATALKAN"; gravity = Gravity.CENTER; textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+            setPadding(dp(12), dp(12), dp(12), dp(8))
+            setOnClickListener {
+                cancelled.set(true); text = "MEMBATALKAN..."; isEnabled = false; alpha = 0.6f
+            }
+        }
+        box.addView(status)
+        box.addView(percent, LinearLayout.LayoutParams(-1, dp(28)))
+        box.addView(bar, LinearLayout.LayoutParams(-1, dp(8)))
+        box.addView(cancel, LinearLayout.LayoutParams(-1, dp(48)))
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this).setView(box).create()
+        dialog.setCancelable(false); dialog.setCanceledOnTouchOutside(false)
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(18, 18, 18)); setStroke(dp(1), Color.rgb(55, 55, 55))
+                cornerRadius = dp(12).toFloat()
+            })
+            dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.86f).toInt(),
+                android.view.WindowManager.LayoutParams.WRAP_CONTENT)
+        }
+        dialog.show()
+
+        autoCutExecutor.execute {
+            try {
+                val uris = videos.map { it.sourceUri }.distinct()
+                val matches = linkedMapOf<String, List<AutoCutSpeechAnalyzer.Segment>>()
+                uris.forEachIndexed { index, uri ->
+                    if (cancelled.get()) throw InterruptedException("Dibatalkan")
+                    speech[uri] = AudioEffectReferenceMatcher.findMatches(this, uri, references, 55, cancelled) { p ->
+                        val total = if (p < 12) p.coerceIn(0, 11) else
+                            (12f + ((index + (p - 12).coerceAtLeast(0) / 88f) / uris.size) * 88f)
+                                .toInt().coerceIn(12, 99)
+                        handler.post {
+                            if (autoCutRunning && !isFinishing && !isDestroyed) {
+                                bar.progress = total; percent.text = "$total%"
+                                status.text = "Mencari audio effect • ${index + 1}/${uris.size}"
+                            }
+                        }
+                    }
+                }
+                if (cancelled.get()) throw InterruptedException("Dibatalkan")
+
+                val resultClips = mutableListOf<VideoClip>()
+                val firstId = mutableMapOf<String, String>()
+                val lastId = mutableMapOf<String, String>()
+                var kept = 0
+                sourceClips.forEach { clip ->
+                    if (clip.isImage) {
+                        resultClips.add(clip)
+                        firstId[clip.id] = clip.id; lastId[clip.id] = clip.id
+                    } else {
+                        val detected = speech[clip.sourceUri].orEmpty()
+                        val ranges = detected.mapNotNull { match ->
+                            // Padding memakai batas asli suara yang cocok: sebelum dari
+                            // awal referensi, sesudah dari akhir referensi (bukan titik tengah).
+                            val matchStart = maxOf(match.startMs, clip.sourceStartMs)
+                            val matchEnd = minOf(match.endMs, clip.sourceEndMs)
+                            if (matchEnd <= matchStart) null else {
+                                val start = (match.startMs - beforeMs - clip.sourceStartMs)
+                                    .coerceAtLeast(0L)
+                                val end = (match.endMs + afterMs - clip.sourceStartMs)
+                                    .coerceAtMost(clip.durationMs)
+                                if (end <= start || end - start < 80L) null
+                                else AutoCutSpeechAnalyzer.Segment(start, end)
+                            }
+                        }.sortedBy { it.startMs }
+                        val merged = mutableListOf<AutoCutSpeechAnalyzer.Segment>()
+                        ranges.forEach { range ->
+                            val previous = merged.lastOrNull()
+                            if (previous != null && range.startMs <= previous.endMs + 120L) {
+                                merged[merged.lastIndex] = AutoCutSpeechAnalyzer.Segment(
+                                    previous.startMs, maxOf(previous.endMs, range.endMs))
+                            } else merged.add(range)
+                        }
+                        val generated = mutableListOf<VideoClip>()
+                        merged.forEach { range ->
+                            val duration = range.endMs - range.startMs
+                            if (duration >= 280L) {
+                                generated.add(clip.copy(
+                                    id = java.util.UUID.randomUUID().toString(),
+                                    sourceStartMs = clip.sourceStartMs + range.startMs,
+                                    durationMs = duration
+                                ))
+                            }
+                        }
+                        resultClips.addAll(generated)
+                        if (generated.isNotEmpty()) {
+                            firstId[clip.id] = generated.first().id
+                            lastId[clip.id] = generated.last().id
+                            kept += generated.size
+                        }
+                    }
+                }
+                if (cancelled.get()) throw InterruptedException("Dibatalkan")
+                if (kept == 0) {
+                    handler.post {
+                        dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null
+                        showMessage("Tidak ditemukan audio effect yang cocok. Timeline tidak diubah.")
+                    }
+                    return@execute
+                }
+                val transitions = videoClipManager.transitions.mapNotNull { old ->
+                    val left = lastId[old.leftClipId] ?: return@mapNotNull null
+                    val right = firstId[old.rightClipId] ?: return@mapNotNull null
+                    old.copy(leftClipId = left, rightClipId = right)
+                }
+                handler.post {
+                    if (cancelled.get() || isFinishing || isDestroyed) {
+                        dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null
+                        return@post
+                    }
+                    bar.progress = 100; percent.text = "100%"; status.text = "Menerapkan hasil pemotongan..."
+                    pushUndoSnapshot()
+                    videoClipManager.clips.clear()
+                    videoClipManager.clips.addAll(resultClips)
+                    videoClipManager.transitions.clear()
+                    videoClipManager.transitions.addAll(transitions)
+                    videoClipManager.recalculateTimeline()
+                    selectedVideoClipId = videoClipManager.clips.firstOrNull { !it.isImage }?.id
+                        ?: videoClipManager.clips.firstOrNull()?.id
+                    selectedAudioClipId = null; videoSelected = false
+                    if (::timeline.isInitialized) timeline.selectClip(selectedVideoClipId)
+                    val target = timelineController.positionMs.coerceIn(0L, projectDurationMs())
+                    refreshEditedPreview(target)
+                    saveCurrentProject(); updateToolMenu()
+                    dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null
+                    showMessage("AUDIO EFFECT selesai. $kept bagian suara dipertahankan.")
+                }
+            } catch (error: Exception) {
+                val wasCancelled = cancelled.get() || error is InterruptedException
+                handler.post {
+                    dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null
+                    if (!isFinishing && !isDestroyed && !wasCancelled) {
+                        showMessage("AUDIO EFFECT gagal: ${error.localizedMessage ?: error.javaClass.simpleName}")
                     }
                 }
             }
