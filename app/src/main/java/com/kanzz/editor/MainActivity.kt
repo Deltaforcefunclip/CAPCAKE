@@ -6371,6 +6371,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun formatActionCutTime(ms: Long): String = String.format(Locale.US, "%02d:%02d", ms / 60000L, (ms / 1000L) % 60L)
 
+    private fun actionCutFormatTime(ms: Long): String {
+        val seconds = (ms.coerceAtLeast(0L) / 1000L)
+        return String.format(Locale.US, "%02d:%02d", seconds / 60L, seconds % 60L)
+    }
+
     private fun showActionCutPopup() {
         if (actionCutRunning) return
         val root = LinearLayout(this).apply {
