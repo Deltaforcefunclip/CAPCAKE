@@ -179,7 +179,7 @@ object ActionCutTemplateScanner {
                                 val roiGray = frameGray.submat(
                                     org.opencv.core.Rect(left, top, right - left, bottom - top)
                                 )
-                                val best = findBest(roiGray, frameDescriptors, template, matcher, minOrbMatches)
+                                val best = findBest(roiGray, Mat(), template, matcher, minOrbMatches)
                                 if (best.score >= threshold && best.width > 0 && best.height > 0) {
                                     val boxCenterX = (left + best.x + best.width / 2f) / frameGray.cols()
                                     val boxCenterY = (top + best.y + best.height / 2f) / frameGray.rows()
