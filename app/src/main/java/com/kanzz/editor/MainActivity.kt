@@ -720,6 +720,8 @@ class MainActivity : AppCompatActivity() {
     private var proxyTargetQuality = 720
     private var proxyTargetFps = 30
     private var proxyGeneratingScrubPass = false
+    private var proxyGenerationIsAutomatic = false
+    private var pendingAutomaticScrubProxy = false
     private var previewProxyFps = 30
     private var dreamyIntensity = 0f
     private val dreamyPreviewState = DreamyPreviewState()
@@ -2561,6 +2563,9 @@ class MainActivity : AppCompatActivity() {
 
             updateToolMenu()
             showMessage(if (isImage) "Gambar ditambahkan ke timeline utama (5 detik)." else "Video ditambahkan ke timeline utama.")
+            if (!isImage) {
+                handler.post { ensureScrubProxiesInBackground("video-import") }
+            }
         } catch (error: Exception) {
             android.util.Log.e("CAPCAKE_IMPORT", "Impor video gagal", error)
             showMessage("Impor gagal: ${error.localizedMessage ?: error.javaClass.simpleName}")
@@ -4039,6 +4044,7 @@ class MainActivity : AppCompatActivity() {
                     seekTimelinePosition(savedPosition)
                     updateTime()
                     updatePlayButton()
+                    handler.post { ensureScrubProxiesInBackground("project-open") }
                 }
             }
 
@@ -4224,6 +4230,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun ensurePreviewProxies(quality: Int, fps: Int) {
         if (quality <= 0 || videoClipManager.clips.isEmpty() || proxyTransformer != null) return
+        proxyGenerationIsAutomatic = false
+        pendingAutomaticScrubProxy = false
         proxyTargetQuality = quality
         proxyTargetFps = fps
         proxyGeneratingScrubPass = false
@@ -4275,6 +4283,48 @@ class MainActivity : AppCompatActivity() {
         startNextPreviewProxy()
     }
 
+    /**
+     * Siapkan proxy 540p/30fps khusus scrubbing tanpa popup dan tanpa menunggu
+     * pengguna menjalankan menu Buat Proxy. Transformer bekerja asynchronous;
+     * preview utama dan timeline tetap dapat digunakan selama proses berlangsung.
+     */
+    private fun ensureScrubProxiesInBackground(reason: String) {
+        if (videoClipManager.clips.none { !it.isImage }) return
+        if (proxyTransformer != null) {
+            pendingAutomaticScrubProxy = true
+            recordPlaybackDiagnostic("SCRUB_PROXY_AUTO_DEFER reason=$reason activeGeneration=$proxyGenerationId")
+            return
+        }
+
+        proxyQueue.clear()
+        videoClipManager.clips.filter { !it.isImage }
+            .distinctBy { previewProxyFile(it, 540, 30).name }
+            .forEach { clip ->
+                val cached = previewProxyFile(clip, 540, 30)
+                if (!cached.isFile || cached.length() < 1024L) {
+                    cached.delete()
+                    proxyQueue.addLast(clip)
+                }
+            }
+
+        if (proxyQueue.isEmpty()) {
+            recordPlaybackDiagnostic("SCRUB_PROXY_AUTO_READY reason=$reason clips=${videoClipManager.clips.count { !it.isImage }}")
+            return
+        }
+
+        proxyTargetQuality = 540
+        proxyTargetFps = 30
+        proxyGeneratingScrubPass = true
+        proxyGenerationIsAutomatic = true
+        proxyCompletedCount = 0
+        proxyFailedCount = 0
+        proxyGenerationId++
+        recordPlaybackDiagnostic(
+            "SCRUB_PROXY_AUTO_START reason=$reason queued=${proxyQueue.size} quality=540 fps=30"
+        )
+        startNextPreviewProxy()
+    }
+
     private fun startNextPreviewProxy() {
         if (proxyQueue.isEmpty()) {
             // Tahap kedua membuat proxy ringan khusus decoder scrubbing.
@@ -4306,12 +4356,24 @@ class MainActivity : AppCompatActivity() {
             proxyProgressBar = null
             proxyProgressText = null
             proxyGeneratingScrubPass = false
-            val position = currentTimelinePosition()
-            refreshEditedPreview(position)
-            showMessage(
-                if (proxyFailedCount == 0) "Proxy preview dan scrubbing selesai dibuat."
-                else "Sebagian proxy gagal. Klip tersebut tetap memakai video asli."
-            )
+            val wasAutomatic = proxyGenerationIsAutomatic
+            proxyGenerationIsAutomatic = false
+            if (wasAutomatic) {
+                recordPlaybackDiagnostic(
+                    "SCRUB_PROXY_AUTO_FINISHED completed=$proxyCompletedCount failed=$proxyFailedCount"
+                )
+            } else {
+                val position = currentTimelinePosition()
+                refreshEditedPreview(position)
+                showMessage(
+                    if (proxyFailedCount == 0) "Proxy preview dan scrubbing selesai dibuat."
+                    else "Sebagian proxy gagal. Klip tersebut tetap memakai video asli."
+                )
+            }
+            if (pendingAutomaticScrubProxy) {
+                pendingAutomaticScrubProxy = false
+                handler.post { ensureScrubProxiesInBackground("deferred-import") }
+            }
             return
         }
 
