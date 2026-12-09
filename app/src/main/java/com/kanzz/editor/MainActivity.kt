@@ -4434,11 +4434,17 @@ class MainActivity : AppCompatActivity() {
         proxyCompletedCount = 0
         proxyFailedCount = 0
         proxyGenerationId++
-        proxyAutoPaused = true
+        // Mulai transcoding sekarang. Sebelumnya queue hanya dijadwalkan ulang
+        // melalui ensureScrubProxiesInBackground(), sehingga tidak pernah
+        // mencapai startNextPreviewProxy() dan tidak menghasilkan file proxy.
+        proxyAutoPaused = false
+        proxyAutoResumeRunnable?.let { handler.removeCallbacks(it) }
+        proxyAutoResumeRunnable = null
         recordPlaybackDiagnostic(
             "SCRUB_PROXY_AUTO_QUEUED reason=$reason queued=${proxyQueue.size} quality=540 fps=30"
         )
-        scheduleAutomaticScrubProxyResume(reason)
+        recordPlaybackDiagnostic("SCRUB_PROXY_AUTO_START reason=$reason first=${proxyQueue.firstOrNull()?.id?.take(8)}")
+        startNextPreviewProxy()
     }
 
     private fun startNextPreviewProxy() {
@@ -5042,7 +5048,10 @@ class MainActivity : AppCompatActivity() {
         } else {
             scrubPlayer.seekTo(localMs)
         }
-        recordPlaybackDiagnostic("SCRUB_PROXY_START clip=${clip.id.take(8)} size=${proxy.length()} local=${localMs}ms dedicated=true")
+        recordPlaybackDiagnostic(
+            "SCRUB_PROXY_START clip=${clip.id.take(8)} size=${proxy.length()} " +
+                "local=${localMs}ms dedicated=true source=PROXY"
+        )
     }
 
     private fun dedicatedScrubProxyPositionInClip(): Long {
@@ -5125,7 +5134,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Mulai scrubbing dengan preview adaptif mengikuti kecepatan gerakan jari. */
     private fun beginTimelineScrubbing() {
-        pauseAutomaticScrubProxy("timeline-scrub")
+        // Jangan hentikan transcoding saat gesture dimulai. Proxy yang selesai
+        // dibuat selama pengguna menggeser timeline dapat langsung diaktifkan.
         // Sesi baru mengambil alih seluruh callback penutup/settle sesi sebelumnya.
         // Ini penting saat gesture baru dimulai tepat setelah seek presisi.
         handler.removeCallbacks(scrubFinishRunnable)
@@ -5270,6 +5280,21 @@ class MainActivity : AppCompatActivity() {
         val inputDistance = kotlin.math.abs(target - lastScrubInputPositionMs)
         val timelineSpeed = inputDistance.toFloat() / inputElapsed.toFloat()
         pendingScrubPositionMs = target
+
+        // Cek ulang ketersediaan chunk pada setiap perubahan posisi. Jika
+        // transcoding selesai di tengah gesture, pindahkan PlayerView ke decoder
+        // proxy tanpa menunggu pengguna melepas jari atau memulai gesture baru.
+        if (!dedicatedScrubProxyActive && isTimelineScrubbing) {
+            startDedicatedScrubProxy(target)
+            if (dedicatedScrubProxyActive) {
+                recordPlaybackDiagnostic(
+                    "SCRUB_PREVIEW_SOURCE source=PROXY handoffDuringGesture=true target=${target}ms"
+                )
+            }
+        }
+        if (!dedicatedScrubProxyActive && isTimelineScrubbing) {
+            recordPlaybackDiagnostic("SCRUB_PREVIEW_SOURCE source=ORIGINAL target=${target}ms")
+        }
         requestScrubPreviewFrame(target)
 
         if (!isTimelineScrubbing || scrubFinishing) {
