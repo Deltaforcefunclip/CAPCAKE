@@ -101,7 +101,11 @@ private data class ExportSourceProfile(
     }
 }
 
-private data class ActionCutReference(val id: String, val name: String, val bitmap: Bitmap, val sourceTimeMs: Long?)
+private data class ActionCutReference(
+    val id: String, val name: String, val bitmap: Bitmap, val sourceTimeMs: Long?,
+    val roiLeft: Float = 0f, val roiTop: Float = 0f,
+    val roiRight: Float = 1f, val roiBottom: Float = 1f
+)
 
 private data class ExportTextSnapshot(
     val startTimeMs: Long,
@@ -1506,7 +1510,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     contentResolver.openInputStream(uri)?.use { stream ->
                         val bitmap = BitmapFactory.decodeStream(stream)
-                        if (bitmap != null) showActionCutCropDialog(bitmap, null)
+                        if (bitmap != null) showActionCutCropDialog(bitmap, null, useSelectionAsRoi = false)
                         else showMessage("Gambar tidak dapat dibaca.")
                     } ?: showMessage("Tidak dapat membuka gambar referensi.")
                 } catch (error: Exception) {
@@ -6424,7 +6428,7 @@ class MainActivity : AppCompatActivity() {
                 setImageBitmap(ref.bitmap); scaleType = ImageView.ScaleType.CENTER_CROP; clipToOutline = true
             }, LinearLayout.LayoutParams(dp(44), dp(44)))
             row.addView(TextView(this).apply {
-                text = ref.name + (if (ref.sourceTimeMs != null) " • Preview " + formatActionCutTime(ref.sourceTimeMs) else " • Impor")
+                text = ref.name + (if (ref.sourceTimeMs != null) " • Preview " + formatActionCutTime(ref.sourceTimeMs) + " • ROI khusus" else " • Impor • seluruh frame")
                 textSize = 11f; setTextColor(Color.WHITE)
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
             row.addView(TextView(this).apply {
@@ -6450,7 +6454,7 @@ class MainActivity : AppCompatActivity() {
 
         section("AREA PENCARIAN")
         root.addView(TextView(this).apply {
-            text = "Seluruh frame video. Crop gambar referensi untuk fokus pada ikon atau objek tertentu."
+            text = "Setiap target dari preview memakai ROI sesuai kotak yang dipilih. Target dari galeri memakai seluruh frame karena posisi objek tidak diketahui."
             textSize = 10f; setTextColor(Color.LTGRAY)
         })
         section("JARAK POTONG DI SEKITAR KEJADIAN")
@@ -6567,7 +6571,7 @@ class MainActivity : AppCompatActivity() {
         }
         val clips = videoClipManager.clips.map { it.copy() }.filter { !it.isImage }
         if (clips.isEmpty()) { showMessage("Tidak ada video di timeline utama."); return }
-        val templates = actionCutReferences.map { ActionCutTemplate(it.id, it.name, it.bitmap) }
+        val templates = actionCutReferences.map { ActionCutTemplate(it.id, it.name, it.bitmap, it.roiLeft, it.roiTop, it.roiRight, it.roiBottom) }
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         actionCutCancelFlag = cancelled; actionCutRunning = true
         // Simpan posisi visual lalu hentikan seluruh sesi editor, termasuk callback
@@ -6779,10 +6783,10 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val time = if (::timelineController.isInitialized) timelineController.positionMs else currentTimelinePosition()
-        showActionCutCropDialog(bitmap.copy(Bitmap.Config.ARGB_8888, false), time)
+        showActionCutCropDialog(bitmap.copy(Bitmap.Config.ARGB_8888, false), time, useSelectionAsRoi = true)
     }
 
-    private fun showActionCutCropDialog(source: Bitmap, sourceTimeMs: Long?) {
+    private fun showActionCutCropDialog(source: Bitmap, sourceTimeMs: Long?, useSelectionAsRoi: Boolean) {
         class CropSelector(context: Context, private val image: Bitmap) : View(context) {
             val selected = RectF()
             private val imageRect = RectF()
@@ -6837,6 +6841,15 @@ class MainActivity : AppCompatActivity() {
                 }
                 return true
             }
+            fun normalizedSelection(): RectF {
+                if (selected.isEmpty || !useSelectionAsRoi) return RectF(0f, 0f, 1f, 1f)
+                return RectF(
+                    ((selected.left - imageRect.left) / imageRect.width()).coerceIn(0f, 1f),
+                    ((selected.top - imageRect.top) / imageRect.height()).coerceIn(0f, 1f),
+                    ((selected.right - imageRect.left) / imageRect.width()).coerceIn(0f, 1f),
+                    ((selected.bottom - imageRect.top) / imageRect.height()).coerceIn(0f, 1f)
+                )
+            }
             fun croppedBitmap(): Bitmap {
                 if (selected.isEmpty) return image.copy(Bitmap.Config.ARGB_8888, false)
                 val sx = image.width / imageRect.width(); val sy = image.height / imageRect.height()
@@ -6852,7 +6865,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(4)); setBackgroundColor(Color.rgb(18, 18, 18))
             addView(selector, LinearLayout.LayoutParams(-1, 0, 1f))
             addView(TextView(this@MainActivity).apply {
-                text = "Pilih bagian penting, misalnya ikon kill atau bentuk senjata. Jika tidak dipotong, seluruh gambar digunakan."
+                text = if (useSelectionAsRoi) "Pada frame preview, pilih kotak lokasi objek. Kotak ini menjadi ROI sekaligus gambar referensi target." else "Pilih bagian penting pada gambar referensi. Karena lokasi target belum ditentukan dari preview, pencarian memakai seluruh frame."
                 textSize = 10f; setTextColor(Color.LTGRAY); setPadding(dp(4), dp(8), dp(4), dp(6))
             })
         }
@@ -6862,8 +6875,10 @@ class MainActivity : AppCompatActivity() {
             cropDialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).apply {
                 setTextColor(green)
                 setOnClickListener {
-                    val cropped = selector.croppedBitmap(); cropDialog.dismiss()
-                    showActionCutReferenceNameDialog(cropped, sourceTimeMs)
+                    val cropped = selector.croppedBitmap()
+                    val roi = selector.normalizedSelection()
+                    cropDialog.dismiss()
+                    showActionCutReferenceNameDialog(cropped, sourceTimeMs, roi)
                 }
             }
             cropDialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.LTGRAY)
@@ -6874,7 +6889,7 @@ class MainActivity : AppCompatActivity() {
         cropDialog.show()
     }
 
-    private fun showActionCutReferenceNameDialog(bitmap: Bitmap, sourceTimeMs: Long?) {
+    private fun showActionCutReferenceNameDialog(bitmap: Bitmap, sourceTimeMs: Long?, roi: RectF = RectF(0f, 0f, 1f, 1f)) {
         val input = EditText(this).apply {
             hint = "Contoh: BASOKA / KILL / HEADSHOT"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
             setSingleLine(true); setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -6889,7 +6904,7 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(green)
                 setOnClickListener {
                     val name = input.text.toString().trim().ifBlank { "TARGET ${actionCutReferences.size + 1}" }
-                    actionCutReferences.add(ActionCutReference(java.util.UUID.randomUUID().toString(), name, bitmap, sourceTimeMs))
+                    actionCutReferences.add(ActionCutReference(java.util.UUID.randomUUID().toString(), name, bitmap, sourceTimeMs, roi.left, roi.top, roi.right, roi.bottom))
                     actionCutDetections.clear(); actionCutSelectedMatchKeys.clear()
                     dialog.dismiss(); showActionCutPopup()
                 }
