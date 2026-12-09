@@ -34,7 +34,7 @@ internal object AudioEffectReferenceLibrary {
         return result
     }
 
-    fun import(context: Context, uri: Uri, displayName: String): Asset {
+    fun addFromUri(context: Context, uri: Uri, displayName: String): Asset {
         val dir = directory(context)
         val id = UUID.randomUUID().toString()
         val extension = displayName.substringAfterLast('.', "m4a")
