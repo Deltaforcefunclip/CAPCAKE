@@ -4359,6 +4359,11 @@ class MainActivity : AppCompatActivity() {
             }
 
         if (proxyQueue.isEmpty()) {
+            proxyAutoPaused = false
+            proxyGenerationIsAutomatic = false
+            proxyGeneratingScrubPass = false
+            proxyAutoResumeRunnable?.let { handler.removeCallbacks(it) }
+            proxyAutoResumeRunnable = null
             recordPlaybackDiagnostic("SCRUB_PROXY_AUTO_READY reason=$reason clips=${videoClipManager.clips.count { !it.isImage }}")
             return
         }
