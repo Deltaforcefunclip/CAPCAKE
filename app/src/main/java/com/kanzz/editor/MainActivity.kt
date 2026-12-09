@@ -4960,6 +4960,7 @@ class MainActivity : AppCompatActivity() {
         val proxyChunk = scrubProxyChunkAt(clip, positionMs)
         val proxy = previewProxyFile(proxyChunk, 540, 30)
             .takeIf { it.exists() && it.length() >= 1024L } ?: run {
+                if (dedicatedScrubProxyActive) stopDedicatedScrubProxy()
                 recordPlaybackDiagnostic(
                     "SCRUB_PROXY_CHUNK_UNAVAILABLE clip=${clip.id.take(8)} " +
                         "chunkStart=${proxyChunk.sourceStartMs - clip.sourceStartMs}ms"
