@@ -7420,21 +7420,48 @@ class MainActivity : AppCompatActivity() {
 
         autoCutWorker = autoCutExecutor.submit {
             try {
-                val uris = videos.map { it.sourceUri }.distinct()
-                val matches = linkedMapOf<String, List<AudioEffectReferenceMatcher.Match>>()
-                uris.forEachIndexed { index, uri ->
+                // Gabungkan rentang sumber yang benar-benar dipakai klip timeline.
+                // Bagian media yang sudah ter-trim tidak ikut didekode atau dipindai.
+                val rangesByUri = videos.groupBy { it.sourceUri }.mapValues { (_, clips) ->
+                    val sorted = clips.map { clip ->
+                        clip.sourceStartMs.coerceAtLeast(0L) to
+                            (clip.sourceStartMs + clip.durationMs).coerceAtLeast(clip.sourceStartMs + 1L)
+                    }.sortedBy { it.first }
+                    val merged = mutableListOf<Pair<Long, Long>>()
+                    sorted.forEach { range ->
+                        val previous = merged.lastOrNull()
+                        if (previous != null && range.first <= previous.second) {
+                            merged[merged.lastIndex] = previous.first to maxOf(previous.second, range.second)
+                        } else merged.add(range)
+                    }
+                    merged
+                }
+                val scanTasks = rangesByUri.entries.flatMap { (uri, ranges) ->
+                    ranges.map { range -> Triple(uri, range.first, range.second) }
+                }
+                val matches = linkedMapOf<String, MutableList<AudioEffectReferenceMatcher.Match>>()
+                scanTasks.forEachIndexed { taskIndex, task ->
                     if (cancelled.get()) throw InterruptedException("Dibatalkan")
-                    matches[uri] = AudioEffectReferenceMatcher.findMatches(this, uri, references, 55, cancelled) { p ->
-                        val total = if (p < 12) p.coerceIn(0, 11) else
-                            (12f + ((index + (p - 12).coerceAtLeast(0) / 88f) / uris.size) * 88f)
-                                .toInt().coerceIn(12, 99)
+                    val (uri, rangeStart, rangeEnd) = task
+                    val found = AudioEffectReferenceMatcher.findMatches(
+                        this, uri, references, 55, cancelled, rangeStart, rangeEnd
+                    ) { p ->
+                        val total = if (p < 12) {
+                            (taskIndex * 100 / scanTasks.size + p * 12 / 100 / scanTasks.size)
+                                .coerceIn(0, 99)
+                        } else {
+                            (12 + (taskIndex * 88 / scanTasks.size) +
+                                (p - 12).coerceAtLeast(0) * 88 / 100 / scanTasks.size)
+                                .coerceIn(12, 99)
+                        }
                         handler.post {
                             if (autoCutRunning && dialog.isShowing && !isFinishing && !isDestroyed) {
                                 bar.progress = total; percent.text = "$total%"
-                                status.text = "Mencari audio effect • ${index + 1}/${uris.size}"
+                                status.text = "Memindai bagian timeline • ${taskIndex + 1}/${scanTasks.size}"
                             }
                         }
                     }
+                    matches.getOrPut(uri) { mutableListOf() }.addAll(found)
                 }
                 if (cancelled.get()) throw InterruptedException("Dibatalkan")
 
