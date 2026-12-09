@@ -66,7 +66,8 @@ object ActionCutTemplateScanner {
         val id: String,
         val name: String,
         val gray: Mat,
-        val source: ActionCutTemplate
+        val source: ActionCutTemplate,
+        val isSmallTarget: Boolean
     ) {
         fun release() = gray.release()
     }
@@ -102,6 +103,19 @@ object ActionCutTemplateScanner {
         }
     }
 
+    private fun isSmallHudTarget(source: ActionCutTemplate): Boolean {
+        val w = (source.roiRight - source.roiLeft).coerceIn(0f, 1f)
+        val h = (source.roiBottom - source.roiTop).coerceIn(0f, 1f)
+        val roiArea = w * h
+        val isFullFrame = source.roiLeft <= 0.01f && source.roiTop <= 0.01f &&
+            source.roiRight >= 0.99f && source.roiBottom >= 0.99f
+        return if (isFullFrame) {
+            source.bitmap.width <= 96 && source.bitmap.height <= 96
+        } else {
+            roiArea < 0.04f
+        }
+    }
+
     fun scanClip(
         context: Context,
         clip: VideoClip,
@@ -132,7 +146,8 @@ object ActionCutTemplateScanner {
             val duration = (end - start).coerceAtLeast(1L)
             val interval = samplingIntervalMs.coerceIn(150, 1500).toLong()
 
-            val (scanWidth, scanHeight) = normalizedFrameDimensions(retriever)
+            val hasSmallTarget = prepared.any { it.isSmallTarget }
+            val (scanWidth, scanHeight) = normalizedFrameDimensions(retriever, hasSmallTarget)
 
             // Pastikan referensi yang diambil dari preview memang cocok dengan frame sumber.
             prepared.forEach { template ->
@@ -147,7 +162,7 @@ object ActionCutTemplateScanner {
                     try {
                         val gray = bitmapToGray(calibrationFrame)
                         try {
-                            val (roi, _) = extractPaddedRoi(gray, template.source)
+                            val (roi, _) = extractPaddedRoi(gray, template)
                             try {
                                 val calibration = findBest(roi, template)
                                 if (calibration.width <= 0 || calibration.height <= 0 ||
@@ -187,7 +202,7 @@ object ActionCutTemplateScanner {
                         try {
                             prepared.forEach { template ->
                                 if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
-                                val (roiGray, offset) = extractPaddedRoi(frameGray, template.source)
+                                val (roiGray, offset) = extractPaddedRoi(frameGray, template)
                                 try {
                                     val best = findBest(roiGray, template)
                                     if (best.score >= threshold && best.width > 0 && best.height > 0) {
@@ -307,7 +322,8 @@ object ActionCutTemplateScanner {
     }
 
     private fun normalizedFrameDimensions(
-        retriever: MediaMetadataRetriever
+        retriever: MediaMetadataRetriever,
+        hasSmallTarget: Boolean
     ): Pair<Int, Int> {
         var width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
             ?.toIntOrNull()?.coerceAtLeast(1) ?: 1280
@@ -321,8 +337,9 @@ object ActionCutTemplateScanner {
             height = swap
         }
         val maxSide = max(width, height)
-        if (maxSide > 960) {
-            val scale = 960f / maxSide.toFloat()
+        val limit = if (hasSmallTarget) 1920 else 960
+        if (maxSide > limit) {
+            val scale = limit.toFloat() / maxSide.toFloat()
             width = (width * scale).toInt().coerceAtLeast(64)
             height = (height * scale).toInt().coerceAtLeast(64)
         }
@@ -331,15 +348,16 @@ object ActionCutTemplateScanner {
 
     private fun extractPaddedRoi(
         frameGray: Mat,
-        source: ActionCutTemplate,
-        marginRatio: Float = 0.08f
+        template: PreparedTemplate
     ): Pair<Mat, Pair<Int, Int>> {
+        val source = template.source
         val cols = frameGray.cols()
         val rows = frameGray.rows()
         val isFullFrame = source.roiLeft <= 0.01f &&
             source.roiTop <= 0.01f &&
             source.roiRight >= 0.99f &&
             source.roiBottom >= 0.99f
+        val marginRatio = if (template.isSmallTarget) 0.04f else 0.08f
         val padX = if (isFullFrame) 0f else marginRatio
         val padY = if (isFullFrame) 0f else marginRatio
 
@@ -381,7 +399,7 @@ object ActionCutTemplateScanner {
                     try {
                         val gray = bitmapToGray(frame)
                         try {
-                            val (roiGray, offset) = extractPaddedRoi(gray, template.source)
+                            val (roiGray, offset) = extractPaddedRoi(gray, template)
                             try {
                                 val candidate = findBest(roiGray, template)
                                 if (candidate.score > bestRefined.score &&
@@ -429,7 +447,13 @@ object ActionCutTemplateScanner {
         try {
             Utils.bitmapToMat(source.bitmap, rgba)
             Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
-            return PreparedTemplate(source.id, source.name, gray.clone(), source)
+            return PreparedTemplate(
+                source.id,
+                source.name,
+                gray.clone(),
+                source,
+                isSmallHudTarget(source)
+            )
         } finally {
             rgba.release()
             gray.release()
@@ -455,10 +479,15 @@ object ActionCutTemplateScanner {
         var best = Candidate(-1f)
         if (template.gray.empty() || frameGray.empty()) return best
 
-        val scales = floatArrayOf(0.35f, 0.48f, 0.62f, 0.78f, 0.95f, 1.15f, 1.4f, 1.7f, 2.0f)
+        val scales = if (template.isSmallTarget) {
+            floatArrayOf(0.85f, 0.92f, 1.0f, 1.08f, 1.15f)
+        } else {
+            floatArrayOf(0.35f, 0.48f, 0.62f, 0.78f, 0.95f, 1.15f, 1.4f, 1.7f, 2.0f)
+        }
+        val minDim = if (template.isSmallTarget) 4 else 6
         scales.forEach { scale ->
-            val width = (template.gray.cols() * scale).toInt().coerceAtLeast(6)
-            val height = (template.gray.rows() * scale).toInt().coerceAtLeast(6)
+            val width = (template.gray.cols() * scale).toInt().coerceAtLeast(minDim)
+            val height = (template.gray.rows() * scale).toInt().coerceAtLeast(minDim)
             if (width > frameGray.cols() || height > frameGray.rows()) return@forEach
 
             val resized = Mat()
