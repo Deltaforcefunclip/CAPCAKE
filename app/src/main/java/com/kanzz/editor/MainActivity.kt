@@ -7491,7 +7491,7 @@ class MainActivity : AppCompatActivity() {
                         dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null; autoCutWorker = null
                         showMessage("Tidak ditemukan audio effect yang cocok. Timeline tidak diubah.")
                     }
-                    return@execute
+                    return@submit
                 }
                 val transitions = videoClipManager.transitions.mapNotNull { old ->
                     val left = lastId[old.leftClipId] ?: return@mapNotNull null
