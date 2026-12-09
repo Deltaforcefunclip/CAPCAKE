@@ -6400,7 +6400,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { action() }
         }
         root.addView(TextView(this).apply {
-            text = "Cari gambar target pada video, pilih kejadian yang ingin dipertahankan, lalu terapkan potongan ke timeline."
+            text = "Scan gambar target lalu potong otomatis. Hasil potongan tetap bisa di-trim manual di timeline."
             textSize = 11f; setTextColor(Color.LTGRAY)
         })
         section("GAMBAR REFERENSI")
@@ -6503,34 +6503,20 @@ class MainActivity : AppCompatActivity() {
             })
         } else {
             results.addView(TextView(this).apply {
-                text = actionCutDetections.size.toString() + " kejadian ditemukan • pilih yang ingin dipertahankan"
+                text = actionCutDetections.size.toString() + " titik kejadian terdeteksi. Semua akan dipotong otomatis."
                 textSize = 10f; setTextColor(Color.LTGRAY)
             })
             actionCutDetections.forEach { match ->
-                val key = match.clipId + "|" + match.targetId + "|" + match.sourceTimeMs
-                results.addView(CheckBox(this).apply {
+                results.addView(TextView(this).apply {
                     text = match.targetName + " • " + formatActionCutTime(match.sourceTimeMs) + " • " + match.score + "%"
-                    textSize = 11f; setTextColor(Color.WHITE)
-                    buttonTintList = android.content.res.ColorStateList.valueOf(green)
-                    isChecked = actionCutSelectedMatchKeys.contains(key)
-                    setOnCheckedChangeListener { _, checked ->
-                        if (checked) actionCutSelectedMatchKeys.add(key) else actionCutSelectedMatchKeys.remove(key)
-                    }
+                    textSize = 11f; setTextColor(Color.WHITE); setPadding(dp(2), dp(3), dp(2), dp(3))
                 })
             }
         }
         root.addView(ScrollView(this).apply { addView(results) }, LinearLayout.LayoutParams(-1, dp(140)))
-        val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        actionRow.addView(button("MULAI SCAN") {
+        root.addView(button("TERAPKAN CUT  •  SCAN + POTONG OTOMATIS") {
             dialog?.dismiss(); startActionCutScan()
-        }, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(4) })
-        val apply = button("TERAPKAN CUT") {
-            dialog?.dismiss(); applyActionCutSelection(actionCutBeforeMs.toLong(), actionCutAfterMs.toLong())
-        }
-        apply.isEnabled = actionCutDetections.isNotEmpty() && actionCutSelectedMatchKeys.isNotEmpty()
-        apply.alpha = if (apply.isEnabled) 1f else 0.35f
-        actionRow.addView(apply, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(4) })
-        root.addView(actionRow, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        }, LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(8) })
 
         dialog = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("ACTION CUT")
             .setView(ScrollView(this).apply { isFillViewport = true; addView(root) })
@@ -6601,8 +6587,21 @@ class MainActivity : AppCompatActivity() {
                 if (cancelled.get()) throw InterruptedException("Dibatalkan")
                 handler.post {
                     progressDialog.dismiss(); actionCutRunning = false; actionCutCancelFlag = null
+                    // Kelompokkan frame berdekatan dari target yang sama dan pilih skor tertinggi.
+                    val bestMatches = matches.groupBy { it.clipId + "|" + it.targetId }
+                        .values.flatMap { group ->
+                            val ordered = group.sortedBy { it.sourceTimeMs }
+                            val clusters = mutableListOf<MutableList<ActionCutMatch>>()
+                            ordered.forEach { item ->
+                                val last = clusters.lastOrNull()
+                                if (last == null || item.sourceTimeMs - last.last().sourceTimeMs > 2000L) {
+                                    clusters.add(mutableListOf(item))
+                                } else last.add(item)
+                            }
+                            clusters.mapNotNull { cluster -> cluster.maxByOrNull { it.score } }
+                        }
                     actionCutDetections.clear()
-                    actionCutDetections.addAll(matches.sortedBy { match ->
+                    actionCutDetections.addAll(bestMatches.sortedBy { match ->
                         val clip = clips.firstOrNull { it.id == match.clipId }
                         (clip?.timelineStartMs ?: 0L) + ((match.sourceTimeMs - (clip?.sourceStartMs ?: 0L)) /
                             (clip?.speed ?: 1f)).toLong()
@@ -6611,9 +6610,14 @@ class MainActivity : AppCompatActivity() {
                     actionCutDetections.forEach { match ->
                         actionCutSelectedMatchKeys.add(match.clipId + "|" + match.targetId + "|" + match.sourceTimeMs)
                     }
-                    showMessage(if (matches.isEmpty()) "Tidak ditemukan kecocokan. Crop referensi lebih rapat atau sesuaikan kepekaan."
-                        else "ACTION CUT SCAN : " + matches.size + " kejadian ditemukan.")
-                    showActionCutPopup()
+                    if (actionCutDetections.isEmpty()) {
+                        showActionCutPopup()
+                        handler.postDelayed({
+                            if (!isFinishing && !isDestroyed) showMessage("Tidak ditemukan kecocokan. Coba crop referensi lebih rapat atau turunkan kepekaan deteksi.")
+                        }, 350L)
+                    } else {
+                        applyActionCutSelection(actionCutBeforeMs.toLong(), actionCutAfterMs.toLong())
+                    }
                 }
             } catch (error: Exception) {
                 val wasCancelled = cancelled.get() || error is InterruptedException
