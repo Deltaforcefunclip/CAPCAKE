@@ -5,7 +5,6 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import org.opencv.android.OpenCVLoader
-import org.opencv.calib3d.Calib3d
 import org.opencv.core.Core
 import org.opencv.core.Mat
 import org.opencv.core.MatOfDMatch
@@ -126,7 +125,7 @@ object ActionCutTemplateScanner {
                         val frameKeypoints = MatOfKeyPoint()
                         val frameDescriptors = Mat()
                         try {
-                            orb.detectAndCompute(frameGray, Mat(), frameKeypoints, frameDescriptors)
+                            orb.detect(frameGray, frameKeypoints)\n                            orb.compute(frameGray, frameKeypoints, frameDescriptors)
                             prepared.forEach { template ->
                                 if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
                                 val best = findBest(
@@ -202,7 +201,7 @@ object ActionCutTemplateScanner {
                 resized.copyTo(gray)
                 resized.release()
             }
-            orb.detectAndCompute(gray, Mat(), keypoints, descriptors)
+            orb.detect(gray, keypoints)\n            orb.compute(gray, keypoints, descriptors)
             return PreparedTemplate(source.id, source.name, gray.clone(), keypoints.clone(), descriptors.clone())
         } finally {
             rgba.release()
