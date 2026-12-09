@@ -556,6 +556,7 @@ class MainActivity : AppCompatActivity() {
     private val autoCutExecutor = Executors.newSingleThreadExecutor()
     private var autoCutRunning = false
     private var autoCutCancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null
+    @Volatile private var autoCutWorker: java.util.concurrent.Future<*>? = null
 
     private var playbackListener: Player.Listener? = null
 
@@ -7393,7 +7394,8 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
             setPadding(dp(12), dp(12), dp(12), dp(8))
             setOnClickListener {
-                cancelled.set(true); text = "MEMBATALKAN..."; isEnabled = false; alpha = 0.6f
+                cancelled.set(true); autoCutWorker?.cancel(true)
+                text = "MEMBATALKAN..."; isEnabled = false; alpha = 0.6f
             }
         }
         box.addView(status)
@@ -7412,7 +7414,7 @@ class MainActivity : AppCompatActivity() {
         }
         dialog.show()
 
-        autoCutExecutor.execute {
+        autoCutWorker = autoCutExecutor.submit {
             try {
                 val uris = videos.map { it.sourceUri }.distinct()
                 val matches = linkedMapOf<String, List<AudioEffectReferenceMatcher.Match>>()
@@ -7486,7 +7488,7 @@ class MainActivity : AppCompatActivity() {
                 if (cancelled.get()) throw InterruptedException("Dibatalkan")
                 if (kept == 0) {
                     handler.post {
-                        dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null
+                        dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null; autoCutWorker = null
                         showMessage("Tidak ditemukan audio effect yang cocok. Timeline tidak diubah.")
                     }
                     return@execute
