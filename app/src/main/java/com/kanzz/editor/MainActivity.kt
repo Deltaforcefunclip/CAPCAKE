@@ -7398,7 +7398,7 @@ class MainActivity : AppCompatActivity() {
                 cancelled.set(true)
                 autoCutWorker?.cancel(true)
                 text = "MEMBATALKAN..."; isEnabled = false; alpha = 0.6f
-                if (::progressDialog.isInitialized) progressDialog.dismiss()
+                progressDialog.dismiss()
             }
         }
         box.addView(status)
