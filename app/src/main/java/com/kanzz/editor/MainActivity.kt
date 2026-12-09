@@ -6715,9 +6715,18 @@ class MainActivity : AppCompatActivity() {
             if (clip.isImage) {
                 result.add(clip); firstIds[clip.id] = clip.id; lastIds[clip.id] = clip.id
             } else {
+                // Slider ACTION CUT memakai satuan waktu timeline. Koordinat deteksi
+                // dan batas klip berada pada waktu sumber, jadi padding harus dikonversi
+                // dengan speed agar durasi hasil tetap sesuai nilai yang dipilih.
+                val sourcePaddingBeforeMs =
+                    (beforeMs * clip.speed.coerceIn(0.25f, 4f)).toLong()
+                val sourcePaddingAfterMs =
+                    (afterMs * clip.speed.coerceIn(0.25f, 4f)).toLong()
                 val ranges = selected[clip.id].orEmpty().mapNotNull { match ->
-                    val a = (match.sourceTimeMs - beforeMs).coerceAtLeast(clip.sourceStartMs)
-                    val b = (match.sourceTimeMs + afterMs).coerceAtMost(clip.sourceStartMs + clip.durationMs)
+                    val a = (match.sourceTimeMs - sourcePaddingBeforeMs)
+                        .coerceAtLeast(clip.sourceStartMs)
+                    val b = (match.sourceTimeMs + sourcePaddingAfterMs)
+                        .coerceAtMost(clip.sourceStartMs + clip.durationMs)
                     if (b - a >= 250L) a..b else null
                 }.sortedBy { it.first }
                 val merged = mutableListOf<LongRange>()
@@ -16506,6 +16515,12 @@ class TimelineView(
             0L,
             duration.coerceAtLeast(0L)
         )
+        // TimelineView menyimpan posisi lokal, sedangkan semua track membaca
+        // posisi dari SharedTimelineController. Sinkronkan keduanya setiap kali
+        // durasi/posisi proyek berubah (termasuk saat membuat proyek baru).
+        // Jangan memanggil setPosition() di sini karena fungsi itu langsung
+        // menggeser viewport dan dapat mengganggu auto-scroll saat trim.
+        controller.positionMs = position
 
         if (width > 0 && duration > 0) {
             // Jangan reset zoom ketika undo/redo atau durasi klip berubah.
