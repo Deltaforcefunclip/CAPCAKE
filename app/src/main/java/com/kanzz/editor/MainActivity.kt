@@ -6369,6 +6369,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun formatActionCutTime(ms: Long): String = String.format(Locale.US, "%02d:%02d", ms / 60000L, (ms / 1000L) % 60L)
+
     private fun showActionCutPopup() {
         if (actionCutRunning) return
         val root = LinearLayout(this).apply {
@@ -6416,7 +6418,7 @@ class MainActivity : AppCompatActivity() {
                 setImageBitmap(ref.bitmap); scaleType = ImageView.ScaleType.CENTER_CROP; clipToOutline = true
             }, LinearLayout.LayoutParams(dp(44), dp(44)))
             row.addView(TextView(this).apply {
-                text = ref.name + (if (ref.sourceTimeMs != null) " • Preview " + formatTime(ref.sourceTimeMs) else " • Impor")
+                text = ref.name + (if (ref.sourceTimeMs != null) " • Preview " + formatActionCutTime(ref.sourceTimeMs) else " • Impor")
                 textSize = 11f; setTextColor(Color.WHITE)
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
             row.addView(TextView(this).apply {
@@ -6502,7 +6504,7 @@ class MainActivity : AppCompatActivity() {
             actionCutDetections.forEach { match ->
                 val key = match.clipId + "|" + match.targetId + "|" + match.sourceTimeMs
                 results.addView(CheckBox(this).apply {
-                    text = match.targetName + " • " + formatTime(match.sourceTimeMs) + " • " + match.score + "%"
+                    text = match.targetName + " • " + formatActionCutTime(match.sourceTimeMs) + " • " + match.score + "%"
                     textSize = 11f; setTextColor(Color.WHITE)
                     buttonTintList = android.content.res.ColorStateList.valueOf(green)
                     isChecked = actionCutSelectedMatchKeys.contains(key)
