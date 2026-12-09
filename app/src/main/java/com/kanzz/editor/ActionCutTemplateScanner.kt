@@ -125,7 +125,8 @@ object ActionCutTemplateScanner {
                         val frameKeypoints = MatOfKeyPoint()
                         val frameDescriptors = Mat()
                         try {
-                            orb.detect(frameGray, frameKeypoints)\n                            orb.compute(frameGray, frameKeypoints, frameDescriptors)
+                            orb.detect(frameGray, frameKeypoints)
+                            orb.compute(frameGray, frameKeypoints, frameDescriptors)
                             prepared.forEach { template ->
                                 if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
                                 val best = findBest(
@@ -201,7 +202,8 @@ object ActionCutTemplateScanner {
                 resized.copyTo(gray)
                 resized.release()
             }
-            orb.detect(gray, keypoints)\n            orb.compute(gray, keypoints, descriptors)
+            orb.detect(gray, keypoints)
+            orb.compute(gray, keypoints, descriptors)
             return PreparedTemplate(source.id, source.name, gray.clone(), keypoints.clone(), descriptors.clone())
         } finally {
             rgba.release()
