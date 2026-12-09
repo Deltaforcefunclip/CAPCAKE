@@ -806,6 +806,8 @@ class MainActivity : AppCompatActivity() {
     private var lastScrubInputPositionMs = 0L
     private var lastScrubInputElapsedMs = 0L
     private var scrubFrameIntervalMs = 100L
+    // Gerakan lambat mengutamakan frame akurat dan menunggu decoder selesai.
+    private var scrubSlowMode = false
     private var scrubSettleStartedAtMs = 0L
     // Ukur frame video yang benar-benar masuk ke jalur render selama gesture scrub.
     private var scrubFpsWindowStartMs = 0L
@@ -933,7 +935,8 @@ class MainActivity : AppCompatActivity() {
             if (scrubSeekInFlight) {
                 val expectedMs = dedicatedScrubExpectedFramePositionMs
                 val frameMs = presentationTimeUs / 1000L
-                if (expectedMs >= 0L && kotlin.math.abs(frameMs - expectedMs) <= 100L) {
+                val frameToleranceMs = if (scrubSlowMode) 24L else 100L
+                if (expectedMs >= 0L && kotlin.math.abs(frameMs - expectedMs) <= frameToleranceMs) {
                     handler.post {
                         if (isTimelineScrubbing && dedicatedScrubProxyActive && scrubSeekInFlight) {
                             scrubSeekInFlight = false
@@ -954,7 +957,7 @@ class MainActivity : AppCompatActivity() {
                                 // lebih cepat agar gerakan jari pelan tidak terasa tertinggal.
                                 handler.postDelayed(
                                     scrubSeekRunnable,
-                                    if (dedicatedScrubProxyActive) 12L else 24L
+                                    if (scrubSlowMode) 8L else if (dedicatedScrubProxyActive) 12L else 24L
                                 )
                             }
                         }
@@ -1055,9 +1058,10 @@ class MainActivity : AppCompatActivity() {
         if (activeScrubPlayerReady) {
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - lastScrubSeekElapsedMs
-            // Interval membatasi frekuensi permintaan. Seek terbaru boleh dikirim
-            // meskipun frame target sebelumnya belum tiba (latest-request-wins).
+            // Pada gerakan lambat, jangan menumpuk seek sebelum frame sebelumnya tiba.
+            // Mode cepat tetap latest-request-wins agar target terbaru tidak tertinggal.
             val interval = scrubFrameIntervalMs
+            if (scrubSlowMode && scrubSeekInFlight) return@Runnable
             if (elapsed < interval) {
                 scrubSeekScheduled = true
                 handler.postDelayed(scrubSeekRunnable, interval - elapsed)
@@ -5027,7 +5031,10 @@ class MainActivity : AppCompatActivity() {
         // During a gesture, a 50 ms tolerance lets the decoder use the nearest
         // sync frame. The proxy has keyframes every 100 ms, keeping preview close
         // to the requested position without always decoding forward from an older keyframe.
-        scrubPlayer.setSeekParameters(SeekParameters(50_000L, 50_000L))
+        scrubPlayer.setSeekParameters(
+            if (scrubSlowMode) SeekParameters.EXACT
+            else SeekParameters(50_000L, 50_000L)
+        )
         val localMs = scrubProxyChunkLocalPositionMs(clip, positionMs)
         if (changedClip) {
             scrubPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(proxy)), localMs)
@@ -5063,7 +5070,8 @@ class MainActivity : AppCompatActivity() {
         // Gesture preview may use the nearest sync frame; the final seek on
         // finger release remains EXACT so the settled position does not drift.
         scrubPlayer.setSeekParameters(
-            if (exact) SeekParameters.EXACT else SeekParameters(50_000L, 50_000L)
+            if (exact || scrubSlowMode) SeekParameters.EXACT
+            else SeekParameters(50_000L, 50_000L)
         )
         val localMs = scrubProxyChunkLocalPositionMs(clip, positionMs)
         if (dedicatedScrubProxyClipId != clip.id || dedicatedScrubProxyUri != proxy.absolutePath) {
@@ -5270,14 +5278,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Proxy 30 FPS: target terbaru menggantikan target lama. Sampling adaptif
-        // tidak menunggu decoder menyelesaikan setiap frame yang sudah kedaluwarsa.
-        // Sampling adaptif: saat swipe kilat cukup lompat antar-frame;
-        // ketika gerakan melambat, rapatkan sampling hingga maksimum 30 FPS.
+        // Gerakan pelan memakai seek EXACT dan satu permintaan aktif pada satu waktu.
+        // Gerakan cepat tetap latest-request-wins agar posisi terbaru tidak tertinggal.
+        scrubSlowMode = timelineSpeed < 1.5f
         scrubFrameIntervalMs = when {
             timelineSpeed >= 6f -> 60L
-            timelineSpeed >= 2f -> 36L
-            else -> 24L
+            timelineSpeed >= 1.5f -> 36L
+            else -> 50L
         }
         lastScrubInputPositionMs = target
         lastScrubInputElapsedMs = now
