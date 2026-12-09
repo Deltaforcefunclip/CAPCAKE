@@ -7317,7 +7317,7 @@ class MainActivity : AppCompatActivity() {
                         dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null
                         showMessage("Tidak ditemukan percakapan manusia. Timeline tidak diubah.")
                     }
-                    return@execute
+                    return@submit
                 }
                 val transitions = videoClipManager.transitions.mapNotNull { old ->
                     val left = lastId[old.leftClipId] ?: return@mapNotNull null
