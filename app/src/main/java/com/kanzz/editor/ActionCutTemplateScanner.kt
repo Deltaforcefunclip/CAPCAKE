@@ -47,10 +47,7 @@ object ActionCutTemplateScanner {
         val name: String,
         val gray: Mat,
         val descriptors: Mat,
-        val roiLeft: Float,
-        val roiTop: Float,
-        val roiRight: Float,
-        val roiBottom: Float
+        val source: ActionCutTemplate
     ) {
         fun release() {
             gray.release()
@@ -138,13 +135,13 @@ object ActionCutTemplateScanner {
                                 if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
                                 // Setiap target memiliki ROI sendiri. Koordinat ternormalisasi
                                 // membuat area tetap tepat pada resolusi video yang berbeda.
-                                val left = (template.roiLeft.coerceIn(0f, 1f) * frameGray.cols())
+                                val left = (template.source.roiLeft.coerceIn(0f, 1f) * frameGray.cols())
                                     .toInt().coerceIn(0, frameGray.cols() - 1)
-                                val top = (template.roiTop.coerceIn(0f, 1f) * frameGray.rows())
+                                val top = (template.source.roiTop.coerceIn(0f, 1f) * frameGray.rows())
                                     .toInt().coerceIn(0, frameGray.rows() - 1)
-                                val right = (template.roiRight.coerceIn(0f, 1f) * frameGray.cols())
+                                val right = (template.source.roiRight.coerceIn(0f, 1f) * frameGray.cols())
                                     .toInt().coerceIn(left + 1, frameGray.cols())
-                                val bottom = (template.roiBottom.coerceIn(0f, 1f) * frameGray.rows())
+                                val bottom = (template.source.roiBottom.coerceIn(0f, 1f) * frameGray.rows())
                                     .toInt().coerceIn(top + 1, frameGray.rows())
                                 val roiGray = frameGray.submat(
                                     org.opencv.core.Rect(left, top, right - left, bottom - top)
@@ -232,7 +229,7 @@ object ActionCutTemplateScanner {
             }
             orb.detect(gray, keypoints)
             orb.compute(gray, keypoints, descriptors)
-            return PreparedTemplate(source.id, source.name, gray.clone(), descriptors.clone(), source.roiLeft, source.roiTop, source.roiRight, source.roiBottom)
+            return PreparedTemplate(source.id, source.name, gray.clone(), descriptors.clone(), source)
         } finally {
             rgba.release()
             gray.release()
