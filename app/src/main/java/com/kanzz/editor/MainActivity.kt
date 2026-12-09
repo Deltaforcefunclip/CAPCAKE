@@ -730,6 +730,57 @@ class MainActivity : AppCompatActivity() {
     private var proxyCompletedCount = 0
     private var proxyFailedCount = 0
     private var proxyGenerationId = 0
+    private var proxyAutoResumeReason = "idle"
+    private var proxyAutoResumeRunnable: Runnable? = null
+    private var proxyAutoPaused = false
+    private val proxyAutoIdleDelayMs = 12_000L
+
+    private fun scheduleAutomaticScrubProxyResume(reason: String) {
+        if (!proxyGenerationIsAutomatic && !proxyAutoPaused) return
+        proxyAutoResumeReason = reason
+        proxyAutoResumeRunnable?.let { handler.removeCallbacks(it) }
+        val task = object : Runnable {
+            override fun run() {
+                if (!proxyGenerationIsAutomatic && !proxyAutoPaused) return
+                if (!::player.isInitialized || player.isPlaying || player.playWhenReady || isTimelineScrubbing) {
+                    handler.postDelayed(this, proxyAutoIdleDelayMs)
+                    return
+                }
+                if (proxyTransformer != null) return
+                proxyAutoPaused = false
+                recordPlaybackDiagnostic("SCRUB_PROXY_AUTO_RESUME reason=$proxyAutoResumeReason idleMs=$proxyAutoIdleDelayMs")
+                ensureScrubProxiesInBackground("idle-resume")
+            }
+        }
+        proxyAutoResumeRunnable = task
+        handler.postDelayed(task, proxyAutoIdleDelayMs)
+        recordPlaybackDiagnostic("SCRUB_PROXY_AUTO_RESUME_SCHEDULED reason=$reason delayMs=$proxyAutoIdleDelayMs")
+    }
+
+    private fun pauseAutomaticScrubProxy(reason: String) {
+        proxyAutoResumeRunnable?.let { handler.removeCallbacks(it) }
+        proxyAutoResumeRunnable = null
+        if (!proxyGenerationIsAutomatic) return
+        val activeTransformer = proxyTransformer
+        if (activeTransformer != null) {
+            val oldGeneration = proxyGenerationId
+            val activeClip = proxyQueue.firstOrNull()
+            val temp = activeClip?.let {
+                val target = previewProxyFile(it, proxyTargetQuality, proxyTargetFps)
+                File(target.parentFile, "${target.nameWithoutExtension}_tmp_${oldGeneration}.mp4")
+            }
+            proxyGenerationId++
+            handler.removeCallbacks(proxyProgressRunnable)
+            proxyTransformer = null
+            try { activeTransformer.cancel() } catch (_: Exception) {}
+            temp?.delete()
+            proxyAutoPaused = true
+            recordPlaybackDiagnostic("SCRUB_PROXY_AUTO_PAUSED reason=$reason clip=${activeClip?.id ?: "none"} remaining=${proxyQueue.size}")
+        } else if (proxyAutoPaused) {
+            recordPlaybackDiagnostic("SCRUB_PROXY_AUTO_STILL_PAUSED reason=$reason")
+        }
+    }
+
     private val proxyProgressRunnable = object : Runnable {
         override fun run() {
             val active = proxyTransformer ?: return
@@ -4319,10 +4370,11 @@ class MainActivity : AppCompatActivity() {
         proxyCompletedCount = 0
         proxyFailedCount = 0
         proxyGenerationId++
+        proxyAutoPaused = true
         recordPlaybackDiagnostic(
-            "SCRUB_PROXY_AUTO_START reason=$reason queued=${proxyQueue.size} quality=540 fps=30"
+            "SCRUB_PROXY_AUTO_QUEUED reason=$reason queued=${proxyQueue.size} quality=540 fps=30"
         )
-        startNextPreviewProxy()
+        scheduleAutomaticScrubProxyResume(reason)
     }
 
     private fun startNextPreviewProxy() {
@@ -4985,6 +5037,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Mulai scrubbing dengan preview adaptif mengikuti kecepatan gerakan jari. */
     private fun beginTimelineScrubbing() {
+        pauseAutomaticScrubProxy("timeline-scrub")
         // Sesi baru mengambil alih seluruh callback penutup/settle sesi sebelumnya.
         // Ini penting saat gesture baru dimulai tepat setelah seek presisi.
         handler.removeCallbacks(scrubFinishRunnable)
@@ -13219,6 +13272,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
 
+        pauseAutomaticScrubProxy("app-background")
         glTransitionPreviewSession?.suspend()
         glTransitionPreviewView?.onPause()
         setGlTransitionPreviewVisibility(false)
@@ -13229,8 +13283,23 @@ class MainActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> pauseAutomaticScrubProxy("user-interaction")
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (proxyGenerationIsAutomatic || proxyAutoPaused) {
+                    scheduleAutomaticScrubProxyResume("user-idle")
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun onResume() {
         super.onResume()
+        if (proxyGenerationIsAutomatic || proxyAutoPaused) {
+            scheduleAutomaticScrubProxyResume("app-resume")
+        }
         glTransitionPreviewView?.onResume()
         if (::player.isInitialized) {
             recordPlaybackDiagnostic("APP_ON_RESUME isPlaying=${player.isPlaying} state=${player.playbackState} position=${player.currentPosition}ms")
