@@ -733,7 +733,7 @@ class MainActivity : AppCompatActivity() {
     private var proxyAutoResumeReason = "idle"
     private var proxyAutoResumeRunnable: Runnable? = null
     private var proxyAutoPaused = false
-    private val proxyAutoIdleDelayMs = 12_000L
+    private val proxyAutoIdleDelayMs = 600L
 
     private fun scheduleAutomaticScrubProxyResume(reason: String) {
         if (!proxyGenerationIsAutomatic && !proxyAutoPaused) return
@@ -5077,7 +5077,9 @@ class MainActivity : AppCompatActivity() {
         if (dedicatedScrubProxyActive) {
             if (player.isScrubbingModeEnabled) player.setScrubbingModeEnabled(false)
         } else {
-            // Jika proxy belum tersedia, pertahankan jalur scrub Media3 sebagai fallback.
+            // Proxy belum siap: pilih sync frame terdekat selama jari bergerak.
+            // Ini mengurangi pekerjaan decoder dibanding seek EXACT pada setiap gerakan.
+            player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
             player.setScrubbingModeEnabled(true)
         }
         recordPlaybackDiagnostic(
@@ -16105,7 +16107,7 @@ class TimelineView(
                         val extracted = if (android.os.Build.VERSION.SDK_INT >= 27) {
                             retriever.getScaledFrameAtTime(
                                 request.timeMs * 1000L,
-                                MediaMetadataRetriever.OPTION_CLOSEST,
+                                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                                 thumbW, thumbH
                             )
                         } else {
