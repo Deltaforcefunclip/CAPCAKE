@@ -85,7 +85,39 @@ internal object AutoCaptionAudioInput {
         return resample(mono, rate, 16000)
     }
 
-    private fun decodeMedia(context: Context, uri: Uri, onProgress: ((Int) -> Unit)? = null): FloatArray {
+    fun read16kMonoRange(
+        context: Context, uri: Uri, startMs: Long, endMs: Long,
+        onProgress: ((Int) -> Unit)? = null
+    ): FloatArray {
+        require(startMs >= 0L && endMs > startMs) { "Rentang audio tidak valid." }
+        val resolver = context.contentResolver
+        val prefix = resolver.openInputStream(uri)?.use { stream ->
+            ByteArray(12).also { buffer ->
+                var offset = 0
+                while (offset < buffer.size) {
+                    val count = stream.read(buffer, offset, buffer.size - offset)
+                    if (count <= 0) break
+                    offset += count
+                }
+            }
+        } ?: error("Tidak bisa membuka file")
+        if (prefix.size >= 12 && String(prefix, 0, 4) == "RIFF" &&
+            String(prefix, 8, 4) == "WAVE") {
+            // WAV tetap memakai parser yang sudah teruji; hasilnya dipotong tepat
+            // pada rentang sumber yang dipakai klip.
+            val all = decodeWav(resolver, uri, onProgress)
+            val from = (startMs * 16L).coerceIn(0L, all.size.toLong()).toInt()
+            val to = (endMs * 16L).coerceIn(from.toLong(), all.size.toLong()).toInt()
+            require(to > from) { "Rentang WAV tidak memiliki sampel audio." }
+            return all.copyOfRange(from, to)
+        }
+        return decodeMedia(context, uri, startMs, endMs, onProgress)
+    }
+
+    private fun decodeMedia(
+        context: Context, uri: Uri, rangeStartMs: Long? = null, rangeEndMs: Long? = null,
+        onProgress: ((Int) -> Unit)? = null
+    ): FloatArray {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -99,6 +131,11 @@ internal object AutoCaptionAudioInput {
             }
             require(track >= 0 && format != null) { "File tidak memiliki track audio yang didukung." }
             extractor.selectTrack(track)
+            val rangeStartUs = rangeStartMs?.times(1000L)
+            val rangeEndUs = rangeEndMs?.times(1000L)
+            if (rangeStartUs != null) {
+                extractor.seekTo(rangeStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
             val mime = format.getString(MediaFormat.KEY_MIME)!!
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
@@ -124,7 +161,9 @@ internal object AutoCaptionAudioInput {
                     val inputIndex = codec.dequeueInputBuffer(if (onProgress != null) 500 else 10000)
                     if (inputIndex >= 0) {
                         val inputBuffer = codec.getInputBuffer(inputIndex)!!
-                        val size = extractor.readSampleData(inputBuffer, 0)
+                        val sampleTimeUs = extractor.sampleTime
+                        val size = if (rangeEndUs != null && sampleTimeUs >= rangeEndUs) -1
+                            else extractor.readSampleData(inputBuffer, 0)
                         if (size < 0) {
                             codec.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
@@ -182,7 +221,9 @@ internal object AutoCaptionAudioInput {
                                     if (basePts == null) firstOutputPtsUs = pts
 
                                     val currentFrames = pcm.size() / frameSize
-                                    val targetFrame = if (canUsePts) {
+                                    val targetFrame = if (rangeStartUs != null) {
+                                        ((pts - rangeStartUs) * sampleRate.toLong()) / 1_000_000L
+                                    } else if (canUsePts) {
                                         (((pts - (firstOutputPtsUs ?: pts)).coerceAtLeast(0L) *
                                             sampleRate.toLong()) / 1_000_000L)
                                     } else currentFrames.toLong()
@@ -196,10 +237,17 @@ internal object AutoCaptionAudioInput {
                                     val framesNow = pcm.size() / frameSize
                                     val overlapFrames = (framesNow.toLong() - targetFrame)
                                         .coerceAtLeast(0L).coerceAtMost(chunkFrames.toLong()).toInt()
-                                    val startByte = overlapFrames * frameSize
-                                    if (alignedSize > startByte) {
-                                        pcm.write(chunk, startByte, alignedSize - startByte)
+                                    val negativeTrimFrames = (-targetFrame).coerceAtLeast(0L)
+                                        .coerceAtMost((chunkFrames - overlapFrames).toLong()).toInt()
+                                    val startByte = (overlapFrames + negativeTrimFrames) * frameSize
+                                    var writeBytes = (alignedSize - startByte).coerceAtLeast(0)
+                                    if (rangeEndUs != null) {
+                                        val maxFrames = ((rangeEndUs - rangeStartUs!!) *
+                                            sampleRate.toLong() / 1_000_000L).coerceAtLeast(0L)
+                                        val remainingFrames = (maxFrames - framesNow).coerceAtLeast(0L).toInt()
+                                        writeBytes = minOf(writeBytes, remainingFrames * frameSize)
                                     }
+                                    if (writeBytes > 0) pcm.write(chunk, startByte, writeBytes)
                                     if (canUsePts) lastOutputPtsUs = pts
                                 }
                             }
