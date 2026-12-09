@@ -6538,7 +6538,9 @@ class MainActivity : AppCompatActivity() {
             })
             actionCutDetections.forEach { match ->
                 results.addView(TextView(this).apply {
-                    text = match.targetName + " • " + formatActionCutTime(match.sourceTimeMs) + " • " + match.score + "%"
+                    text = match.targetName + " • " + formatActionCutTime(match.sourceTimeMs) +
+                        " • " + match.score + "% • " + match.positionLabel +
+                        " • " + String.format(Locale.US, "%.1f%% × %.1f%% frame", match.widthRatio * 100f, match.heightRatio * 100f)
                     textSize = 11f; setTextColor(Color.WHITE); setPadding(dp(2), dp(3), dp(2), dp(3))
                 })
             }
