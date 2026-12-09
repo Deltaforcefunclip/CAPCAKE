@@ -130,7 +130,7 @@ object ActionCutTemplateScanner {
 
             // Nilai lebih tinggi berarti lebih peka dan lebih mudah menerima kecocokan.
             val level = sensitivity.coerceIn(0, 100)
-            val threshold = (92f - level * 0.22f).coerceIn(70f, 92f)
+            val threshold = (85f - level * 0.20f).coerceIn(65f, 85f)
             val minOrbMatches = (9f - level * 0.05f).toInt().coerceIn(4, 9)
             val start = clip.sourceStartMs.coerceAtLeast(0L)
             val end = (clip.sourceStartMs + clip.durationMs).coerceAtLeast(start)
@@ -179,35 +179,22 @@ object ActionCutTemplateScanner {
                                 val roiGray = frameGray.submat(
                                     org.opencv.core.Rect(left, top, right - left, bottom - top)
                                 )
-                                val frameKeypoints = MatOfKeyPoint()
-                                val frameDescriptors = Mat()
-                                try {
-                                    orb.detect(roiGray, frameKeypoints)
-                                    orb.compute(roiGray, frameKeypoints, frameDescriptors)
-                                    val best = findBest(
-                                        roiGray, frameDescriptors, template, matcher,
-                                        minOrbMatches
-                                    )
-                                    if (best.score >= threshold && best.width > 0 && best.height > 0) {
-                                        // findBest mengembalikan kotak relatif ROI; ubah ke koordinat frame utuh.
-                                        val boxCenterX = (left + best.x + best.width / 2f) / frameGray.cols()
-                                        val boxCenterY = (top + best.y + best.height / 2f) / frameGray.rows()
-                                        events.getValue(template.id).add(
-                                            HitSample(
-                                                time,
-                                                best.score.toInt().coerceIn(0, 100),
-                                                boxCenterX.coerceIn(0f, 1f),
-                                                boxCenterY.coerceIn(0f, 1f),
-                                                (best.width.toFloat() / frameGray.cols()).coerceIn(0f, 1f),
-                                                (best.height.toFloat() / frameGray.rows()).coerceIn(0f, 1f)
-                                            )
+                                val best = findBest(roiGray, frameDescriptors, template, matcher, minOrbMatches)
+                                if (best.score >= threshold && best.width > 0 && best.height > 0) {
+                                    val boxCenterX = (left + best.x + best.width / 2f) / frameGray.cols()
+                                    val boxCenterY = (top + best.y + best.height / 2f) / frameGray.rows()
+                                    events.getValue(template.id).add(
+                                        HitSample(
+                                            time,
+                                            best.score.toInt().coerceIn(0, 100),
+                                            boxCenterX.coerceIn(0f, 1f),
+                                            boxCenterY.coerceIn(0f, 1f),
+                                            (best.width.toFloat() / frameGray.cols()).coerceIn(0f, 1f),
+                                            (best.height.toFloat() / frameGray.rows()).coerceIn(0f, 1f)
                                         )
-                                    }
-                                } finally {
-                                    roiGray.release()
-                                    frameKeypoints.release()
-                                    frameDescriptors.release()
+                                    )
                                 }
+                                roiGray.release()
                             }
                         } finally {
                             frameGray.release()
@@ -220,6 +207,7 @@ object ActionCutTemplateScanner {
                 frameIndex++
                 progress((frameIndex * 100L / totalFrames).toInt().coerceIn(0, 100))
                 time += interval
+                if (frameIndex % 4 == 0) Thread.sleep(6L)
             }
 
             prepared.forEach { template ->
