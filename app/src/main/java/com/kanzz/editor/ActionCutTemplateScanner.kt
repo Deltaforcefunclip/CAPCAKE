@@ -17,7 +17,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 import kotlin.math.min
 
-data class ActionCutTemplate(val id: String, val name: String, val bitmap: Bitmap)
+data class ActionCutTemplate(
+    val id: String,
+    val name: String,
+    val bitmap: Bitmap,
+    val roiLeft: Float = 0f,
+    val roiTop: Float = 0f,
+    val roiRight: Float = 1f,
+    val roiBottom: Float = 1f
+)
 data class ActionCutMatch(
     val clipId: String,
     val targetId: String,
@@ -121,27 +129,44 @@ object ActionCutTemplateScanner {
                     }
                     try {
                         val frameGray = bitmapToGray(scaled)
-                        val frameKeypoints = MatOfKeyPoint()
-                        val frameDescriptors = Mat()
                         try {
-                            orb.detect(frameGray, frameKeypoints)
-                            orb.compute(frameGray, frameKeypoints, frameDescriptors)
                             prepared.forEach { template ->
                                 if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
-                                val best = findBest(
-                                    frameGray, frameDescriptors, template, matcher,
-                                    minOrbMatches
+                                // Setiap target memiliki ROI sendiri. Koordinat ternormalisasi
+                                // membuat area tetap tepat pada resolusi video yang berbeda.
+                                val left = (template.roiLeft.coerceIn(0f, 1f) * frameGray.cols())
+                                    .toInt().coerceIn(0, frameGray.cols() - 1)
+                                val top = (template.roiTop.coerceIn(0f, 1f) * frameGray.rows())
+                                    .toInt().coerceIn(0, frameGray.rows() - 1)
+                                val right = (template.roiRight.coerceIn(0f, 1f) * frameGray.cols())
+                                    .toInt().coerceIn(left + 1, frameGray.cols())
+                                val bottom = (template.roiBottom.coerceIn(0f, 1f) * frameGray.rows())
+                                    .toInt().coerceIn(top + 1, frameGray.rows())
+                                val roiGray = frameGray.submat(
+                                    org.opencv.core.Rect(left, top, right - left, bottom - top)
                                 )
-                                if (best.score >= threshold) {
-                                    events.getValue(template.id).add(
-                                        time to best.score.toInt().coerceIn(0, 100)
+                                val frameKeypoints = MatOfKeyPoint()
+                                val frameDescriptors = Mat()
+                                try {
+                                    orb.detect(roiGray, frameKeypoints)
+                                    orb.compute(roiGray, frameKeypoints, frameDescriptors)
+                                    val best = findBest(
+                                        roiGray, frameDescriptors, template, matcher,
+                                        minOrbMatches
                                     )
+                                    if (best.score >= threshold) {
+                                        events.getValue(template.id).add(
+                                            time to best.score.toInt().coerceIn(0, 100)
+                                        )
+                                    }
+                                } finally {
+                                    roiGray.release()
+                                    frameKeypoints.release()
+                                    frameDescriptors.release()
                                 }
                             }
                         } finally {
                             frameGray.release()
-                            frameKeypoints.release()
-                            frameDescriptors.release()
                         }
                     } finally {
                         scaled.recycle()
