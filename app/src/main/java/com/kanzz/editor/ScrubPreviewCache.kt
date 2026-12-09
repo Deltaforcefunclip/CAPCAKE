@@ -249,7 +249,7 @@ class ScrubPreviewCache(context: Context) {
             val targetHeight = (height * scale).roundToInt().coerceAtLeast(1)
             val extracted = retriever.getScaledFrameAtTime(
                 request.timeMs * 1_000L,
-                MediaMetadataRetriever.OPTION_CLOSEST,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
                 targetWidth,
                 targetHeight
             ) ?: return null
