@@ -38,12 +38,10 @@ object ActionCutTemplateScanner {
         val id: String,
         val name: String,
         val gray: Mat,
-        val keypoints: MatOfKeyPoint,
         val descriptors: Mat
     ) {
         fun release() {
             gray.release()
-            keypoints.release()
             descriptors.release()
         }
     }
@@ -204,7 +202,7 @@ object ActionCutTemplateScanner {
             }
             orb.detect(gray, keypoints)
             orb.compute(gray, keypoints, descriptors)
-            return PreparedTemplate(source.id, source.name, gray.clone(), keypoints.clone(), descriptors.clone())
+            return PreparedTemplate(source.id, source.name, gray.clone(), descriptors.clone())
         } finally {
             rgba.release()
             gray.release()
