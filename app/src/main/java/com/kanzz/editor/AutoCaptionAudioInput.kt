@@ -35,7 +35,7 @@ internal object AutoCaptionAudioInput {
             String(prefix, 8, 4) == "WAVE") {
             decodeWav(resolver, uri, onProgress)
         } else {
-            decodeMedia(context, uri, onProgress)
+            decodeMedia(context, uri, onProgress = onProgress)
         }
     }
 
