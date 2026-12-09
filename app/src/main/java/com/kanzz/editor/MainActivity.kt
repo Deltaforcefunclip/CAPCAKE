@@ -5191,8 +5191,27 @@ class MainActivity : AppCompatActivity() {
      */
     private fun requestScrubPreviewFrame(positionMs: Long) {
         val imageView = scrubPreviewImageView ?: return
-        // Tetap tampilkan frame cache sebagai preview sementara meskipun proxy aktif.
-        // Frame decoder yang sesuai akan mengambil alih setelah tersedia.
+
+        // Proxy adalah satu-satunya sumber gambar ketika decoder proxy aktif.
+        // Batalkan callback cache yang mungkin masih berjalan agar bitmap lama
+        // tidak muncul kembali di atas frame proxy beberapa milidetik kemudian.
+        if (dedicatedScrubProxyActive) {
+            val hadCacheOverlay = imageView.visibility == View.VISIBLE ||
+                lastScrubPreviewRequestKey != null
+            scrubPreviewRequestId++
+            lastScrubPreviewRequestKey = null
+            lastScrubPreviewClipId = null
+            imageView.setImageDrawable(null)
+            imageView.visibility = View.GONE
+            if (hadCacheOverlay) {
+                recordPlaybackDiagnostic(
+                    "SCRUB_CACHE_SUPPRESSED source=PROXY target=${positionMs}ms"
+                )
+            }
+            return
+        }
+
+        // Cache hanya menjadi fallback ketika decoder proxy belum aktif.
         val clip = videoClipManager.clips.firstOrNull {
             positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
         }
