@@ -1266,6 +1266,28 @@ class MainActivity : AppCompatActivity() {
     // VIDEO PICKER
     // =====================================
 
+    private val importAudioEffectReference =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                try {
+                    contentResolver.takePersistableUriPermission(
+                        uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                } catch (_: Exception) {}
+                autoCutExecutor.execute {
+                    try {
+                        val name = queryDisplayName(uri)
+                        AudioEffectReferenceLibrary.import(this, uri, name)
+                        handler.post {
+                            if (!isFinishing && !isDestroyed) showAutoCutPopup()
+                        }
+                    } catch (error: Exception) {
+                        handler.post { showMessage("Impor audio effect gagal: ${error.localizedMessage}") }
+                    }
+                }
+            }
+        }
+
     private val importAutoCaptionModel =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
@@ -6960,17 +6982,28 @@ class MainActivity : AppCompatActivity() {
             showMessage("Tidak ada clip video di timeline utama untuk dianalisis.")
             return
         }
-        val content = LinearLayout(this).apply {
+
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(8), dp(18), dp(8))
+            setPadding(dp(16), dp(8), dp(16), dp(8))
             setBackgroundColor(Color.rgb(18, 18, 18))
         }
-        // Slider bertanda: -200 ms memangkas tepi segmen, 0 ms tanpa padding,
-        // +200 ms mempertahankan tambahan sebelum dan sesudah ucapan.
-        var toleranceMs = 0
-        var sensitivity = 55
-        fun addSlider(title: String, description: String, maxValue: Int, initial: Int,
-                      valueText: (Int) -> String, changed: (Int) -> Unit) {
+        val tabs = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        val pages = FrameLayout(this)
+        val speechPage = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val effectPage = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        var activePage = 0
+
+        fun addSlider(parent: LinearLayout, title: String, description: String,
+                      maxValue: Int, initial: Int, valueText: (Int) -> String,
+                      changed: (Int) -> Unit) {
             val heading = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -6983,12 +7016,12 @@ class MainActivity : AppCompatActivity() {
                 text = valueText(initial); textSize = 12f; setTextColor(green)
             }
             heading.addView(value)
-            content.addView(heading)
-            content.addView(TextView(this).apply {
+            parent.addView(heading)
+            parent.addView(TextView(this).apply {
                 text = description; textSize = 10f; setTextColor(Color.LTGRAY)
                 setPadding(0, dp(3), 0, 0)
             })
-            content.addView(SeekBar(this).apply {
+            parent.addView(SeekBar(this).apply {
                 max = maxValue; progress = initial
                 progressTintList = android.content.res.ColorStateList.valueOf(green)
                 thumbTintList = android.content.res.ColorStateList.valueOf(green)
@@ -7001,18 +7034,114 @@ class MainActivity : AppCompatActivity() {
                 })
             }, LinearLayout.LayoutParams(-1, dp(42)))
         }
-        addSlider("JARAK SEBELUM / SESUDAH BICARA",
-            "-200 ms memangkas • NORMAL 0 ms • +200 ms menambah bagian sebelum/sesudah.", 400, 200,
-            { p -> val ms = p - 200; if (ms > 0) "+$ms ms" else "$ms ms" }) {
-                toleranceMs = it - 200
+
+        var toleranceMs = 0
+        var speechSensitivity = 55
+        addSlider(speechPage, "JARAK SEBELUM / SESUDAH BICARA",
+            "-200 ms memangkas • NORMAL 0 ms • +200 ms menambah bagian sebelum/sesudah.",
+            400, 200, { p -> val ms = p - 200; if (ms > 0) "+$ms ms" else "$ms ms" }
+        ) { toleranceMs = it - 200 }
+        addSlider(speechPage, "KEPEKAAN DETEKSI",
+            "Semakin tinggi, semakin mudah percakapan terdeteksi.",
+            100, speechSensitivity, { "$it%" }) { speechSensitivity = it }
+
+        val assetList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun refreshAssets() {
+            assetList.removeAllViews()
+            val assets = AudioEffectReferenceLibrary.list(this)
+            if (assets.isEmpty()) {
+                assetList.addView(TextView(this).apply {
+                    text = "Belum ada audio referensi. Tambahkan suara kill, tembakan, ledakan, atau efek game."
+                    textSize = 11f; setTextColor(Color.LTGRAY); setPadding(0, dp(8), 0, dp(8))
+                })
+            } else assets.forEach { asset ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(8), dp(5), dp(4), dp(5))
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        setColor(Color.rgb(31, 31, 31)); cornerRadius = dp(7).toFloat()
+                    }
+                }
+                val checked = CheckBox(this).apply {
+                    text = asset.name; textSize = 12f; setTextColor(Color.WHITE)
+                    buttonTintList = android.content.res.ColorStateList.valueOf(green)
+                    isChecked = true; tag = asset.id
+                }
+                row.addView(checked, LinearLayout.LayoutParams(0, -2, 1f))
+                val remove = TextView(this).apply {
+                    text = "✕"; textSize = 16f; setTextColor(Color.LTGRAY)
+                    setPadding(dp(12), dp(5), dp(8), dp(5))
+                    setOnClickListener {
+                        AudioEffectReferenceLibrary.delete(this@MainActivity, asset.id)
+                        refreshAssets()
+                    }
+                }
+                row.addView(remove)
+                assetList.addView(row, LinearLayout.LayoutParams(-1, -2).apply {
+                    bottomMargin = dp(5)
+                })
             }
-        addSlider("KEPEKAAN DETEKSI",
-            "Semakin tinggi, semakin mudah percakapan terdeteksi.", 100, sensitivity,
-            { "$it%" }) { sensitivity = it }
+        }
+        val addAudio = TextView(this).apply {
+            text = "+ TAMBAH AUDIO REFERENSI"
+            gravity = Gravity.CENTER; textSize = 12f; typeface = Typeface.DEFAULT_BOLD
+            setTextColor(green); setPadding(dp(10), dp(12), dp(10), dp(12))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(30, 42, 37)); setStroke(dp(1), green)
+                cornerRadius = dp(8).toFloat()
+            }
+            setOnClickListener {
+                importAudioEffectReference.launch(arrayOf("audio/*", "application/octet-stream"))
+            }
+        }
+        effectPage.addView(TextView(this).apply {
+            text = "PILIH SUARA YANG AKAN DICARI"
+            textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+        })
+        effectPage.addView(TextView(this).apply {
+            text = "Audio tersimpan sebagai aset aplikasi dan tetap tersedia meskipun proyek dihapus. Pilih beberapa referensi sekaligus."
+            textSize = 10f; setTextColor(Color.LTGRAY); setPadding(0, dp(4), 0, dp(8))
+        })
+        effectPage.addView(addAudio, LinearLayout.LayoutParams(-1, -2).apply {
+            bottomMargin = dp(10)
+        })
+        effectPage.addView(assetList)
+        refreshAssets()
+
+        pages.addView(speechPage, FrameLayout.LayoutParams(-1, -2))
+        pages.addView(effectPage, FrameLayout.LayoutParams(-1, -2))
+        effectPage.visibility = View.GONE
+
+        fun selectTab(index: Int) {
+            activePage = index
+            speechPage.visibility = if (index == 0) View.VISIBLE else View.GONE
+            effectPage.visibility = if (index == 1) View.VISIBLE else View.GONE
+            for (i in 0 until tabs.childCount) {
+                val button = tabs.getChildAt(i) as TextView
+                button.setTextColor(if (i == index) green else Color.LTGRAY)
+                button.background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(if (i == index) Color.rgb(34, 48, 41) else Color.rgb(25, 25, 25))
+                    cornerRadius = dp(7).toFloat()
+                    if (i == index) setStroke(dp(1), green)
+                }
+            }
+        }
+        listOf("UCAPAN KATA", "AUDIO EFFECT").forEachIndexed { index, title ->
+            tabs.addView(TextView(this).apply {
+                text = title; gravity = Gravity.CENTER; textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD; setPadding(dp(8), dp(12), dp(8), dp(12))
+                setOnClickListener { selectTab(index) }
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply {
+                if (index == 0) rightMargin = dp(6) else leftMargin = dp(6)
+            })
+        }
+        root.addView(tabs)
+        root.addView(pages)
 
         val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("AUTO CUT").setView(content)
-            .setNegativeButton("BATAL", null).setPositiveButton("CUT NOW", null).create()
+            .setTitle("AUTO CUT").setView(root)
+            .setNegativeButton("TUTUP", null).setPositiveButton("CUT NOW", null).create()
         dialog.setOnShowListener {
             dialog.window?.setBackgroundDrawable(android.graphics.drawable.GradientDrawable().apply {
                 setColor(Color.rgb(18, 18, 18)); setStroke(dp(1), Color.rgb(55, 55, 55))
@@ -7022,10 +7151,23 @@ class MainActivity : AppCompatActivity() {
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)?.apply {
                 setTextColor(green)
                 setOnClickListener {
-                    if (autoCutLayerClipCount() > 0) {
-                        dialog.dismiss(); showMessage("AUTO CUT dibatalkan karena terdapat clip di layer.")
+                    if (activePage == 0) {
+                        dialog.dismiss()
+                        startAutoCut(toleranceMs.toLong(), speechSensitivity)
                     } else {
-                        dialog.dismiss(); startAutoCut(toleranceMs.toLong(), sensitivity)
+                        val selectedIds = (0 until assetList.childCount).mapNotNull { index ->
+                            val row = assetList.getChildAt(index) as? LinearLayout ?: return@mapNotNull null
+                            val check = row.getChildAt(0) as? CheckBox ?: return@mapNotNull null
+                            if (check.isChecked) check.tag as? String else null
+                        }.toSet()
+                        val selected = AudioEffectReferenceLibrary.list(this@MainActivity)
+                            .filter { it.id in selectedIds }
+                        if (selected.isEmpty()) {
+                            showMessage("Pilih atau tambahkan minimal satu audio referensi.")
+                        } else {
+                            dialog.dismiss()
+                            showMessage("Audio effect siap: ${selected.size} referensi. Mesin pencocokan terpisah sudah disiapkan; tahap pemindaian dan penerapan cut akan diaktifkan berikutnya.")
+                        }
                     }
                 }
             }
@@ -7033,6 +7175,7 @@ class MainActivity : AppCompatActivity() {
                 android.view.WindowManager.LayoutParams.WRAP_CONTENT)
         }
         dialog.show()
+        selectTab(0)
     }
 
     private fun startAutoCut(toleranceMs: Long, sensitivity: Int) {
