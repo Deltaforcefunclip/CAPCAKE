@@ -111,6 +111,7 @@ internal object AutoCaptionAudioInput {
             var idleLoops = 0
 
             while (!outputDone) {
+                checkDecodeInterrupted()
                 if (!inputDone) {
                     val inputIndex = codec.dequeueInputBuffer(10000)
                     if (inputIndex >= 0) {
@@ -216,6 +217,7 @@ internal object AutoCaptionAudioInput {
         val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
         val mono = FloatArray(frames)
         for (frame in 0 until frames) {
+            if ((frame and 0x3fff) == 0) checkDecodeInterrupted()
             var sum = 0f
             for (channel in 0 until channels) {
                 val position = frame * frameSize + channel * bytesPerSample
@@ -231,6 +233,10 @@ internal object AutoCaptionAudioInput {
         return resample(mono, rate, 16000)
     }
 
+    private fun checkDecodeInterrupted() {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("Dekode audio dibatalkan.")
+    }
+
     private fun resample(input: FloatArray, sourceRate: Int, targetRate: Int): FloatArray {
         require(input.isNotEmpty()) { "Audio kosong." }
         require(sourceRate > 0) { "Sample rate audio tidak valid." }
@@ -243,6 +249,7 @@ internal object AutoCaptionAudioInput {
         val cutoff = minOf(1.0, targetRate.toDouble() / sourceRate) * 0.94
         val radius = 12
         return FloatArray(outputSize) { index ->
+            if ((index and 0x3fff) == 0) checkDecodeInterrupted()
             val sourcePosition = index.toDouble() * sourceRate / targetRate
             val center = floor(sourcePosition).toInt()
             var weighted = 0.0
