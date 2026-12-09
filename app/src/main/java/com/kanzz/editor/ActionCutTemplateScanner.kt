@@ -293,68 +293,51 @@ object ActionCutTemplateScanner {
         matcher: BFMatcher,
         minOrbMatches: Int
     ): Candidate {
+        // Penting: jangan lagi membandingkan skor ORB dengan skor korelasi template.
+        // Skor ORB sebelumnya bisa menjadi kandidat tertinggi tanpa bounding box,
+        // lalu kandidat valid dari template matching ikut terbuang pada pemeriksaan ukuran.
+        // Untuk ACTION CUT, hanya kandidat yang memiliki kotak hasil pencocokan nyata
+        // yang boleh menentukan hasil deteksi.
         var best = Candidate(-1f)
+        if (template.gray.empty() || frameGray.empty()) return best
 
-        // ORB feature matching: ratio test rejects ambiguous descriptor pairs.
-        if (!template.descriptors.empty() && !frameDescriptors.empty() &&
-            template.descriptors.rows() >= 4 && frameDescriptors.rows() >= 4
-        ) {
-            val neighbors = ArrayList<MatOfDMatch>()
+        val scales = floatArrayOf(0.35f, 0.48f, 0.62f, 0.78f, 0.95f, 1.15f, 1.4f, 1.7f, 2.0f)
+        scales.forEach { scale ->
+            val width = (template.gray.cols() * scale).toInt().coerceAtLeast(6)
+            val height = (template.gray.rows() * scale).toInt().coerceAtLeast(6)
+            if (width > frameGray.cols() || height > frameGray.rows()) return@forEach
+            val resized = Mat()
+            val result = Mat()
             try {
-                matcher.knnMatch(template.descriptors, frameDescriptors, neighbors, 2)
-                var goodCount = 0
-                var distanceSum = 0.0
-                neighbors.forEach { pair ->
-                    val matches = pair.toArray()
-                    if (matches.size >= 2 && matches[0].distance < matches[1].distance * 0.78f) {
-                        goodCount++
-                        distanceSum += matches[0].distance.toDouble()
-                    }
+                Imgproc.resize(
+                    template.gray, resized,
+                    org.opencv.core.Size(width.toDouble(), height.toDouble()),
+                    0.0, 0.0,
+                    if (scale < 1f) Imgproc.INTER_AREA else Imgproc.INTER_CUBIC
+                )
+                Imgproc.matchTemplate(frameGray, resized, result, Imgproc.TM_CCOEFF_NORMED)
+                var extrema = Core.minMaxLoc(result)
+                var score = (extrema.maxVal * 100.0).toFloat().coerceIn(-100f, 100f)
+
+                // Simbol HUD yang warnanya relatif rata kadang tidak cocok dengan CCOEFF.
+                // CCORR dipakai sebagai fallback pada skala yang sama.
+                if (score < 0f || score.isNaN()) {
+                    Imgproc.matchTemplate(frameGray, resized, result, Imgproc.TM_CCORR_NORMED)
+                    extrema = Core.minMaxLoc(result)
+                    score = (extrema.maxVal * 100.0).toFloat().coerceIn(-100f, 100f)
                 }
-                if (goodCount >= minOrbMatches) {
-                    val averageDistance = distanceSum / goodCount.coerceAtLeast(1)
-                    val countScore = (goodCount * 100f / (minOrbMatches * 1.8f)).coerceAtMost(100f)
-                    val qualityScore = (100.0 - averageDistance * 1.35).toFloat().coerceIn(0f, 100f)
-                    val orbScore = countScore * 0.62f + qualityScore * 0.38f
-                    if (orbScore > best.score) best = Candidate(orbScore)
+                if (score > best.score) {
+                    best = Candidate(
+                        score,
+                        extrema.maxLoc.x.toInt(),
+                        extrema.maxLoc.y.toInt(),
+                        width,
+                        height
+                    )
                 }
             } finally {
-                neighbors.forEach { it.release() }
-            }
-        }
-
-        // Multi-scale fallback: catches clean HUD symbols that have too few keypoints for ORB.
-        if (!template.gray.empty()) {
-            val scales = floatArrayOf(0.35f, 0.48f, 0.62f, 0.78f, 0.95f, 1.15f, 1.4f, 1.7f, 2.0f)
-            scales.forEach { scale ->
-                val width = (template.gray.cols() * scale).toInt().coerceAtLeast(6)
-                val height = (template.gray.rows() * scale).toInt().coerceAtLeast(6)
-                if (width >= frameGray.cols() || height >= frameGray.rows()) return@forEach
-                val resized = Mat()
-                val result = Mat()
-                try {
-                    Imgproc.resize(
-                        template.gray, resized,
-                        org.opencv.core.Size(width.toDouble(), height.toDouble()),
-                        0.0, 0.0,
-                        if (scale < 1f) Imgproc.INTER_AREA else Imgproc.INTER_CUBIC
-                    )
-                    Imgproc.matchTemplate(frameGray, resized, result, Imgproc.TM_CCOEFF_NORMED)
-                    val extrema = Core.minMaxLoc(result)
-                    val score = (extrema.maxVal * 100.0).toFloat().coerceIn(-100f, 100f)
-                    if (score > best.score) {
-                        best = Candidate(
-                            score,
-                            extrema.maxLoc.x.toInt(),
-                            extrema.maxLoc.y.toInt(),
-                            width,
-                            height
-                        )
-                    }
-                } finally {
-                    resized.release()
-                    result.release()
-                }
+                resized.release()
+                result.release()
             }
         }
         return best
