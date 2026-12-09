@@ -61,6 +61,8 @@ dependencies {
     implementation("androidx.media3:media3-transformer:1.12.0-beta01")
     implementation("androidx.media3:media3-effect:1.12.0-beta01")
     implementation("org.tensorflow:tensorflow-lite:2.17.0")
+    // OpenCV native vision engine for ACTION CUT feature matching.
+    implementation("org.opencv:opencv:4.10.0")
 
     // Offline Indonesian Whisper; model weights are downloaded/imported separately, not bundled in APK.
     implementation("com.github.k2-fsa:sherpa-onnx:v2.0.1") {
