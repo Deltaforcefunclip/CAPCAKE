@@ -228,23 +228,25 @@ internal object AutoCaptionAudioInput {
                                             sampleRate.toLong()) / 1_000_000L)
                                     } else currentFrames.toLong()
 
-                                    if (targetFrame > currentFrames) {
-                                        val gapFrames = (targetFrame - currentFrames).coerceAtMost(
-                                            sampleRate.toLong() * 30L
-                                        ).toInt()
+                                    val framesNow = pcm.size() / frameSize
+                                    // Buang sampel sebelum batas awal rentang dan overlap PTS,
+                                    // lalu tulis hanya bagian yang masih berada di dalam rentang.
+                                    val chunkOffset = maxOf(
+                                        (framesNow.toLong() - targetFrame).coerceAtLeast(0L),
+                                        (-targetFrame).coerceAtLeast(0L)
+                                    ).coerceAtMost(chunkFrames.toLong()).toInt()
+                                    val writeStartFrame = targetFrame + chunkOffset
+                                    if (writeStartFrame > framesNow) {
+                                        val gapFrames = (writeStartFrame - framesNow)
+                                            .coerceAtMost(sampleRate.toLong() * 30L).toInt()
                                         if (gapFrames > 0) pcm.write(ByteArray(gapFrames * frameSize))
                                     }
-                                    val framesNow = pcm.size() / frameSize
-                                    val overlapFrames = (framesNow.toLong() - targetFrame)
-                                        .coerceAtLeast(0L).coerceAtMost(chunkFrames.toLong()).toInt()
-                                    val negativeTrimFrames = (-targetFrame).coerceAtLeast(0L)
-                                        .coerceAtMost((chunkFrames - overlapFrames).toLong()).toInt()
-                                    val startByte = (overlapFrames + negativeTrimFrames) * frameSize
+                                    val startByte = chunkOffset * frameSize
                                     var writeBytes = (alignedSize - startByte).coerceAtLeast(0)
                                     if (rangeEndUs != null) {
                                         val maxFrames = ((rangeEndUs - rangeStartUs!!) *
                                             sampleRate.toLong() / 1_000_000L).coerceAtLeast(0L)
-                                        val remainingFrames = (maxFrames - framesNow).coerceAtLeast(0L).toInt()
+                                        val remainingFrames = (maxFrames - writeStartFrame).coerceAtLeast(0L).toInt()
                                         writeBytes = minOf(writeBytes, remainingFrames * frameSize)
                                     }
                                     if (writeBytes > 0) pcm.write(chunk, startByte, writeBytes)
