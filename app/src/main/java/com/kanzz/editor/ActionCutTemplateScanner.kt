@@ -66,10 +66,16 @@ object ActionCutTemplateScanner {
         val id: String,
         val name: String,
         val gray: Mat,
+        val edge: Mat,
+        val edgeMask: Mat,
         val source: ActionCutTemplate,
         val isSmallTarget: Boolean
     ) {
-        fun release() = gray.release()
+        fun release() {
+            gray.release()
+            edge.release()
+            edgeMask.release()
+        }
     }
 
     private data class Candidate(
@@ -447,10 +453,22 @@ object ActionCutTemplateScanner {
         try {
             Utils.bitmapToMat(source.bitmap, rgba)
             Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
+            val preparedGray = gray.clone()
+            val edge = Mat()
+            val edgeMask = Mat()
+            // Garis objek lebih tahan terhadap perubahan warna dan pencahayaan.
+            Imgproc.Canny(preparedGray, edge, 45.0, 130.0)
+            // Mask hanya memberi bobot pada struktur/tepi yang tampak di referensi.
+            // Dilasi tipis memberi toleransi terhadap pergeseran dan teks kecil yang menutup garis.
+            Imgproc.dilate(edge, edgeMask, Imgproc.getStructuringElement(
+                Imgproc.MORPH_RECT, Size(3.0, 3.0)
+            ))
             return PreparedTemplate(
                 source.id,
                 source.name,
-                gray.clone(),
+                preparedGray,
+                edge,
+                edgeMask,
                 source,
                 isSmallHudTarget(source)
             )
@@ -479,6 +497,9 @@ object ActionCutTemplateScanner {
         var best = Candidate(-1f)
         if (template.gray.empty() || frameGray.empty()) return best
 
+        // Edge map dipakai sebagai jalur tambahan saat warna/brightness berubah.
+        val frameEdges = Mat()
+        Imgproc.Canny(frameGray, frameEdges, 45.0, 130.0)
         val scales = if (template.isSmallTarget) {
             floatArrayOf(0.85f, 0.92f, 1.0f, 1.08f, 1.15f)
         } else {
@@ -491,39 +512,64 @@ object ActionCutTemplateScanner {
             if (width > frameGray.cols() || height > frameGray.rows()) return@forEach
 
             val resized = Mat()
-            val result = Mat()
+            val grayResult = Mat()
+            val resizedEdges = Mat()
+            val resizedMask = Mat()
+            val edgeResult = Mat()
             try {
+                val targetSize = Size(width.toDouble(), height.toDouble())
                 Imgproc.resize(
-                    template.gray,
-                    resized,
-                    Size(width.toDouble(), height.toDouble()),
-                    0.0,
-                    0.0,
+                    template.gray, resized, targetSize, 0.0, 0.0,
                     if (scale < 1f) Imgproc.INTER_AREA else Imgproc.INTER_CUBIC
                 )
-                Imgproc.matchTemplate(frameGray, resized, result, Imgproc.TM_CCOEFF_NORMED)
-                var extrema = Core.minMaxLoc(result)
-                var score = (extrema.maxVal * 100.0).toFloat().coerceIn(-100f, 100f)
-
-                if (score < 0f || score.isNaN()) {
-                    Imgproc.matchTemplate(frameGray, resized, result, Imgproc.TM_CCORR_NORMED)
-                    extrema = Core.minMaxLoc(result)
-                    score = (extrema.maxVal * 100.0).toFloat().coerceIn(-100f, 100f)
+                Imgproc.matchTemplate(frameGray, resized, grayResult, Imgproc.TM_CCOEFF_NORMED)
+                var grayExtrema = Core.minMaxLoc(grayResult)
+                var grayScore = (grayExtrema.maxVal * 100.0).toFloat().coerceIn(-100f, 100f)
+                if (grayScore < 0f || grayScore.isNaN()) {
+                    Imgproc.matchTemplate(frameGray, resized, grayResult, Imgproc.TM_CCORR_NORMED)
+                    grayExtrema = Core.minMaxLoc(grayResult)
+                    grayScore = (grayExtrema.maxVal * 100.0).toFloat().coerceIn(-100f, 100f)
                 }
-                if (score > best.score) {
+
+                var selectedScore = grayScore
+                var selectedLoc = grayExtrema.maxLoc
+                if (!template.edge.empty() && Core.countNonZero(template.edge) >= 4) {
+                    Imgproc.resize(template.edge, resizedEdges, targetSize, 0.0, 0.0, Imgproc.INTER_NEAREST)
+                    Imgproc.resize(template.edgeMask, resizedMask, targetSize, 0.0, 0.0, Imgproc.INTER_NEAREST)
+                    Imgproc.matchTemplate(
+                        frameEdges, resizedEdges, edgeResult,
+                        Imgproc.TM_CCORR_NORMED, resizedMask
+                    )
+                    val edgeExtrema = Core.minMaxLoc(edgeResult)
+                    val edgeScore = (edgeExtrema.maxVal * 100.0).toFloat().coerceIn(0f, 100f)
+                    // Gabungkan tekstur grayscale dengan bentuk/tepi; edge membantu saat
+                    // warna berubah atau sebagian garis tertutup teks kecil.
+                    val combinedGray = grayScore.coerceAtLeast(0f)
+                    val combined = combinedGray * 0.55f + edgeScore * 0.45f
+                    if (combined > selectedScore) {
+                        selectedScore = combined
+                        selectedLoc = edgeExtrema.maxLoc
+                    }
+                }
+
+                if (selectedScore > best.score) {
                     best = Candidate(
-                        score,
-                        extrema.maxLoc.x.toInt(),
-                        extrema.maxLoc.y.toInt(),
+                        selectedScore,
+                        selectedLoc.x.toInt(),
+                        selectedLoc.y.toInt(),
                         width,
                         height
                     )
                 }
             } finally {
                 resized.release()
-                result.release()
+                grayResult.release()
+                resizedEdges.release()
+                resizedMask.release()
+                edgeResult.release()
             }
         }
+        frameEdges.release()
         return best
     }
 }
