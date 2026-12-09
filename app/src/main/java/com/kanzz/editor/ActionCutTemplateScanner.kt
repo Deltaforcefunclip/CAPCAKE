@@ -31,8 +31,27 @@ data class ActionCutMatch(
     val targetId: String,
     val targetName: String,
     val sourceTimeMs: Long,
-    val score: Int
-)
+    val score: Int,
+    val centerX: Float = 0.5f,
+    val centerY: Float = 0.5f,
+    val widthRatio: Float = 0f,
+    val heightRatio: Float = 0f
+) {
+    val positionLabel: String get() {
+        val horizontal = when {
+            centerX < 0.34f -> "kiri"
+            centerX > 0.67f -> "kanan"
+            else -> "tengah"
+        }
+        val vertical = when {
+            centerY < 0.34f -> "atas"
+            centerY > 0.67f -> "bawah"
+            else -> "tengah"
+        }
+        return if (vertical == "tengah") horizontal.replaceFirstChar { it.uppercase() }
+        else "$vertical-$horizontal"
+    }
+}
 
 /**
  * ACTION CUT visual engine:
@@ -55,7 +74,21 @@ object ActionCutTemplateScanner {
         }
     }
 
-    private data class Candidate(val score: Float)
+    private data class Candidate(
+        val score: Float,
+        val x: Int = 0,
+        val y: Int = 0,
+        val width: Int = 0,
+        val height: Int = 0
+    )
+    private data class HitSample(
+        val timeMs: Long,
+        val score: Int,
+        val centerX: Float,
+        val centerY: Float,
+        val widthRatio: Float,
+        val heightRatio: Float
+    )
 
     @Volatile private var openCvReady = false
 
@@ -103,9 +136,13 @@ object ActionCutTemplateScanner {
             val end = (clip.sourceStartMs + clip.durationMs).coerceAtLeast(start)
             val duration = (end - start).coerceAtLeast(1L)
             val interval = samplingIntervalMs.coerceIn(150, 1500).toLong()
-            val frameWidth = 480
-            val frameHeight = 270
-            val events = prepared.associate { it.id to mutableListOf<Pair<Long, Int>>() }
+            // Decode pada resolusi sumber (bukan 480x270) agar detail HUD kecil tidak hilang.
+            // Resolusi asli juga menjadi dasar koordinat posisi hasil deteksi.
+            val metadataWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull()?.coerceAtLeast(1) ?: 1920
+            val metadataHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull()?.coerceAtLeast(1) ?: 1080
+            val events = prepared.associate { it.id to mutableListOf<HitSample>() }
 
             var time = start
             var frameIndex = 0
@@ -116,20 +153,16 @@ object ActionCutTemplateScanner {
                     retriever.getScaledFrameAtTime(
                         time * 1000L,
                         MediaMetadataRetriever.OPTION_CLOSEST,
-                        frameWidth,
-                        frameHeight
+                        metadataWidth,
+                        metadataHeight
                     )
                 } else {
                     retriever.getFrameAtTime(time * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
                 }
 
                 if (frame != null) {
-                    val scaled = if (frame.width <= frameWidth && frame.height <= frameHeight) frame
-                    else Bitmap.createScaledBitmap(frame, frameWidth, frameHeight, true).also {
-                        if (it !== frame) frame.recycle()
-                    }
                     try {
-                        val frameGray = bitmapToGray(scaled)
+                        val frameGray = bitmapToGray(frame)
                         try {
                             prepared.forEach { template ->
                                 if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
@@ -155,9 +188,19 @@ object ActionCutTemplateScanner {
                                         roiGray, frameDescriptors, template, matcher,
                                         minOrbMatches
                                     )
-                                    if (best.score >= threshold) {
+                                    if (best.score >= threshold && best.width > 0 && best.height > 0) {
+                                        // findBest mengembalikan kotak relatif ROI; ubah ke koordinat frame utuh.
+                                        val boxCenterX = (left + best.x + best.width / 2f) / frameGray.cols()
+                                        val boxCenterY = (top + best.y + best.height / 2f) / frameGray.rows()
                                         events.getValue(template.id).add(
-                                            time to best.score.toInt().coerceIn(0, 100)
+                                            HitSample(
+                                                time,
+                                                best.score.toInt().coerceIn(0, 100),
+                                                boxCenterX.coerceIn(0f, 1f),
+                                                boxCenterY.coerceIn(0f, 1f),
+                                                (best.width.toFloat() / frameGray.cols()).coerceIn(0f, 1f),
+                                                (best.height.toFloat() / frameGray.rows()).coerceIn(0f, 1f)
+                                            )
                                         )
                                     }
                                 } finally {
@@ -170,7 +213,7 @@ object ActionCutTemplateScanner {
                             frameGray.release()
                         }
                     } finally {
-                        scaled.recycle()
+                        frame.recycle()
                     }
                 }
 
@@ -183,21 +226,26 @@ object ActionCutTemplateScanner {
                 val samples = events.getValue(template.id)
                 if (samples.isEmpty()) return@forEach
                 // Hits close together represent one appearance; retain the strongest frame.
-                var bestTime = samples.first().first
-                var bestScore = samples.first().second
-                var lastTime = bestTime
-                for (sample in samples.drop(1)) {
-                    if (sample.first - lastTime > maxOf(900L, interval + 350L)) {
-                        found.add(ActionCutMatch(clip.id, template.id, template.name, bestTime, bestScore))
-                        bestTime = sample.first
-                        bestScore = sample.second
-                    } else if (sample.second > bestScore) {
-                        bestTime = sample.first
-                        bestScore = sample.second
-                    }
-                    lastTime = sample.first
+                var best = samples.first()
+                var lastTime = best.timeMs
+                fun addBest(hit: HitSample) {
+                    found.add(
+                        ActionCutMatch(
+                            clip.id, template.id, template.name, hit.timeMs, hit.score,
+                            hit.centerX, hit.centerY, hit.widthRatio, hit.heightRatio
+                        )
+                    )
                 }
-                found.add(ActionCutMatch(clip.id, template.id, template.name, bestTime, bestScore))
+                for (sample in samples.drop(1)) {
+                    if (sample.timeMs - lastTime > maxOf(900L, interval + 350L)) {
+                        addBest(best)
+                        best = sample
+                    } else if (sample.score > best.score) {
+                        best = sample
+                    }
+                    lastTime = sample.timeMs
+                }
+                addBest(best)
             }
         } finally {
             prepared.forEach { runCatching { it.release() } }
@@ -217,16 +265,7 @@ object ActionCutTemplateScanner {
         try {
             Utils.bitmapToMat(source.bitmap, rgba)
             Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
-            // Keep template dimensions manageable while preserving enough visual detail.
-            val longest = max(gray.cols(), gray.rows())
-            if (longest > 240) {
-                val resized = Mat()
-                val scale = 240.0 / longest.toDouble()
-                Imgproc.resize(gray, resized, org.opencv.core.Size(), scale, scale, Imgproc.INTER_AREA)
-                gray.release()
-                resized.copyTo(gray)
-                resized.release()
-            }
+            // Jangan perkecil referensi: objek HUD kecil harus tetap memiliki detail piksel asli.
             orb.detect(gray, keypoints)
             orb.compute(gray, keypoints, descriptors)
             return PreparedTemplate(source.id, source.name, gray.clone(), descriptors.clone(), source)
@@ -303,7 +342,15 @@ object ActionCutTemplateScanner {
                     Imgproc.matchTemplate(frameGray, resized, result, Imgproc.TM_CCOEFF_NORMED)
                     val extrema = Core.minMaxLoc(result)
                     val score = (extrema.maxVal * 100.0).toFloat().coerceIn(-100f, 100f)
-                    if (score > best.score) best = Candidate(score)
+                    if (score > best.score) {
+                        best = Candidate(
+                            score,
+                            extrema.maxLoc.x.toInt(),
+                            extrema.maxLoc.y.toInt(),
+                            width,
+                            height
+                        )
+                    }
                 } finally {
                     resized.release()
                     result.release()
