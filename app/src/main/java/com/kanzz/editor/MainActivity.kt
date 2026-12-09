@@ -6343,6 +6343,208 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showActionCutPopup() {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(12), dp(18), dp(10))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(18, 18, 18))
+                setStroke(dp(1), Color.rgb(55, 55, 55))
+                cornerRadius = dp(14).toFloat()
+            }
+        }
+
+        fun sectionTitle(label: String) {
+            root.addView(TextView(this).apply {
+                text = label
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(green)
+                setPadding(0, dp(12), 0, dp(6))
+            })
+        }
+
+        root.addView(TextView(this).apply {
+            text = "Cari kejadian gameplay dari gambar referensi, lalu tentukan bagian video yang akan dipertahankan."
+            textSize = 11f
+            setTextColor(Color.LTGRAY)
+            setPadding(0, 0, 0, dp(8))
+        })
+
+        sectionTitle("GAMBAR REFERENSI")
+        val referenceCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(14), dp(12), dp(14))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(27, 27, 27))
+                setStroke(dp(1), Color.rgb(65, 65, 65))
+                cornerRadius = dp(9).toFloat()
+            }
+        }
+        referenceCard.addView(TextView(this).apply {
+            text = "Belum ada gambar target"
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+        })
+        referenceCard.addView(TextView(this).apply {
+            text = "Ambil frame dari preview atau pilih gambar, kemudian tentukan bagian gambar yang ingin dikenali."
+            textSize = 10f
+            setTextColor(Color.LTGRAY)
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, 0)
+        })
+        root.addView(referenceCard, LinearLayout.LayoutParams(-1, dp(88)))
+
+        val referenceActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        fun actionButton(label: String, onClick: () -> Unit): TextView =
+            TextView(this).apply {
+                text = label
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                setPadding(dp(8), dp(10), dp(8), dp(10))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setColor(Color.rgb(34, 34, 34))
+                    setStroke(dp(1), Color.rgb(75, 75, 75))
+                    cornerRadius = dp(7).toFloat()
+                }
+                setOnClickListener { onClick() }
+            }
+        val captureButton = actionButton("＋ AMBIL FRAME PREVIEW") {
+            showMessage("Pengambilan frame preview akan dihubungkan pada tahap berikutnya.")
+        }
+        val importButton = actionButton("＋ PILIH GAMBAR") {
+            showMessage("Pemilihan gambar referensi akan dihubungkan pada tahap berikutnya.")
+        }
+        referenceActions.addView(captureButton, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+            marginEnd = dp(5)
+        })
+        referenceActions.addView(importButton, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+            marginStart = dp(5)
+        })
+        root.addView(referenceActions, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(8)
+        })
+
+        sectionTitle("AREA PENCARIAN")
+        val searchMode = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity,
+                android.R.layout.simple_spinner_dropdown_item,
+                listOf("Seluruh area video", "Area tertentu (ROI)")
+            )
+        }
+        root.addView(searchMode, LinearLayout.LayoutParams(-1, dp(42)))
+        root.addView(TextView(this).apply {
+            text = "Area referensi yang dipilih akan dicari di seluruh layar atau dibatasi ke area pencarian."
+            textSize = 10f
+            setTextColor(Color.LTGRAY)
+        })
+
+        sectionTitle("JARAK POTONG")
+        var beforeMs = 2000
+        var afterMs = 1500
+        fun addDurationControl(label: String, initial: Int, update: (Int) -> Unit) {
+            val line = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val title = TextView(this).apply {
+                text = label
+                textSize = 11f
+                setTextColor(Color.WHITE)
+            }
+            val value = TextView(this).apply {
+                text = String.format(Locale.US, "%.1f dtk", initial / 1000f)
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(green)
+            }
+            line.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
+            line.addView(value)
+            root.addView(line)
+            root.addView(SeekBar(this).apply {
+                max = 100
+                progress = (initial / 100).coerceIn(0, 100)
+                progressTintList = android.content.res.ColorStateList.valueOf(green)
+                thumbTintList = android.content.res.ColorStateList.valueOf(green)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        val ms = progress * 100
+                        value.text = String.format(Locale.US, "%.1f dtk", ms / 1000f)
+                        update(ms)
+                    }
+                    override fun onStartTrackingTouch(bar: SeekBar?) {}
+                    override fun onStopTrackingTouch(bar: SeekBar?) {}
+                })
+            }, LinearLayout.LayoutParams(-1, dp(36)))
+        }
+        addDurationControl("Sebelum kejadian", beforeMs) { beforeMs = it }
+        addDurationControl("Sesudah kejadian", afterMs) { afterMs = it }
+
+        sectionTitle("KEPEKAAN DETEKSI")
+        var sensitivity = 85
+        val sensitivityValue = TextView(this).apply {
+            text = "$sensitivity%"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(green)
+            gravity = Gravity.END
+        }
+        root.addView(sensitivityValue)
+        root.addView(SeekBar(this).apply {
+            max = 100
+            progress = sensitivity
+            progressTintList = android.content.res.ColorStateList.valueOf(green)
+            thumbTintList = android.content.res.ColorStateList.valueOf(green)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
+                    sensitivity = progress
+                    sensitivityValue.text = "$progress%"
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+        }, LinearLayout.LayoutParams(-1, dp(38)))
+
+        root.addView(TextView(this).apply {
+            text = "Pemindaian dan penerapan potongan akan diaktifkan setelah pengelolaan gambar referensi selesai."
+            textSize = 10f
+            setTextColor(Color.GRAY)
+            setPadding(0, dp(8), 0, 0)
+        })
+
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(root)
+        }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("ACTION CUT")
+            .setView(scroll)
+            .setNegativeButton("TUTUP", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.window?.setBackgroundDrawable(android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(18, 18, 18))
+                setStroke(dp(1), Color.rgb(55, 55, 55))
+                cornerRadius = dp(14).toFloat()
+            })
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)
+                ?.setTextColor(Color.LTGRAY)
+            dialog.window?.setLayout(
+                (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+                (resources.displayMetrics.heightPixels * 0.78f).toInt()
+            )
+        }
+        dialog.show()
+    }
+
     private fun showAutoCutPopup() {
         if (autoCutRunning) return
         if (autoCutLayerClipCount() > 0) {
@@ -6791,7 +6993,8 @@ class MainActivity : AppCompatActivity() {
                 "◉" to "Sesuaikan",
                 "☺" to "Sticker",
                 "▤" to "LAPISAN",
-                "🎞" to "Proxy FPS"
+                "🎞" to "Proxy FPS",
+                "⚡" to "ACTION CUT"
             )
         }
 
@@ -6826,6 +7029,7 @@ class MainActivity : AppCompatActivity() {
                 when (pair.second) {
 
                     "AUTO CUT" -> showAutoCutPopup()
+                    "ACTION CUT" -> showActionCutPopup()
                     "AUTO CAPTION" -> showAutoCaptionPopup()
 
                     "Potong" -> {
