@@ -101,6 +101,8 @@ private data class ExportSourceProfile(
     }
 }
 
+private data class ActionCutReference(val id: String, val name: String, val bitmap: Bitmap, val sourceTimeMs: Long?)
+
 private data class ExportTextSnapshot(
     val startTimeMs: Long,
     val endTimeMs: Long,
@@ -422,6 +424,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var timeLabel: TextView
     private lateinit var toolsContainer: LinearLayout
     private lateinit var playButton: TextView
+
+    private val actionCutReferences = mutableListOf<ActionCutReference>()
 
     private val projects = mutableListOf<VideoProject>()
 
@@ -1487,6 +1491,21 @@ class MainActivity : AppCompatActivity() {
     // =====================================
     // AUDIO PICKER
     // =====================================
+
+    private val pickActionCutImage =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                try {
+                    contentResolver.openInputStream(uri)?.use { stream ->
+                        val bitmap = BitmapFactory.decodeStream(stream)
+                        if (bitmap != null) showActionCutCropDialog(bitmap, null)
+                        else showMessage("Gambar tidak dapat dibaca.")
+                    } ?: showMessage("Tidak dapat membuka gambar referensi.")
+                } catch (error: Exception) {
+                    showMessage("Gagal membuka gambar: ${error.localizedMessage ?: error.javaClass.simpleName}")
+                }
+            }
+        }
 
     private var pendingLibraryCategory: String? = null
 
@@ -6348,137 +6367,105 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(12), dp(18), dp(10))
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(Color.rgb(18, 18, 18))
-                setStroke(dp(1), Color.rgb(55, 55, 55))
-                cornerRadius = dp(14).toFloat()
+                setColor(Color.rgb(18, 18, 18)); setStroke(dp(1), Color.rgb(55, 55, 55)); cornerRadius = dp(14).toFloat()
             }
         }
-
         fun sectionTitle(label: String) {
             root.addView(TextView(this).apply {
-                text = label
-                textSize = 11f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(green)
+                text = label; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(green)
                 setPadding(0, dp(12), 0, dp(6))
             })
         }
-
-        root.addView(TextView(this).apply {
-            text = "Cari kejadian gameplay dari gambar referensi, lalu tentukan bagian video yang akan dipertahankan."
-            textSize = 11f
-            setTextColor(Color.LTGRAY)
-            setPadding(0, 0, 0, dp(8))
-        })
-
-        sectionTitle("GAMBAR REFERENSI")
-        val referenceCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setPadding(dp(12), dp(14), dp(12), dp(14))
+        fun actionButton(label: String, onClick: () -> Unit) = TextView(this).apply {
+            text = label; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            setTextColor(Color.WHITE); setPadding(dp(8), dp(10), dp(8), dp(10))
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(Color.rgb(27, 27, 27))
-                setStroke(dp(1), Color.rgb(65, 65, 65))
-                cornerRadius = dp(9).toFloat()
+                setColor(Color.rgb(34, 34, 34)); setStroke(dp(1), Color.rgb(75, 75, 75)); cornerRadius = dp(7).toFloat()
             }
+            setOnClickListener { onClick() }
         }
-        referenceCard.addView(TextView(this).apply {
-            text = "Belum ada gambar target"
-            textSize = 13f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.WHITE)
+        root.addView(TextView(this).apply {
+            text = "Tambahkan gambar kejadian gameplay. Ambil langsung dari preview, lalu tandai bagian gambar yang ingin dikenali."
+            textSize = 11f; setTextColor(Color.LTGRAY); setPadding(0, 0, 0, dp(6))
         })
-        referenceCard.addView(TextView(this).apply {
-            text = "Ambil frame dari preview atau pilih gambar, kemudian tentukan bagian gambar yang ingin dikenali."
-            textSize = 10f
-            setTextColor(Color.LTGRAY)
-            gravity = Gravity.CENTER
-            setPadding(0, dp(4), 0, 0)
-        })
-        root.addView(referenceCard, LinearLayout.LayoutParams(-1, dp(88)))
-
-        val referenceActions = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-        }
-        fun actionButton(label: String, onClick: () -> Unit): TextView =
-            TextView(this).apply {
-                text = label
-                textSize = 11f
-                typeface = Typeface.DEFAULT_BOLD
-                gravity = Gravity.CENTER
-                setTextColor(Color.WHITE)
-                setPadding(dp(8), dp(10), dp(8), dp(10))
+        sectionTitle("GAMBAR REFERENSI")
+        val referenceList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (actionCutReferences.isEmpty()) {
+            referenceList.addView(TextView(this).apply {
+                text = "Belum ada target. Contoh: BASOKA, KILL, HEADSHOT."
+                textSize = 11f; setTextColor(Color.GRAY); gravity = Gravity.CENTER
+                setPadding(dp(8), dp(16), dp(8), dp(16))
+            })
+        } else actionCutReferences.forEach { reference ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(7), dp(6), dp(7), dp(6))
                 background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(Color.rgb(34, 34, 34))
-                    setStroke(dp(1), Color.rgb(75, 75, 75))
-                    cornerRadius = dp(7).toFloat()
+                    setColor(Color.rgb(27, 27, 27)); cornerRadius = dp(8).toFloat()
                 }
-                setOnClickListener { onClick() }
             }
-        val captureButton = actionButton("＋ AMBIL FRAME PREVIEW") {
-            showMessage("Pengambilan frame preview akan dihubungkan pada tahap berikutnya.")
+            row.addView(ImageView(this).apply {
+                setImageBitmap(reference.bitmap); scaleType = ImageView.ScaleType.CENTER_CROP
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    setStroke(dp(1), Color.rgb(75, 75, 75)); cornerRadius = dp(5).toFloat()
+                }
+                clipToOutline = true
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            val details = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            details.addView(TextView(this).apply {
+                text = reference.name; textSize = 12f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
+            })
+            details.addView(TextView(this).apply {
+                text = if (reference.sourceTimeMs != null) "Dari preview • ${formatTime(reference.sourceTimeMs)}" else "Gambar impor"
+                textSize = 9f; setTextColor(Color.GRAY)
+            })
+            row.addView(details, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10) })
+            row.addView(TextView(this).apply {
+                text = "✕"; textSize = 17f; setTextColor(Color.rgb(255, 90, 90)); gravity = Gravity.CENTER
+                setPadding(dp(12), dp(8), dp(8), dp(8))
+                setOnClickListener { actionCutReferences.removeAll { it.id == reference.id }; showActionCutPopup() }
+            })
+            referenceList.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(5) })
         }
-        val importButton = actionButton("＋ PILIH GAMBAR") {
-            showMessage("Pemilihan gambar referensi akan dihubungkan pada tahap berikutnya.")
-        }
-        referenceActions.addView(captureButton, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
-            marginEnd = dp(5)
-        })
-        referenceActions.addView(importButton, LinearLayout.LayoutParams(0, dp(42), 1f).apply {
-            marginStart = dp(5)
-        })
-        root.addView(referenceActions, LinearLayout.LayoutParams(-1, -2).apply {
-            topMargin = dp(8)
-        })
+        root.addView(referenceList, LinearLayout.LayoutParams(-1, -2))
+        val referenceActions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        var actionDialog: androidx.appcompat.app.AlertDialog? = null
+        referenceActions.addView(actionButton("＋ AMBIL FRAME PREVIEW") {
+            actionDialog?.dismiss(); captureActionCutPreviewFrame()
+        }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(5) })
+        referenceActions.addView(actionButton("＋ PILIH GAMBAR") {
+            actionDialog?.dismiss(); pickActionCutImage.launch(arrayOf("image/*"))
+        }, LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginStart = dp(5) })
+        root.addView(referenceActions, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
         sectionTitle("AREA PENCARIAN")
         val searchMode = Spinner(this).apply {
-            adapter = ArrayAdapter(
-                this@MainActivity,
-                android.R.layout.simple_spinner_dropdown_item,
-                listOf("Seluruh area video", "Area tertentu (ROI)")
-            )
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("Seluruh area video", "Area tertentu (ROI)"))
         }
         root.addView(searchMode, LinearLayout.LayoutParams(-1, dp(42)))
         root.addView(TextView(this).apply {
-            text = "Area referensi yang dipilih akan dicari di seluruh layar atau dibatasi ke area pencarian."
-            textSize = 10f
-            setTextColor(Color.LTGRAY)
+            text = "Area referensi dipilih dari gambar di atas. Area pencarian membatasi bagian layar video yang akan diperiksa."
+            textSize = 10f; setTextColor(Color.LTGRAY)
         })
-
         sectionTitle("JARAK POTONG")
-        var beforeMs = 2000
-        var afterMs = 1500
+        var beforeMs = 2000; var afterMs = 1500
         fun addDurationControl(label: String, initial: Int, update: (Int) -> Unit) {
-            val line = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            val title = TextView(this).apply {
-                text = label
-                textSize = 11f
-                setTextColor(Color.WHITE)
-            }
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val title = TextView(this).apply { text = label; textSize = 11f; setTextColor(Color.WHITE) }
             val value = TextView(this).apply {
-                text = String.format(Locale.US, "%.1f dtk", initial / 1000f)
-                textSize = 11f
-                typeface = Typeface.DEFAULT_BOLD
-                setTextColor(green)
+                text = String.format(Locale.US, "%.1f dtk", initial / 1000f); textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD; setTextColor(green)
             }
-            line.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-            line.addView(value)
-            root.addView(line)
+            line.addView(title, LinearLayout.LayoutParams(0, -2, 1f)); line.addView(value); root.addView(line)
             root.addView(SeekBar(this).apply {
-                max = 100
-                progress = (initial / 100).coerceIn(0, 100)
+                max = 100; progress = (initial / 100).coerceIn(0, 100)
                 progressTintList = android.content.res.ColorStateList.valueOf(green)
                 thumbTintList = android.content.res.ColorStateList.valueOf(green)
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
                         val ms = progress * 100
-                        value.text = String.format(Locale.US, "%.1f dtk", ms / 1000f)
-                        update(ms)
+                        value.text = String.format(Locale.US, "%.1f dtk", ms / 1000f); update(ms)
                     }
                     override fun onStartTrackingTouch(bar: SeekBar?) {}
                     override fun onStopTrackingTouch(bar: SeekBar?) {}
@@ -6487,60 +6474,165 @@ class MainActivity : AppCompatActivity() {
         }
         addDurationControl("Sebelum kejadian", beforeMs) { beforeMs = it }
         addDurationControl("Sesudah kejadian", afterMs) { afterMs = it }
-
         sectionTitle("KEPEKAAN DETEKSI")
         var sensitivity = 85
         val sensitivityValue = TextView(this).apply {
-            text = "$sensitivity%"
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(green)
-            gravity = Gravity.END
+            text = "$sensitivity%"; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(green); gravity = Gravity.END
         }
         root.addView(sensitivityValue)
         root.addView(SeekBar(this).apply {
-            max = 100
-            progress = sensitivity
+            max = 100; progress = sensitivity
             progressTintList = android.content.res.ColorStateList.valueOf(green)
             thumbTintList = android.content.res.ColorStateList.valueOf(green)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(bar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    sensitivity = progress
-                    sensitivityValue.text = "$progress%"
+                    sensitivity = progress; sensitivityValue.text = "$progress%"
                 }
                 override fun onStartTrackingTouch(bar: SeekBar?) {}
                 override fun onStopTrackingTouch(bar: SeekBar?) {}
             })
         }, LinearLayout.LayoutParams(-1, dp(38)))
-
         root.addView(TextView(this).apply {
-            text = "Pemindaian dan penerapan potongan akan diaktifkan setelah pengelolaan gambar referensi selesai."
-            textSize = 10f
-            setTextColor(Color.GRAY)
-            setPadding(0, dp(8), 0, 0)
+            text = "Pengelolaan gambar referensi aktif. Mesin pencarian kejadian dan penerapan hasil scan menyusul."
+            textSize = 10f; setTextColor(Color.GRAY); setPadding(0, dp(8), 0, 0)
         })
-
-        val scroll = ScrollView(this).apply {
-            isFillViewport = true
-            addView(root)
-        }
-        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("ACTION CUT")
-            .setView(scroll)
-            .setNegativeButton("TUTUP", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.window?.setBackgroundDrawable(android.graphics.drawable.GradientDrawable().apply {
-                setColor(Color.rgb(18, 18, 18))
-                setStroke(dp(1), Color.rgb(55, 55, 55))
-                cornerRadius = dp(14).toFloat()
+        val scroll = ScrollView(this).apply { isFillViewport = true; addView(root) }
+        actionDialog = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("ACTION CUT").setView(scroll)
+            .setNegativeButton("TUTUP", null).create()
+        actionDialog?.setOnShowListener {
+            actionDialog?.window?.setBackgroundDrawable(android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(18, 18, 18)); setStroke(dp(1), Color.rgb(55, 55, 55)); cornerRadius = dp(14).toFloat()
             })
-            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)
-                ?.setTextColor(Color.LTGRAY)
-            dialog.window?.setLayout(
-                (resources.displayMetrics.widthPixels * 0.92f).toInt(),
-                (resources.displayMetrics.heightPixels * 0.78f).toInt()
-            )
+            actionDialog?.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.LTGRAY)
+            actionDialog?.window?.setLayout((resources.displayMetrics.widthPixels * 0.92f).toInt(),
+                (resources.displayMetrics.heightPixels * 0.78f).toInt())
+        }
+        actionDialog?.show()
+    }
+
+    private fun captureActionCutPreviewFrame() {
+        if (!::playerView.isInitialized) { showMessage("Preview belum siap."); return }
+        val texture = playerView.videoSurfaceView as? android.view.TextureView
+        val bitmap = runCatching { texture?.bitmap }.getOrNull()
+            ?: (scrubPreviewImageView?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            ?: (mainStillImageView?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+        if (bitmap == null) {
+            showMessage("Frame preview belum tersedia. Geser playhead ke frame video, tunggu gambar tampil, lalu coba lagi.")
+            return
+        }
+        val time = if (::timelineController.isInitialized) timelineController.positionMs else currentTimelinePosition()
+        showActionCutCropDialog(bitmap.copy(Bitmap.Config.ARGB_8888, false), time)
+    }
+
+    private fun showActionCutCropDialog(source: Bitmap, sourceTimeMs: Long?) {
+        class CropSelector(context: Context, private val image: Bitmap) : View(context) {
+            val selected = RectF()
+            private val imageRect = RectF()
+            private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            private val shadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99000000.toInt() }
+            private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = green; style = Paint.Style.STROKE; strokeWidth = dp(2).toFloat()
+            }
+            private var dragging = false
+            private fun updateImageRect() {
+                val scale = min(width.toFloat() / image.width, height.toFloat() / image.height)
+                val w = image.width * scale; val h = image.height * scale
+                imageRect.set((width - w) / 2f, (height - h) / 2f, (width + w) / 2f, (height + h) / 2f)
+            }
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas); updateImageRect(); canvas.drawColor(Color.BLACK)
+                canvas.drawBitmap(image, null, imageRect, bitmapPaint)
+                if (!selected.isEmpty) {
+                    val outside = Path().apply {
+                        fillType = Path.FillType.EVEN_ODD
+                        addRect(0f, 0f, width.toFloat(), height.toFloat(), Path.Direction.CW)
+                        addRect(selected, Path.Direction.CW)
+                    }
+                    canvas.drawPath(outside, shadePaint); canvas.drawRect(selected, borderPaint)
+                } else {
+                    val hint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = dp(12).toFloat(); textAlign = Paint.Align.CENTER }
+                    canvas.drawText("Tarik jari untuk memilih area gambar", width / 2f, height - dp(14).toFloat(), hint)
+                }
+            }
+            override fun onTouchEvent(event: MotionEvent): Boolean {
+                updateImageRect()
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        val x = event.x.coerceIn(imageRect.left, imageRect.right)
+                        val y = event.y.coerceIn(imageRect.top, imageRect.bottom)
+                        selected.set(x, y, x, y); dragging = true; invalidate(); return true
+                    }
+                    MotionEvent.ACTION_MOVE -> if (dragging) {
+                        selected.right = event.x.coerceIn(imageRect.left, imageRect.right)
+                        selected.bottom = event.y.coerceIn(imageRect.top, imageRect.bottom)
+                        invalidate(); return true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        dragging = false
+                        if (selected.width() < dp(8) || selected.height() < dp(8)) selected.setEmpty()
+                        invalidate(); return true
+                    }
+                }
+                return true
+            }
+            fun croppedBitmap(): Bitmap {
+                if (selected.isEmpty) return image.copy(Bitmap.Config.ARGB_8888, false)
+                val sx = image.width / imageRect.width(); val sy = image.height / imageRect.height()
+                val left = ((selected.left - imageRect.left) * sx).toInt().coerceIn(0, image.width - 1)
+                val top = ((selected.top - imageRect.top) * sy).toInt().coerceIn(0, image.height - 1)
+                val right = ((selected.right - imageRect.left) * sx).toInt().coerceIn(left + 1, image.width)
+                val bottom = ((selected.bottom - imageRect.top) * sy).toInt().coerceIn(top + 1, image.height)
+                return Bitmap.createBitmap(image, left, top, right - left, bottom - top)
+            }
+        }
+        val selector = CropSelector(this, source)
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(4)); setBackgroundColor(Color.rgb(18, 18, 18))
+            addView(selector, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(TextView(this@MainActivity).apply {
+                text = "Pilih bagian penting, misalnya ikon kill atau bentuk senjata. Jika tidak dipotong, seluruh gambar digunakan."
+                textSize = 10f; setTextColor(Color.LTGRAY); setPadding(dp(4), dp(8), dp(4), dp(6))
+            })
+        }
+        val cropDialog = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("PILIH AREA REFERENSI")
+            .setView(content).setNegativeButton("BATAL", null).setPositiveButton("GUNAKAN AREA", null).create()
+        cropDialog.setOnShowListener {
+            cropDialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).apply {
+                setTextColor(green)
+                setOnClickListener {
+                    val cropped = selector.croppedBitmap(); cropDialog.dismiss()
+                    showActionCutReferenceNameDialog(cropped, sourceTimeMs)
+                }
+            }
+            cropDialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.LTGRAY)
+            cropDialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
+            cropDialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.94f).toInt(),
+                (resources.displayMetrics.heightPixels * 0.72f).toInt())
+        }
+        cropDialog.show()
+    }
+
+    private fun showActionCutReferenceNameDialog(bitmap: Bitmap, sourceTimeMs: Long?) {
+        val input = EditText(this).apply {
+            hint = "Contoh: BASOKA / KILL / HEADSHOT"; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
+            setSingleLine(true); setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Color.rgb(35, 35, 35)); setStroke(dp(1), Color.rgb(75, 75, 75)); cornerRadius = dp(8).toFloat()
+            }
+        }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("NAMA TARGET").setView(input)
+            .setNegativeButton("BATAL", null).setPositiveButton("SIMPAN", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).apply {
+                setTextColor(green)
+                setOnClickListener {
+                    val name = input.text.toString().trim().ifBlank { "TARGET ${actionCutReferences.size + 1}" }
+                    actionCutReferences.add(ActionCutReference(java.util.UUID.randomUUID().toString(), name, bitmap, sourceTimeMs))
+                    dialog.dismiss(); showActionCutPopup()
+                }
+            }
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.LTGRAY)
+            dialog.window?.setBackgroundDrawableResource(android.R.color.transparent)
         }
         dialog.show()
     }
