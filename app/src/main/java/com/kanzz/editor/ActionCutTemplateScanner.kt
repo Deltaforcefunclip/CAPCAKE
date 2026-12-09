@@ -5,11 +5,14 @@ import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import org.opencv.android.OpenCVLoader
+import org.opencv.android.Utils
 import org.opencv.core.Core
 import org.opencv.core.Mat
+import org.opencv.core.Rect
+import org.opencv.core.Size
 import org.opencv.imgproc.Imgproc
-import org.opencv.android.Utils
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
@@ -23,6 +26,7 @@ data class ActionCutTemplate(
     val roiBottom: Float = 1f,
     val calibrationSourceTimeMs: Long? = null
 )
+
 data class ActionCutMatch(
     val clipId: String,
     val targetId: String,
@@ -34,28 +38,28 @@ data class ActionCutMatch(
     val widthRatio: Float = 0f,
     val heightRatio: Float = 0f
 ) {
-    val positionLabel: String get() {
-        val horizontal = when {
-            centerX < 0.34f -> "kiri"
-            centerX > 0.67f -> "kanan"
-            else -> "tengah"
+    val positionLabel: String
+        get() {
+            val horizontal = when {
+                centerX < 0.34f -> "kiri"
+                centerX > 0.67f -> "kanan"
+                else -> "tengah"
+            }
+            val vertical = when {
+                centerY < 0.34f -> "atas"
+                centerY > 0.67f -> "bawah"
+                else -> "tengah"
+            }
+            return if (vertical == "tengah") horizontal.replaceFirstChar { it.uppercase() }
+            else "$vertical-$horizontal"
         }
-        val vertical = when {
-            centerY < 0.34f -> "atas"
-            centerY > 0.67f -> "bawah"
-            else -> "tengah"
-        }
-        return if (vertical == "tengah") horizontal.replaceFirstChar { it.uppercase() }
-        else "$vertical-$horizontal"
-    }
 }
 
 /**
  * ACTION CUT visual engine:
- * - ORB keypoint/descriptor matching handles moderate scale, position and appearance changes.
- * - Multi-scale normalized template matching catches small HUD graphics with few ORB features.
- * All decoding and OpenCV work runs on the caller's background executor; the editor player
- * and timeline rendering pipeline are never used to obtain scan frames.
+ * - Normalizes scan dimensions for portrait/landscape rotation.
+ * - Adds a small safety margin around custom ROI bounds.
+ * - Runs a coarse scan, groups events, then refines timestamps at 60ms steps.
  */
 object ActionCutTemplateScanner {
     private data class PreparedTemplate(
@@ -74,6 +78,7 @@ object ActionCutTemplateScanner {
         val width: Int = 0,
         val height: Int = 0
     )
+
     private data class HitSample(
         val timeMs: Long,
         val score: Int,
@@ -83,7 +88,8 @@ object ActionCutTemplateScanner {
         val heightRatio: Float
     )
 
-    @Volatile private var openCvReady = false
+    @Volatile
+    private var openCvReady = false
 
     private fun ensureOpenCv() {
         if (openCvReady) return
@@ -119,53 +125,34 @@ object ActionCutTemplateScanner {
             }
             if (prepared.isEmpty()) return emptyList()
 
-            // Nilai lebih tinggi berarti lebih peka dan lebih mudah menerima kecocokan.
             val level = sensitivity.coerceIn(0, 100)
             val threshold = (85f - level * 0.20f).coerceIn(65f, 85f)
             val start = clip.sourceStartMs.coerceAtLeast(0L)
             val end = (clip.sourceStartMs + clip.durationMs).coerceAtLeast(start)
             val duration = (end - start).coerceAtLeast(1L)
             val interval = samplingIntervalMs.coerceIn(150, 1500).toLong()
-            // Decode pada resolusi sumber (bukan 480x270) agar detail HUD kecil tidak hilang.
-            // Resolusi asli juga menjadi dasar koordinat posisi hasil deteksi.
-            val metadataWidth = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-                ?.toIntOrNull()?.coerceAtLeast(1) ?: 1920
-            val metadataHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-                ?.toIntOrNull()?.coerceAtLeast(1) ?: 1080
 
-            // Referensi dari preview wajib lolos uji pada frame sumber asalnya.
-            // Jika tidak, hentikan scan dan tampilkan penyebabnya daripada menghasilkan nol deteksi.
+            val (scanWidth, scanHeight) = normalizedFrameDimensions(retriever)
+
+            // Pastikan referensi yang diambil dari preview memang cocok dengan frame sumber.
             prepared.forEach { template ->
                 val calibrationTime = template.source.calibrationSourceTimeMs
                 if (calibrationTime != null && calibrationTime >= start && calibrationTime < end) {
                     if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
-                    val calibrationFrame = if (android.os.Build.VERSION.SDK_INT >= 27) {
-                        retriever.getScaledFrameAtTime(
-                            calibrationTime * 1000L,
-                            MediaMetadataRetriever.OPTION_CLOSEST,
-                            metadataWidth,
-                            metadataHeight
-                        )
-                    } else {
-                        retriever.getFrameAtTime(calibrationTime * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
-                    } ?: throw IllegalStateException(
+                    val calibrationFrame = decodeFrameAt(
+                        retriever, calibrationTime, scanWidth, scanHeight
+                    ) ?: throw IllegalStateException(
                         "Kalibrasi ${template.name}: frame asal referensi tidak dapat dibaca."
                     )
                     try {
                         val gray = bitmapToGray(calibrationFrame)
                         try {
-                            val left = (template.source.roiLeft.coerceIn(0f, 1f) * gray.cols())
-                                .toInt().coerceIn(0, gray.cols() - 1)
-                            val top = (template.source.roiTop.coerceIn(0f, 1f) * gray.rows())
-                                .toInt().coerceIn(0, gray.rows() - 1)
-                            val right = (template.source.roiRight.coerceIn(0f, 1f) * gray.cols())
-                                .toInt().coerceIn(left + 1, gray.cols())
-                            val bottom = (template.source.roiBottom.coerceIn(0f, 1f) * gray.rows())
-                                .toInt().coerceIn(top + 1, gray.rows())
-                            val roi = gray.submat(org.opencv.core.Rect(left, top, right - left, bottom - top))
+                            val (roi, _) = extractPaddedRoi(gray, template.source)
                             try {
                                 val calibration = findBest(roi, template)
-                                if (calibration.width <= 0 || calibration.height <= 0 || calibration.score < 42f) {
+                                if (calibration.width <= 0 || calibration.height <= 0 ||
+                                    calibration.score < 42f
+                                ) {
                                     throw IllegalStateException(
                                         "Kalibrasi ${template.name} gagal pada frame referensi " +
                                             "(${calibration.score.toInt().coerceAtLeast(0)}%). " +
@@ -183,23 +170,16 @@ object ActionCutTemplateScanner {
                     }
                 }
             }
+
             val events = prepared.associate { it.id to mutableListOf<HitSample>() }
 
+            // Tahap 1: pemindaian kasar memakai interval yang dipilih pengguna.
             var time = start
             var frameIndex = 0
             val totalFrames = ((duration + interval - 1L) / interval).coerceAtLeast(1L)
             while (time < end) {
                 if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
-                val frame = if (android.os.Build.VERSION.SDK_INT >= 27) {
-                    retriever.getScaledFrameAtTime(
-                        time * 1000L,
-                        MediaMetadataRetriever.OPTION_CLOSEST,
-                        metadataWidth,
-                        metadataHeight
-                    )
-                } else {
-                    retriever.getFrameAtTime(time * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
-                }
+                val frame = decodeFrameAt(retriever, time, scanWidth, scanHeight)
 
                 if (frame != null) {
                     try {
@@ -207,35 +187,30 @@ object ActionCutTemplateScanner {
                         try {
                             prepared.forEach { template ->
                                 if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
-                                // Setiap target memiliki ROI sendiri. Koordinat ternormalisasi
-                                // membuat area tetap tepat pada resolusi video yang berbeda.
-                                val left = (template.source.roiLeft.coerceIn(0f, 1f) * frameGray.cols())
-                                    .toInt().coerceIn(0, frameGray.cols() - 1)
-                                val top = (template.source.roiTop.coerceIn(0f, 1f) * frameGray.rows())
-                                    .toInt().coerceIn(0, frameGray.rows() - 1)
-                                val right = (template.source.roiRight.coerceIn(0f, 1f) * frameGray.cols())
-                                    .toInt().coerceIn(left + 1, frameGray.cols())
-                                val bottom = (template.source.roiBottom.coerceIn(0f, 1f) * frameGray.rows())
-                                    .toInt().coerceIn(top + 1, frameGray.rows())
-                                val roiGray = frameGray.submat(
-                                    org.opencv.core.Rect(left, top, right - left, bottom - top)
-                                )
-                                val best = findBest(roiGray, template)
-                                if (best.score >= threshold && best.width > 0 && best.height > 0) {
-                                    val boxCenterX = (left + best.x + best.width / 2f) / frameGray.cols()
-                                    val boxCenterY = (top + best.y + best.height / 2f) / frameGray.rows()
-                                    events.getValue(template.id).add(
-                                        HitSample(
-                                            time,
-                                            best.score.toInt().coerceIn(0, 100),
-                                            boxCenterX.coerceIn(0f, 1f),
-                                            boxCenterY.coerceIn(0f, 1f),
-                                            (best.width.toFloat() / frameGray.cols()).coerceIn(0f, 1f),
-                                            (best.height.toFloat() / frameGray.rows()).coerceIn(0f, 1f)
+                                val (roiGray, offset) = extractPaddedRoi(frameGray, template.source)
+                                try {
+                                    val best = findBest(roiGray, template)
+                                    if (best.score >= threshold && best.width > 0 && best.height > 0) {
+                                        val boxCenterX =
+                                            (offset.first + best.x + best.width / 2f) / frameGray.cols()
+                                        val boxCenterY =
+                                            (offset.second + best.y + best.height / 2f) / frameGray.rows()
+                                        events.getValue(template.id).add(
+                                            HitSample(
+                                                timeMs = time,
+                                                score = best.score.toInt().coerceIn(0, 100),
+                                                centerX = boxCenterX.coerceIn(0f, 1f),
+                                                centerY = boxCenterY.coerceIn(0f, 1f),
+                                                widthRatio = (best.width.toFloat() / frameGray.cols())
+                                                    .coerceIn(0f, 1f),
+                                                heightRatio = (best.height.toFloat() / frameGray.rows())
+                                                    .coerceIn(0f, 1f)
+                                            )
                                         )
-                                    )
+                                    }
+                                } finally {
+                                    roiGray.release()
                                 }
-                                roiGray.release()
                             }
                         } finally {
                             frameGray.release()
@@ -246,36 +221,66 @@ object ActionCutTemplateScanner {
                 }
 
                 frameIndex++
-                progress((frameIndex * 100L / totalFrames).toInt().coerceIn(0, 100))
+                progress(((frameIndex * 85L) / totalFrames).toInt().coerceIn(0, 85))
                 time += interval
-                if (frameIndex % 4 == 0) Thread.sleep(6L)
+                if (frameIndex % 4 == 0) Thread.sleep(4L)
             }
 
-            prepared.forEach { template ->
+            // Tahap 2: kelompokkan kemunculan, lalu cari timestamp paling tepat.
+            val clustersByTemplate = prepared.mapNotNull { template ->
                 val samples = events.getValue(template.id)
-                if (samples.isEmpty()) return@forEach
-                // Hits close together represent one appearance; retain the strongest frame.
+                if (samples.isEmpty()) return@mapNotNull null
+
+                val clusters = mutableListOf<HitSample>()
                 var best = samples.first()
                 var lastTime = best.timeMs
-                fun addBest(hit: HitSample) {
-                    found.add(
-                        ActionCutMatch(
-                            clip.id, template.id, template.name, hit.timeMs, hit.score,
-                            hit.centerX, hit.centerY, hit.widthRatio, hit.heightRatio
-                        )
-                    )
-                }
                 for (sample in samples.drop(1)) {
                     if (sample.timeMs - lastTime > maxOf(900L, interval + 350L)) {
-                        addBest(best)
+                        clusters.add(best)
                         best = sample
                     } else if (sample.score > best.score) {
                         best = sample
                     }
                     lastTime = sample.timeMs
                 }
-                addBest(best)
+                clusters.add(best)
+                template to clusters
             }
+
+            val totalClusters = clustersByTemplate.sumOf { it.second.size }.coerceAtLeast(1)
+            var refinedCount = 0
+            clustersByTemplate.forEach { (template, clusters) ->
+                clusters.forEach { coarseHit ->
+                    if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
+                    val refinedHit = refineHitTimestamp(
+                        retriever = retriever,
+                        coarseHit = coarseHit,
+                        template = template,
+                        clipStartMs = start,
+                        clipEndMs = end,
+                        searchRadiusMs = interval,
+                        scanWidth = scanWidth,
+                        scanHeight = scanHeight,
+                        cancelled = cancelled
+                    )
+                    found.add(
+                        ActionCutMatch(
+                            clipId = clip.id,
+                            targetId = template.id,
+                            targetName = template.name,
+                            sourceTimeMs = refinedHit.timeMs,
+                            score = refinedHit.score,
+                            centerX = refinedHit.centerX,
+                            centerY = refinedHit.centerY,
+                            widthRatio = refinedHit.widthRatio,
+                            heightRatio = refinedHit.heightRatio
+                        )
+                    )
+                    refinedCount++
+                    progress(85 + ((refinedCount * 15L) / totalClusters).toInt().coerceIn(0, 15))
+                }
+            }
+            progress(100)
         } finally {
             prepared.forEach { runCatching { it.release() } }
             runCatching { retriever.release() }
@@ -283,8 +288,142 @@ object ActionCutTemplateScanner {
         return found.sortedBy { it.sourceTimeMs }
     }
 
+    private fun decodeFrameAt(
+        retriever: MediaMetadataRetriever,
+        timeMs: Long,
+        targetWidth: Int,
+        targetHeight: Int
+    ): Bitmap? {
+        return if (android.os.Build.VERSION.SDK_INT >= 27) {
+            retriever.getScaledFrameAtTime(
+                timeMs * 1000L,
+                MediaMetadataRetriever.OPTION_CLOSEST,
+                targetWidth,
+                targetHeight
+            )
+        } else {
+            retriever.getFrameAtTime(timeMs * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+        }
+    }
+
+    private fun normalizedFrameDimensions(
+        retriever: MediaMetadataRetriever
+    ): Pair<Int, Int> {
+        var width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            ?.toIntOrNull()?.coerceAtLeast(1) ?: 1280
+        var height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            ?.toIntOrNull()?.coerceAtLeast(1) ?: 720
+        val rotation = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
+            ?.toIntOrNull() ?: 0
+        if (rotation == 90 || rotation == 270) {
+            val swap = width
+            width = height
+            height = swap
+        }
+        val maxSide = max(width, height)
+        if (maxSide > 960) {
+            val scale = 960f / maxSide.toFloat()
+            width = (width * scale).toInt().coerceAtLeast(64)
+            height = (height * scale).toInt().coerceAtLeast(64)
+        }
+        return width to height
+    }
+
+    private fun extractPaddedRoi(
+        frameGray: Mat,
+        source: ActionCutTemplate,
+        marginRatio: Float = 0.08f
+    ): Pair<Mat, Pair<Int, Int>> {
+        val cols = frameGray.cols()
+        val rows = frameGray.rows()
+        val isFullFrame = source.roiLeft <= 0.01f &&
+            source.roiTop <= 0.01f &&
+            source.roiRight >= 0.99f &&
+            source.roiBottom >= 0.99f
+        val padX = if (isFullFrame) 0f else marginRatio
+        val padY = if (isFullFrame) 0f else marginRatio
+
+        val left = ((source.roiLeft - padX).coerceIn(0f, 1f) * cols)
+            .toInt().coerceIn(0, cols - 1)
+        val top = ((source.roiTop - padY).coerceIn(0f, 1f) * rows)
+            .toInt().coerceIn(0, rows - 1)
+        val right = ((source.roiRight + padX).coerceIn(0f, 1f) * cols)
+            .toInt().coerceIn(left + 1, cols)
+        val bottom = ((source.roiBottom + padY).coerceIn(0f, 1f) * rows)
+            .toInt().coerceIn(top + 1, rows)
+
+        val roi = frameGray.submat(Rect(left, top, right - left, bottom - top))
+        return roi to (left to top)
+    }
+
+    private fun refineHitTimestamp(
+        retriever: MediaMetadataRetriever,
+        coarseHit: HitSample,
+        template: PreparedTemplate,
+        clipStartMs: Long,
+        clipEndMs: Long,
+        searchRadiusMs: Long,
+        scanWidth: Int,
+        scanHeight: Int,
+        cancelled: AtomicBoolean
+    ): HitSample {
+        var bestRefined = coarseHit
+        val stepMs = 60L
+        val refineStart = max(clipStartMs, coarseHit.timeMs - searchRadiusMs)
+        val refineEnd = min(clipEndMs - 1L, coarseHit.timeMs + searchRadiusMs)
+
+        var time = refineStart
+        while (time <= refineEnd) {
+            if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
+            if (abs(time - coarseHit.timeMs) >= 40L) {
+                val frame = decodeFrameAt(retriever, time, scanWidth, scanHeight)
+                if (frame != null) {
+                    try {
+                        val gray = bitmapToGray(frame)
+                        try {
+                            val (roiGray, offset) = extractPaddedRoi(gray, template.source)
+                            try {
+                                val candidate = findBest(roiGray, template)
+                                if (candidate.score > bestRefined.score &&
+                                    candidate.width > 0 && candidate.height > 0
+                                ) {
+                                    bestRefined = HitSample(
+                                        timeMs = time,
+                                        score = candidate.score.toInt().coerceIn(0, 100),
+                                        centerX = (
+                                            (offset.first + candidate.x + candidate.width / 2f) /
+                                                gray.cols()
+                                            ).coerceIn(0f, 1f),
+                                        centerY = (
+                                            (offset.second + candidate.y + candidate.height / 2f) /
+                                                gray.rows()
+                                            ).coerceIn(0f, 1f),
+                                        widthRatio = (candidate.width.toFloat() / gray.cols())
+                                            .coerceIn(0f, 1f),
+                                        heightRatio = (candidate.height.toFloat() / gray.rows())
+                                            .coerceIn(0f, 1f)
+                                    )
+                                }
+                            } finally {
+                                roiGray.release()
+                            }
+                        } finally {
+                            gray.release()
+                        }
+                    } finally {
+                        frame.recycle()
+                    }
+                }
+            }
+            time += stepMs
+        }
+        return bestRefined
+    }
+
     private fun prepare(source: ActionCutTemplate): PreparedTemplate? {
-        if (source.bitmap.isRecycled || source.bitmap.width < 6 || source.bitmap.height < 6) return null
+        if (source.bitmap.isRecycled || source.bitmap.width < 6 || source.bitmap.height < 6) {
+            return null
+        }
         val rgba = Mat()
         val gray = Mat()
         try {
@@ -300,21 +439,19 @@ object ActionCutTemplateScanner {
     private fun bitmapToGray(bitmap: Bitmap): Mat {
         val rgba = Mat()
         val gray = Mat()
-        Utils.bitmapToMat(bitmap, rgba)
-        Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
-        rgba.release()
-        return gray
+        try {
+            Utils.bitmapToMat(bitmap, rgba)
+            Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
+            return gray
+        } finally {
+            rgba.release()
+        }
     }
 
     private fun findBest(
         frameGray: Mat,
-        template: PreparedTemplate,
+        template: PreparedTemplate
     ): Candidate {
-        // Penting: jangan lagi membandingkan skor ORB dengan skor korelasi template.
-        // Skor ORB sebelumnya bisa menjadi kandidat tertinggi tanpa bounding box,
-        // lalu kandidat valid dari template matching ikut terbuang pada pemeriksaan ukuran.
-        // Untuk ACTION CUT, hanya kandidat yang memiliki kotak hasil pencocokan nyata
-        // yang boleh menentukan hasil deteksi.
         var best = Candidate(-1f)
         if (template.gray.empty() || frameGray.empty()) return best
 
@@ -323,21 +460,22 @@ object ActionCutTemplateScanner {
             val width = (template.gray.cols() * scale).toInt().coerceAtLeast(6)
             val height = (template.gray.rows() * scale).toInt().coerceAtLeast(6)
             if (width > frameGray.cols() || height > frameGray.rows()) return@forEach
+
             val resized = Mat()
             val result = Mat()
             try {
                 Imgproc.resize(
-                    template.gray, resized,
-                    org.opencv.core.Size(width.toDouble(), height.toDouble()),
-                    0.0, 0.0,
+                    template.gray,
+                    resized,
+                    Size(width.toDouble(), height.toDouble()),
+                    0.0,
+                    0.0,
                     if (scale < 1f) Imgproc.INTER_AREA else Imgproc.INTER_CUBIC
                 )
                 Imgproc.matchTemplate(frameGray, resized, result, Imgproc.TM_CCOEFF_NORMED)
                 var extrema = Core.minMaxLoc(result)
                 var score = (extrema.maxVal * 100.0).toFloat().coerceIn(-100f, 100f)
 
-                // Simbol HUD yang warnanya relatif rata kadang tidak cocok dengan CCOEFF.
-                // CCORR dipakai sebagai fallback pada skala yang sama.
                 if (score < 0f || score.isNaN()) {
                     Imgproc.matchTemplate(frameGray, resized, result, Imgproc.TM_CCORR_NORMED)
                     extrema = Core.minMaxLoc(result)
