@@ -20,7 +20,8 @@ data class ActionCutTemplate(
     val roiLeft: Float = 0f,
     val roiTop: Float = 0f,
     val roiRight: Float = 1f,
-    val roiBottom: Float = 1f
+    val roiBottom: Float = 1f,
+    val calibrationSourceTimeMs: Long? = null
 )
 data class ActionCutMatch(
     val clipId: String,
@@ -131,6 +132,57 @@ object ActionCutTemplateScanner {
                 ?.toIntOrNull()?.coerceAtLeast(1) ?: 1920
             val metadataHeight = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
                 ?.toIntOrNull()?.coerceAtLeast(1) ?: 1080
+
+            // Referensi dari preview wajib lolos uji pada frame sumber asalnya.
+            // Jika tidak, hentikan scan dan tampilkan penyebabnya daripada menghasilkan nol deteksi.
+            prepared.forEach { template ->
+                val calibrationTime = template.source.calibrationSourceTimeMs
+                if (calibrationTime != null && calibrationTime >= start && calibrationTime < end) {
+                    if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
+                    val calibrationFrame = if (android.os.Build.VERSION.SDK_INT >= 27) {
+                        retriever.getScaledFrameAtTime(
+                            calibrationTime * 1000L,
+                            MediaMetadataRetriever.OPTION_CLOSEST,
+                            metadataWidth,
+                            metadataHeight
+                        )
+                    } else {
+                        retriever.getFrameAtTime(calibrationTime * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                    } ?: throw IllegalStateException(
+                        "Kalibrasi ${template.name}: frame asal referensi tidak dapat dibaca."
+                    )
+                    try {
+                        val gray = bitmapToGray(calibrationFrame)
+                        try {
+                            val left = (template.source.roiLeft.coerceIn(0f, 1f) * gray.cols())
+                                .toInt().coerceIn(0, gray.cols() - 1)
+                            val top = (template.source.roiTop.coerceIn(0f, 1f) * gray.rows())
+                                .toInt().coerceIn(0, gray.rows() - 1)
+                            val right = (template.source.roiRight.coerceIn(0f, 1f) * gray.cols())
+                                .toInt().coerceIn(left + 1, gray.cols())
+                            val bottom = (template.source.roiBottom.coerceIn(0f, 1f) * gray.rows())
+                                .toInt().coerceIn(top + 1, gray.rows())
+                            val roi = gray.submat(org.opencv.core.Rect(left, top, right - left, bottom - top))
+                            try {
+                                val calibration = findBest(roi, template)
+                                if (calibration.width <= 0 || calibration.height <= 0 || calibration.score < 42f) {
+                                    throw IllegalStateException(
+                                        "Kalibrasi ${template.name} gagal pada frame referensi " +
+                                            "(${calibration.score.toInt().coerceAtLeast(0)}%). " +
+                                            "Ambil ulang referensi dari preview dan pastikan kotak crop tepat."
+                                    )
+                                }
+                            } finally {
+                                roi.release()
+                            }
+                        } finally {
+                            gray.release()
+                        }
+                    } finally {
+                        calibrationFrame.recycle()
+                    }
+                }
+            }
             val events = prepared.associate { it.id to mutableListOf<HitSample>() }
 
             var time = start
