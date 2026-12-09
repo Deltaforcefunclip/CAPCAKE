@@ -105,24 +105,25 @@ internal object AudioEffectReferenceMatcher {
         }
         checkCancelled(cancelled)
         onProgress(16)
-        val source = extractFeatures(samples, cancelled) { onProgress(16 + it * 12 / 100) }
+        val source = extractFeatures(samples, cancelled) { onProgress(16 + it * 24 / 100) }
         checkCancelled(cancelled)
-        onProgress(28)
+        onProgress(40)
 
         val output = mutableListOf<Match>()
         references.forEachIndexed { index, reference ->
             checkCancelled(cancelled)
-            val base = 28 + index * 72 / references.size
+            val base = 40 + index * 58 / references.size
+            val referenceSpan = 58 / references.size
             onProgress(base)
             val cacheKey = reference.file.absolutePath + ":" + reference.file.length() + ":" + reference.file.lastModified()
             val pattern = referenceFeatureCache[cacheKey] ?: run {
                 val refSamples = AutoCaptionAudioInput.read16kMono(context, Uri.fromFile(reference.file)) { p ->
                     checkCancelled(cancelled)
-                    onProgress(base + p * 8 / 100 / references.size)
+                    onProgress(base + p * 6 / 100 / references.size)
                 }
                 checkCancelled(cancelled)
                 extractFeatures(refSamples, cancelled) {
-                    onProgress(base + 8 + it * 8 / 100 / references.size)
+                    onProgress(base + 6 / references.size + it * 4 / 100 / references.size)
                 }.also { referenceFeatureCache[cacheKey] = it }
             }
             if (pattern.vectors.size >= 8 && source.vectors.size >= pattern.vectors.size) {
@@ -158,7 +159,7 @@ internal object AudioEffectReferenceMatcher {
                         val pct = if (lastPosition == 0) 100 else position * 100 / lastPosition
                         if (pct / 2 != lastProgress) {
                             lastProgress = pct / 2
-                            onProgress(base + 16 + pct * 56 / 100 / references.size)
+                            onProgress(base + referenceSpan * 10 / 100 + pct * referenceSpan * 90 / 100 / 100)
                         }
                         val coarseScore = scoreAt(position)
                         if (coarseScore >= threshold) {
@@ -185,8 +186,9 @@ internal object AudioEffectReferenceMatcher {
                     output.addAll(found)
                 }
             }
-            onProgress(28 + (index + 1) * 72 / references.size)
+            onProgress(40 + (index + 1) * 58 / references.size)
         }
+        onProgress(100)
         return output.sortedBy { it.startMs }
     }
 
@@ -207,7 +209,6 @@ internal object AudioEffectReferenceMatcher {
         val rms = FloatArray(count)
         val real = DoubleArray(FFT_SIZE)
         val imag = DoubleArray(FFT_SIZE)
-        val power = DoubleArray(FFT_SIZE / 2 + 1)
 
         for (frame in 0 until count) {
             if ((frame and 15) == 0) checkCancelled(cancelled)
