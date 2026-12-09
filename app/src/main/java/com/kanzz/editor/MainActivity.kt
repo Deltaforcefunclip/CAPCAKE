@@ -6596,7 +6596,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL; setPadding(dp(18), dp(16), dp(18), dp(10))
             setBackgroundColor(Color.rgb(18, 18, 18))
         }
-        val status = TextView(this).apply { text = "Editor dijeda sementara • menyiapkan pemindaian..."; textSize = 12f; setTextColor(Color.WHITE) }
+        val status = TextView(this).apply { text = "ACTION CUT aktif di layar • editor dijeda sementara"; textSize = 12f; setTextColor(Color.WHITE) }
         val percent = TextView(this).apply { text = "0%"; textSize = 12f; setTextColor(green); gravity = Gravity.END }
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100; progressTintList = android.content.res.ColorStateList.valueOf(green)
@@ -6609,7 +6609,11 @@ class MainActivity : AppCompatActivity() {
         box.addView(cancel, LinearLayout.LayoutParams(-1, dp(44)))
         val progressDialog = androidx.appcompat.app.AlertDialog.Builder(this).setView(box).create()
         progressDialog.setCancelable(false); progressDialog.setCanceledOnTouchOutside(false)
+        progressDialog.setOnDismissListener {
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         progressDialog.show()
+        progressDialog.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         progressDialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.86f).toInt(),
             android.view.WindowManager.LayoutParams.WRAP_CONTENT)
 
