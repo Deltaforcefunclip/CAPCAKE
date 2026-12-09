@@ -91,13 +91,18 @@ internal object AudioEffectReferenceMatcher {
         onProgress: (Int) -> Unit
     ): List<Match> {
         require(references.isNotEmpty()) { "Pilih minimal satu audio referensi." }
+        onProgress(2)
         val source = AutoCaptionAudioInput.read16kMono(context, Uri.parse(sourceUri))
         checkCancelled(cancelled)
+        onProgress(22)
         val sourceEnvelope = envelope(source)
+        onProgress(28)
         val output = mutableListOf<Match>()
         references.forEachIndexed { index, reference ->
             checkCancelled(cancelled)
+            onProgress(28 + (index * 72 / references.size))
             val refSamples = AutoCaptionAudioInput.read16kMono(context, Uri.fromFile(reference.file))
+            checkCancelled(cancelled)
             val pattern = envelope(refSamples)
             if (pattern.size >= 8 && sourceEnvelope.size >= pattern.size) {
                 val normalized = normalize(pattern)
@@ -108,8 +113,15 @@ internal object AudioEffectReferenceMatcher {
                         .coerceIn(0.60f, 0.94f)
                     val found = mutableListOf<Match>()
                     var position = 0
+                    val maxPosition = (sourceEnvelope.size - pattern.size).coerceAtLeast(0)
+                    var lastReported = -1
                     while (position + pattern.size <= sourceEnvelope.size) {
                         checkCancelled(cancelled)
+                        val scanPercent = if (maxPosition == 0) 100 else (position * 100 / maxPosition)
+                        if (scanPercent / 5 != lastReported) {
+                            lastReported = scanPercent / 5
+                            onProgress(28 + (((index + scanPercent / 100f) / references.size) * 72f).toInt())
+                        }
                         var dot = 0.0
                         var energy = 0.0
                         for (i in normalized.indices) {
@@ -131,7 +143,7 @@ internal object AudioEffectReferenceMatcher {
                     output.addAll(found)
                 }
             }
-            onProgress(((index + 1) * 100f / references.size).toInt())
+            onProgress(28 + ((index + 1) * 72f / references.size).toInt())
         }
         return output.sortedBy { it.startMs }
     }
