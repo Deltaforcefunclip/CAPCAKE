@@ -3253,6 +3253,9 @@ class MainActivity : AppCompatActivity() {
             } else if (isLayerTailPlaying) {
                 pauseLayerTailPlayback()
             } else {
+                // Prioritaskan playback normal: hentikan transcoding latar belakang
+                // sebelum decoder utama mulai memutar video.
+                pauseAutomaticScrubProxy("playback-start")
                 val wasProxyPreview = dedicatedScrubProxyActive
                 val hadPendingScrubSession = isTimelineScrubbing || scrubFinishing ||
                     scrubSeekScheduled || scrubSeekInFlight
@@ -13399,7 +13402,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         when (ev.actionMasked) {
-            MotionEvent.ACTION_DOWN -> pauseAutomaticScrubProxy("user-interaction")
+            // Interaksi timeline tidak menghentikan pembuatan proxy. Jika chunk
+            // selesai ketika gesture berlangsung, requestScrubSeek akan
+            // mengaktifkan decoder proxy secara langsung.
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 if (proxyGenerationIsAutomatic || proxyAutoPaused) {
                     scheduleAutomaticScrubProxyResume("user-idle")
