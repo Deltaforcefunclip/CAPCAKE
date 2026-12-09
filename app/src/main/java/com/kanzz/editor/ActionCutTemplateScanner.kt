@@ -66,6 +66,7 @@ object ActionCutTemplateScanner {
         clip: VideoClip,
         templates: List<ActionCutTemplate>,
         sensitivity: Int,
+        samplingIntervalMs: Int,
         cancelled: AtomicBoolean,
         progress: (Int) -> Unit
     ): List<ActionCutMatch> {
@@ -87,12 +88,12 @@ object ActionCutTemplateScanner {
 
             // Nilai lebih tinggi berarti lebih peka dan lebih mudah menerima kecocokan.
             val level = sensitivity.coerceIn(0, 100)
-            val threshold = (88f - level * 0.28f).coerceIn(58f, 88f)
+            val threshold = (92f - level * 0.22f).coerceIn(70f, 92f)
             val minOrbMatches = (9f - level * 0.05f).toInt().coerceIn(4, 9)
             val start = clip.sourceStartMs.coerceAtLeast(0L)
             val end = (clip.sourceStartMs + clip.durationMs).coerceAtLeast(start)
             val duration = (end - start).coerceAtLeast(1L)
-            val interval = if (duration <= 180_000L) 250L else 350L
+            val interval = samplingIntervalMs.coerceIn(150, 1500).toLong()
             val frameWidth = 480
             val frameHeight = 270
             val events = prepared.associate { it.id to mutableListOf<Pair<Long, Int>>() }
@@ -160,7 +161,7 @@ object ActionCutTemplateScanner {
                 var bestScore = samples.first().second
                 var lastTime = bestTime
                 for (sample in samples.drop(1)) {
-                    if (sample.first - lastTime > 1_200L) {
+                    if (sample.first - lastTime > maxOf(900L, interval + 350L)) {
                         found.add(ActionCutMatch(clip.id, template.id, template.name, bestTime, bestScore))
                         bestTime = sample.first
                         bestScore = sample.second
