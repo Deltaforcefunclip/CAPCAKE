@@ -6534,6 +6534,8 @@ class MainActivity : AppCompatActivity() {
                 color = green; style = Paint.Style.STROKE; strokeWidth = dp(2).toFloat()
             }
             private var dragging = false
+            private var startX = 0f
+            private var startY = 0f
             private fun updateImageRect() {
                 val scale = min(width.toFloat() / image.width, height.toFloat() / image.height)
                 val w = image.width * scale; val h = image.height * scale
@@ -6560,11 +6562,13 @@ class MainActivity : AppCompatActivity() {
                     MotionEvent.ACTION_DOWN -> {
                         val x = event.x.coerceIn(imageRect.left, imageRect.right)
                         val y = event.y.coerceIn(imageRect.top, imageRect.bottom)
+                        startX = x; startY = y
                         selected.set(x, y, x, y); dragging = true; invalidate(); return true
                     }
                     MotionEvent.ACTION_MOVE -> if (dragging) {
-                        selected.right = event.x.coerceIn(imageRect.left, imageRect.right)
-                        selected.bottom = event.y.coerceIn(imageRect.top, imageRect.bottom)
+                        val x = event.x.coerceIn(imageRect.left, imageRect.right)
+                        val y = event.y.coerceIn(imageRect.top, imageRect.bottom)
+                        selected.set(min(startX, x), min(startY, y), max(startX, x), max(startY, y))
                         invalidate(); return true
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
