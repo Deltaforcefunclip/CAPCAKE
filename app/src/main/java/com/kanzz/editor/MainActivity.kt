@@ -6662,8 +6662,17 @@ class MainActivity : AppCompatActivity() {
                             if (!isFinishing && !isDestroyed) showMessage("Tidak ditemukan kecocokan. Coba crop referensi lebih rapat atau naikkan kepekaan deteksi.")
                         }, 350L)
                     } else {
-                        applyActionCutSelection(actionCutBeforeMs.toLong(), actionCutAfterMs.toLong())
-                        restoreActionCutEditor(scanPositionMs, rebuildMainPreview = false)
+                        val cutPosition = applyActionCutSelection(
+                            actionCutBeforeMs.toLong(), actionCutAfterMs.toLong()
+                        )
+                        if (cutPosition != null) {
+                            // Hasil ACTION CUT bisa jauh lebih pendek dari video asal.
+                            // Pulihkan preview pada posisi valid di hasil baru, bukan
+                            // posisi scan lama yang mungkin sudah berada di ujung timeline.
+                            restoreActionCutEditor(cutPosition, rebuildMainPreview = true)
+                        } else {
+                            restoreActionCutEditor(0L, rebuildMainPreview = true)
+                        }
                     }
                 }
             } catch (error: Exception) {
@@ -6701,11 +6710,11 @@ class MainActivity : AppCompatActivity() {
         updatePlayButton()
     }
 
-    private fun applyActionCutSelection(beforeMs: Long, afterMs: Long) {
-        if (actionCutSelectedMatchKeys.isEmpty()) { showMessage("Pilih minimal satu kejadian."); return }
+    private fun applyActionCutSelection(beforeMs: Long, afterMs: Long): Long? {
+        if (actionCutSelectedMatchKeys.isEmpty()) { showMessage("Pilih minimal satu kejadian."); return null }
         if (autoCutLayerClipCount() > 0) {
             showMessage("Kosongkan layer audio, text, effect, dan overlay sebelum menerapkan ACTION CUT.")
-            return
+            return null
         }
         val originals = videoClipManager.clips.map { it.copy() }
         val selected = actionCutDetections.filter {
@@ -6751,7 +6760,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        if (result.none { !it.isImage }) { showMessage("Tidak ada bagian video valid untuk dipertahankan."); return }
+        if (result.none { !it.isImage }) { showMessage("Tidak ada bagian video valid untuk dipertahankan."); return null }
         val transitions = videoClipManager.transitions.mapNotNull { old ->
             val left = lastIds[old.leftClipId] ?: return@mapNotNull null
             val right = firstIds[old.rightClipId] ?: return@mapNotNull null
@@ -6765,11 +6774,18 @@ class MainActivity : AppCompatActivity() {
             ?: videoClipManager.clips.firstOrNull()?.id
         selectedAudioClipId = null; videoSelected = false
         if (::timeline.isInitialized) timeline.selectClip(selectedVideoClipId)
-        val target = timelineController.positionMs.coerceIn(0L, projectDurationMs())
-        timelineController.positionMs = target; timelineController.centerPlayhead()
-        refreshEditedPreview(target); saveCurrentProject(); updateToolMenu()
+        // Setelah timeline dihitung ulang, posisi scan lama mungkin sudah melewati
+        // durasi video hasil cut. Jangan seek tepat ke STATE_ENDED karena preview
+        // akan menampilkan frame terakhir seolah-olah macet.
+        val target = timelineController.positionMs.coerceIn(
+            0L, (videoClipManager.durationMs - 1L).coerceAtLeast(0L)
+        )
+        timelineController.positionMs = target
+        timelineController.centerPlayhead()
+        saveCurrentProject(); updateToolMenu()
         actionCutDetections.clear(); actionCutSelectedMatchKeys.clear()
         showMessage("ACTION CUT selesai. " + eventCount + " kejadian dipertahankan. Undo tersedia.")
+        return target
     }
 
     private fun captureActionCutPreviewFrame() {
