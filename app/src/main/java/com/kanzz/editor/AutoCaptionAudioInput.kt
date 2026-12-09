@@ -19,7 +19,7 @@ import kotlin.math.sin
  * dan format lain yang didukung decoder Android), lalu menghasilkan mono 16 kHz.
  */
 internal object AutoCaptionAudioInput {
-    fun read16kMono(context: Context, uri: Uri): FloatArray {
+    fun read16kMono(context: Context, uri: Uri, onProgress: ((Int) -> Unit)? = null): FloatArray {
         val resolver = context.contentResolver
         val prefix = resolver.openInputStream(uri)?.use { input ->
             ByteArray(12).also { buffer ->
@@ -33,13 +33,13 @@ internal object AutoCaptionAudioInput {
         } ?: error("Tidak bisa membuka file")
         return if (prefix.size >= 12 && String(prefix, 0, 4) == "RIFF" &&
             String(prefix, 8, 4) == "WAVE") {
-            decodeWav(resolver, uri)
+            decodeWav(resolver, uri, onProgress)
         } else {
-            decodeMedia(context, uri)
+            decodeMedia(context, uri, onProgress)
         }
     }
 
-    private fun decodeWav(resolver: ContentResolver, uri: Uri): FloatArray {
+    private fun decodeWav(resolver: ContentResolver, uri: Uri, onProgress: ((Int) -> Unit)? = null): FloatArray {
         val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Tidak bisa membuka WAV")
         require(bytes.size >= 44) { "Header WAV tidak lengkap" }
         val b = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -71,16 +71,21 @@ internal object AutoCaptionAudioInput {
         val frameCount = dataSize / (channels * 2)
         val mono = FloatArray(frameCount)
         for (frame in 0 until frameCount) {
+            if ((frame and 0x3fff) == 0) {
+                checkDecodeInterrupted()
+                if (frameCount > 0) onProgress?.invoke(frame * 100 / frameCount)
+            }
             var sum = 0f
             for (channel in 0 until channels) {
                 sum += b.getShort(dataOffset + (frame * channels + channel) * 2) / 32768f
             }
             mono[frame] = sum / channels
         }
+        onProgress?.invoke(100)
         return resample(mono, rate, 16000)
     }
 
-    private fun decodeMedia(context: Context, uri: Uri): FloatArray {
+    private fun decodeMedia(context: Context, uri: Uri, onProgress: ((Int) -> Unit)? = null): FloatArray {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -109,11 +114,14 @@ internal object AutoCaptionAudioInput {
             var firstOutputPtsUs: Long? = null
             var lastOutputPtsUs = Long.MIN_VALUE
             var idleLoops = 0
+            val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION))
+                format.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(1L) else 0L
+            var lastReportedProgress = -1
 
             while (!outputDone) {
                 checkDecodeInterrupted()
                 if (!inputDone) {
-                    val inputIndex = codec.dequeueInputBuffer(10000)
+                    val inputIndex = codec.dequeueInputBuffer(if (onProgress != null) 500 else 10000)
                     if (inputIndex >= 0) {
                         val inputBuffer = codec.getInputBuffer(inputIndex)!!
                         val size = extractor.readSampleData(inputBuffer, 0)
@@ -127,7 +135,7 @@ internal object AutoCaptionAudioInput {
                     }
                 }
 
-                when (val outputIndex = codec.dequeueOutputBuffer(info, 10000)) {
+                when (val outputIndex = codec.dequeueOutputBuffer(info, if (onProgress != null) 500 else 10000)) {
                     MediaCodec.INFO_TRY_AGAIN_LATER -> {
                         idleLoops++
                         if (inputDone && idleLoops > 100) error("Decoder audio berhenti sebelum selesai.")
@@ -162,6 +170,13 @@ internal object AutoCaptionAudioInput {
                                 val chunkFrames = alignedSize / frameSize
                                 if (chunkFrames > 0) {
                                     val pts = info.presentationTimeUs
+                                    if (onProgress != null && durationUs > 0L) {
+                                        val progress = ((pts.coerceAtLeast(0L) * 100L) / durationUs).toInt().coerceIn(0, 99)
+                                        if (progress != lastReportedProgress) {
+                                            lastReportedProgress = progress
+                                            onProgress(progress)
+                                        }
+                                    }
                                     val basePts = firstOutputPtsUs
                                     val canUsePts = basePts == null || pts > lastOutputPtsUs
                                     if (basePts == null) firstOutputPtsUs = pts
@@ -197,6 +212,7 @@ internal object AutoCaptionAudioInput {
             require(sampleRate > 0 && channels in 1..8 && pcm.size() > 0) {
                 "Decoder tidak menghasilkan PCM audio yang valid."
             }
+            onProgress?.invoke(100)
             return pcmToMono16k(pcm.toByteArray(), channels, sampleRate, pcmEncoding)
         } finally {
             try { codec?.stop() } catch (_: Exception) {}
