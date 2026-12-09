@@ -95,13 +95,24 @@ internal object AudioEffectReferenceMatcher {
         references: List<AudioEffectReferenceLibrary.Asset>,
         sensitivity: Int,
         cancelled: java.util.concurrent.atomic.AtomicBoolean,
+        rangeStartMs: Long = 0L,
+        rangeEndMs: Long? = null,
         onProgress: (Int) -> Unit
     ): List<Match> {
         require(references.isNotEmpty()) { "Pilih minimal satu audio referensi." }
         onProgress(1)
-        val samples = AutoCaptionAudioInput.read16kMono(context, Uri.parse(sourceUri)) { p ->
+        val samples = if (rangeEndMs != null) {
+            AutoCaptionAudioInput.read16kMonoRange(
+                context, Uri.parse(sourceUri), rangeStartMs, rangeEndMs
+            ) { p ->
             checkCancelled(cancelled)
-            onProgress(1 + p * 15 / 100)
+                onProgress(1 + p * 15 / 100)
+            }
+        } else {
+            AutoCaptionAudioInput.read16kMono(context, Uri.parse(sourceUri)) { p ->
+                checkCancelled(cancelled)
+                onProgress(1 + p * 15 / 100)
+            }
         }
         checkCancelled(cancelled)
         onProgress(16)
@@ -176,8 +187,9 @@ internal object AudioEffectReferenceMatcher {
                                 }
                             }
                             if (bestScore >= threshold) {
-                                val start = bestPosition * HOP_SIZE * 1000L / RATE
-                                val end = (bestPosition + pattern.vectors.size) * HOP_SIZE * 1000L / RATE
+                                val start = rangeStartMs + bestPosition * HOP_SIZE * 1000L / RATE
+                                val end = rangeStartMs +
+                                    (bestPosition + pattern.vectors.size) * HOP_SIZE * 1000L / RATE
                                 found.add(Match(start, end, reference.name, bestScore))
                                 position = bestPosition + maxOf(2, pattern.vectors.size / 2)
                             } else position += 4
