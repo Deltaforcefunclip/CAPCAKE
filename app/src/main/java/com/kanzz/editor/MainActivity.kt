@@ -6416,7 +6416,7 @@ class MainActivity : AppCompatActivity() {
                 text = reference.name; textSize = 12f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
             })
             details.addView(TextView(this).apply {
-                text = if (reference.sourceTimeMs != null) "Dari preview • ${formatTime(reference.sourceTimeMs)}" else "Gambar impor"
+                text = if (reference.sourceTimeMs != null) "Dari preview • ${String.format(java.util.Locale.US, "%02d:%02d", reference.sourceTimeMs / 60000, (reference.sourceTimeMs / 1000) % 60)}" else "Gambar impor"
                 textSize = 9f; setTextColor(Color.GRAY)
             })
             row.addView(details, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10) })
