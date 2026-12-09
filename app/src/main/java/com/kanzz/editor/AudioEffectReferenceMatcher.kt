@@ -76,11 +76,16 @@ internal object AudioEffectReferenceMatcher {
     data class Match(val startMs: Long, val endMs: Long, val assetName: String, val confidence: Float)
 
     private const val RATE = 16_000
-    private const val FRAME = 160 // 10 ms envelope frames
+    private const val FFT_SIZE = 512
+    private const val WINDOW_SIZE = 400
+    private const val HOP_SIZE = 320
+    private const val MEL_BANDS = 32
+
+    private data class Features(val vectors: Array<FloatArray>, val rms: FloatArray)
 
     /**
-     * Compares normalized short-time RMS envelopes. This is deliberately independent
-     * from speech VAD: it can match non-speech game sounds and ignores absolute volume.
+     * Frequency-time fingerprint matching. Normalized log-Mel bands distinguish sounds
+     * with similar loudness envelopes but different spectral signatures.
      */
     fun findMatches(
         context: Context,
@@ -92,80 +97,182 @@ internal object AudioEffectReferenceMatcher {
     ): List<Match> {
         require(references.isNotEmpty()) { "Pilih minimal satu audio referensi." }
         onProgress(2)
-        val source = AutoCaptionAudioInput.read16kMono(context, Uri.parse(sourceUri))
+        val samples = AutoCaptionAudioInput.read16kMono(context, Uri.parse(sourceUri))
         checkCancelled(cancelled)
-        onProgress(22)
-        val sourceEnvelope = envelope(source)
+        onProgress(18)
+        val source = extractFeatures(samples, cancelled) { onProgress(18 + it * 10 / 100) }
+        checkCancelled(cancelled)
         onProgress(28)
+
         val output = mutableListOf<Match>()
         references.forEachIndexed { index, reference ->
             checkCancelled(cancelled)
-            onProgress(28 + (index * 72 / references.size))
+            val base = 28 + index * 72 / references.size
+            onProgress(base)
             val refSamples = AutoCaptionAudioInput.read16kMono(context, Uri.fromFile(reference.file))
             checkCancelled(cancelled)
-            val pattern = envelope(refSamples)
-            if (pattern.size >= 8 && sourceEnvelope.size >= pattern.size) {
-                val normalized = normalize(pattern)
-                val patternNorm = sqrt(normalized.sumOf { it.toDouble() * it })
-                if (patternNorm > 1e-6) {
-                    val stride = maxOf(2, pattern.size / 90)
-                    val threshold = (0.94f - sensitivity.coerceIn(0, 100) * 0.0034f)
-                        .coerceIn(0.60f, 0.94f)
+            val pattern = extractFeatures(refSamples, cancelled) {
+                onProgress(base + it * 8 / 100 / references.size)
+            }
+            if (pattern.vectors.size >= 8 && source.vectors.size >= pattern.vectors.size) {
+                val maxRms = pattern.rms.maxOrNull() ?: 0f
+                val active = pattern.rms.indices.filter {
+                    pattern.rms[it] >= maxOf(0.00035f, maxRms * 0.075f)
+                }
+                if (active.size >= 6) {
+                    val threshold = (0.91f - sensitivity.coerceIn(0, 100) * 0.0022f)
+                        .coerceIn(0.67f, 0.91f)
+                    val lastPosition = source.vectors.size - pattern.vectors.size
                     val found = mutableListOf<Match>()
                     var position = 0
-                    val maxPosition = (sourceEnvelope.size - pattern.size).coerceAtLeast(0)
-                    var lastReported = -1
-                    while (position + pattern.size <= sourceEnvelope.size) {
-                        checkCancelled(cancelled)
-                        val scanPercent = if (maxPosition == 0) 100 else (position * 100 / maxPosition)
-                        if (scanPercent / 5 != lastReported) {
-                            lastReported = scanPercent / 5
-                            onProgress(28 + (((index + scanPercent / 100f) / references.size) * 72f).toInt())
+                    var lastProgress = -1
+                    while (position <= lastPosition) {
+                        if ((position and 15) == 0) checkCancelled(cancelled)
+                        val pct = if (lastPosition == 0) 100 else position * 100 / lastPosition
+                        if (pct / 2 != lastProgress) {
+                            lastProgress = pct / 2
+                            onProgress(base + 8 + pct * 64 / 100 / references.size)
                         }
                         var dot = 0.0
-                        var energy = 0.0
-                        for (i in normalized.indices) {
-                            val value = sourceEnvelope[position + i].toDouble()
-                            dot += normalized[i] * value
-                            energy += value * value
+                        var compared = 0
+                        for (frame in active) {
+                            val sourceIndex = position + frame
+                            if (source.rms[sourceIndex] < 0.00025f) continue
+                            val a = pattern.vectors[frame]
+                            val b = source.vectors[sourceIndex]
+                            for (band in 0 until MEL_BANDS) dot += a[band] * b[band]
+                            compared++
                         }
-                        val score = if (energy <= 1e-12) 0f else
-                            (dot / (patternNorm * sqrt(energy))).toFloat().coerceIn(-1f, 1f)
+                        val score = if (compared < active.size * 0.55f) -1f
+                            else (dot / (compared * MEL_BANDS)).toFloat()
                         if (score >= threshold) {
-                            found.add(Match(
-                                (position * FRAME).toLong(),
-                                ((position + pattern.size) * FRAME).toLong(),
-                                reference.name, score
-                            ))
-                            position += maxOf(1, pattern.size / 2)
-                        } else position += stride
+                            val start = position * HOP_SIZE * 1000L / RATE
+                            val end = (position + pattern.vectors.size) * HOP_SIZE * 1000L / RATE
+                            found.add(Match(start, end, reference.name, score))
+                            position += maxOf(2, pattern.vectors.size / 2)
+                        } else position++
                     }
                     output.addAll(found)
                 }
             }
-            onProgress(28 + ((index + 1) * 72f / references.size).toInt())
+            onProgress(28 + (index + 1) * 72 / references.size)
         }
         return output.sortedBy { it.startMs }
     }
 
-    private fun envelope(samples: FloatArray): FloatArray {
-        val count = samples.size / FRAME
-        return FloatArray(count) { frame ->
-            var sum = 0.0
-            val start = frame * FRAME
-            for (i in start until start + FRAME) {
-                val value = samples[i].toDouble()
-                sum += value * value
+    private fun extractFeatures(
+        samples: FloatArray,
+        cancelled: java.util.concurrent.atomic.AtomicBoolean,
+        onProgress: (Int) -> Unit
+    ): Features {
+        if (samples.size < WINDOW_SIZE) return Features(emptyArray(), FloatArray(0))
+        val window = FloatArray(WINDOW_SIZE) { i ->
+            (0.5 - 0.5 * kotlin.math.cos(2.0 * Math.PI * i / (WINDOW_SIZE - 1))).toFloat()
+        }
+        val filters = buildMelFilters()
+        val count = 1 + (samples.size - WINDOW_SIZE) / HOP_SIZE
+        val vectors = Array(count) { FloatArray(MEL_BANDS) }
+        val rms = FloatArray(count)
+        val real = DoubleArray(FFT_SIZE)
+        val imag = DoubleArray(FFT_SIZE)
+        val power = DoubleArray(FFT_SIZE / 2 + 1)
+
+        for (frame in 0 until count) {
+            if ((frame and 15) == 0) checkCancelled(cancelled)
+            val offset = frame * HOP_SIZE
+            var energy = 0.0
+            java.util.Arrays.fill(real, 0.0)
+            java.util.Arrays.fill(imag, 0.0)
+            for (i in 0 until WINDOW_SIZE) {
+                val value = samples[offset + i].toDouble()
+                energy += value * value
+                real[i] = value * window[i]
             }
-            sqrt(sum / FRAME).toFloat()
+            rms[frame] = kotlin.math.sqrt(energy / WINDOW_SIZE).toFloat()
+            fft(real, imag)
+            for (bin in power.indices) power[bin] = real[bin] * real[bin] + imag[bin] * imag[bin]
+            val vector = vectors[frame]
+            var mean = 0.0
+            for (band in 0 until MEL_BANDS) {
+                var sum = 0.0
+                for (bin in power.indices) sum += power[bin] * filters[band][bin]
+                vector[band] = kotlin.math.ln(1.0 + sum * 1000.0).toFloat()
+                mean += vector[band]
+            }
+            mean /= MEL_BANDS
+            var normSquared = 0.0
+            for (band in 0 until MEL_BANDS) {
+                vector[band] = (vector[band] - mean.toFloat())
+                normSquared += vector[band] * vector[band]
+            }
+            val norm = kotlin.math.sqrt(normSquared).coerceAtLeast(1e-8)
+            for (band in 0 until MEL_BANDS) vector[band] = (vector[band] / norm).toFloat()
+            if (frame % maxOf(1, count / 20) == 0) onProgress(frame * 100 / count)
+        }
+        onProgress(100)
+        return Features(vectors, rms)
+    }
+
+    private fun buildMelFilters(): Array<DoubleArray> {
+        fun hzToMel(hz: Double) = 2595.0 * kotlin.math.ln(1.0 + hz / 700.0) / kotlin.math.ln(10.0)
+        fun melToHz(mel: Double) = 700.0 * (Math.pow(10.0, mel / 2595.0) - 1.0)
+        val low = hzToMel(80.0)
+        val high = hzToMel(RATE / 2.0)
+        val points = DoubleArray(MEL_BANDS + 2) {
+            melToHz(low + (high - low) * it / (MEL_BANDS + 1))
+        }
+        return Array(MEL_BANDS) { band ->
+            DoubleArray(FFT_SIZE / 2 + 1) { bin ->
+                val hz = bin * RATE.toDouble() / FFT_SIZE
+                when {
+                    hz < points[band] || hz > points[band + 2] -> 0.0
+                    hz <= points[band + 1] -> (hz - points[band]) /
+                        (points[band + 1] - points[band]).coerceAtLeast(1e-9)
+                    else -> (points[band + 2] - hz) /
+                        (points[band + 2] - points[band + 1]).coerceAtLeast(1e-9)
+                }.coerceAtLeast(0.0)
+            }
         }
     }
 
-    private fun normalize(input: FloatArray): DoubleArray {
-        val mean = input.average()
-        val centered = DoubleArray(input.size) { input[it] - mean }
-        val scale = sqrt(centered.sumOf { it * it } / centered.size).coerceAtLeast(1e-8)
-        return DoubleArray(input.size) { centered[it] / scale }
+    private fun fft(real: DoubleArray, imag: DoubleArray) {
+        val n = real.size
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while ((j and bit) != 0) { j = j xor bit; bit = bit shr 1 }
+            j = j xor bit
+            if (i < j) {
+                val r = real[i]; real[i] = real[j]; real[j] = r
+                val im = imag[i]; imag[i] = imag[j]; imag[j] = im
+            }
+        }
+        var length = 2
+        while (length <= n) {
+            val angle = -2.0 * Math.PI / length
+            val wrStep = kotlin.math.cos(angle)
+            val wiStep = kotlin.math.sin(angle)
+            var start = 0
+            while (start < n) {
+                var wr = 1.0
+                var wi = 0.0
+                for (k in 0 until length / 2) {
+                    val even = start + k
+                    val odd = even + length / 2
+                    val oddR = real[odd] * wr - imag[odd] * wi
+                    val oddI = real[odd] * wi + imag[odd] * wr
+                    real[odd] = real[even] - oddR
+                    imag[odd] = imag[even] - oddI
+                    real[even] += oddR
+                    imag[even] += oddI
+                    val nextWr = wr * wrStep - wi * wiStep
+                    wi = wr * wiStep + wi * wrStep
+                    wr = nextWr
+                }
+                start += length
+            }
+            length = length shl 1
+        }
     }
 
     private fun checkCancelled(cancelled: java.util.concurrent.atomic.AtomicBoolean) {
