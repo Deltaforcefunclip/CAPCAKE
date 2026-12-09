@@ -6573,7 +6573,20 @@ class MainActivity : AppCompatActivity() {
         }
         val clips = videoClipManager.clips.map { it.copy() }.filter { !it.isImage }
         if (clips.isEmpty()) { showMessage("Tidak ada video di timeline utama."); return }
-        val templates = actionCutReferences.map { ActionCutTemplate(it.id, it.name, it.bitmap, it.roiLeft, it.roiTop, it.roiRight, it.roiBottom) }
+        val templates = actionCutReferences.map { ref ->
+            val calibrationSourceTimeMs = ref.sourceTimeMs?.let { previewTimeMs ->
+                clips.firstOrNull { previewTimeMs >= it.timelineStartMs && previewTimeMs < it.timelineEndMs }
+                    ?.let { sourceClip ->
+                        sourceClip.sourceStartMs +
+                            ((previewTimeMs - sourceClip.timelineStartMs) * sourceClip.speed).toLong()
+                    }
+            }
+            ActionCutTemplate(
+                ref.id, ref.name, ref.bitmap,
+                ref.roiLeft, ref.roiTop, ref.roiRight, ref.roiBottom,
+                calibrationSourceTimeMs
+            )
+        }
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         actionCutCancelFlag = cancelled; actionCutRunning = true
         // Simpan posisi visual lalu hentikan seluruh sesi editor, termasuk callback
