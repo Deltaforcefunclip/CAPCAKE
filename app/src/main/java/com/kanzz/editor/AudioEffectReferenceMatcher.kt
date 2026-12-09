@@ -82,6 +82,7 @@ internal object AudioEffectReferenceMatcher {
     private const val MEL_BANDS = 32
 
     private data class Features(val vectors: Array<FloatArray>, val rms: FloatArray)
+    private data class MelFilter(val firstBin: Int, val weights: DoubleArray)
     private val referenceFeatureCache = java.util.concurrent.ConcurrentHashMap<String, Features>()
 
     /**
@@ -198,6 +199,8 @@ internal object AudioEffectReferenceMatcher {
         val window = FloatArray(WINDOW_SIZE) { i ->
             (0.5 - 0.5 * kotlin.math.cos(2.0 * Math.PI * i / (WINDOW_SIZE - 1))).toFloat()
         }
+        // Filter bank disimpan sebagai rentang bin aktif. Bin di luar segitiga Mel
+        // tidak dihitung lagi pada setiap frame (penghematan besar untuk rekaman panjang).
         val filters = buildMelFilters()
         val count = 1 + (samples.size - WINDOW_SIZE) / HOP_SIZE
         val vectors = Array(count) { FloatArray(MEL_BANDS) }
@@ -219,12 +222,16 @@ internal object AudioEffectReferenceMatcher {
             }
             rms[frame] = kotlin.math.sqrt(energy / WINDOW_SIZE).toFloat()
             fft(real, imag)
-            for (bin in power.indices) power[bin] = real[bin] * real[bin] + imag[bin] * imag[bin]
             val vector = vectors[frame]
             var mean = 0.0
             for (band in 0 until MEL_BANDS) {
+                val filter = filters[band]
                 var sum = 0.0
-                for (bin in power.indices) sum += power[bin] * filters[band][bin]
+                for (index in filter.weights.indices) {
+                    val bin = filter.firstBin + index
+                    val magnitudePower = real[bin] * real[bin] + imag[bin] * imag[bin]
+                    sum += magnitudePower * filter.weights[index]
+                }
                 vector[band] = kotlin.math.ln(1.0 + sum * 1000.0).toFloat()
                 mean += vector[band]
             }
@@ -236,13 +243,15 @@ internal object AudioEffectReferenceMatcher {
             }
             val norm = kotlin.math.sqrt(normSquared).coerceAtLeast(1e-8)
             for (band in 0 until MEL_BANDS) vector[band] = (vector[band] / norm).toFloat()
-            if (frame % maxOf(1, count / 20) == 0) onProgress(frame * 100 / count)
+            // Laporkan kemajuan tiap ~1%, bukan hanya 5% sekali. Pengguna bisa
+            // melihat ekstraksi tetap bergerak pada rekaman gameplay yang panjang.
+            if (frame % maxOf(1, count / 100) == 0) onProgress(frame * 100 / count)
         }
         onProgress(100)
         return Features(vectors, rms)
     }
 
-    private fun buildMelFilters(): Array<DoubleArray> {
+    private fun buildMelFilters(): Array<MelFilter> {
         fun hzToMel(hz: Double) = 2595.0 * kotlin.math.ln(1.0 + hz / 700.0) / kotlin.math.ln(10.0)
         fun melToHz(mel: Double) = 700.0 * (Math.pow(10.0, mel / 2595.0) - 1.0)
         val low = hzToMel(80.0)
@@ -251,8 +260,11 @@ internal object AudioEffectReferenceMatcher {
             melToHz(low + (high - low) * it / (MEL_BANDS + 1))
         }
         return Array(MEL_BANDS) { band ->
-            DoubleArray(FFT_SIZE / 2 + 1) { bin ->
-                val hz = bin * RATE.toDouble() / FFT_SIZE
+            val first = (points[band] * FFT_SIZE / RATE).toInt().coerceIn(0, FFT_SIZE / 2)
+            val last = kotlin.math.ceil(points[band + 2] * FFT_SIZE / RATE)
+                .toInt().coerceIn(first + 1, FFT_SIZE / 2 + 1)
+            val weights = DoubleArray(last - first) { index ->
+                val hz = (first + index) * RATE.toDouble() / FFT_SIZE
                 when {
                     hz < points[band] || hz > points[band + 2] -> 0.0
                     hz <= points[band + 1] -> (hz - points[band]) /
@@ -261,6 +273,7 @@ internal object AudioEffectReferenceMatcher {
                         (points[band + 2] - points[band + 1]).coerceAtLeast(1e-9)
                 }.coerceAtLeast(0.0)
             }
+            MelFilter(first, weights)
         }
     }
 
