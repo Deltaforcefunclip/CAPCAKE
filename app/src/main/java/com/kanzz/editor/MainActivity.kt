@@ -1276,8 +1276,8 @@ class MainActivity : AppCompatActivity() {
                 } catch (_: Exception) {}
                 autoCutExecutor.execute {
                     try {
-                        val name = queryDisplayName(uri)
-                        AudioEffectReferenceLibrary.import(this, uri, name)
+                        val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Audio effect.m4a"
+                        AudioEffectReferenceLibrary.addFromUri(this, uri, name)
                         handler.post {
                             if (!isFinishing && !isDestroyed) showAutoCutPopup()
                         }
