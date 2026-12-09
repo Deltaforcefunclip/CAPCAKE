@@ -7415,10 +7415,10 @@ class MainActivity : AppCompatActivity() {
         autoCutExecutor.execute {
             try {
                 val uris = videos.map { it.sourceUri }.distinct()
-                val matches = linkedMapOf<String, List<AutoCutSpeechAnalyzer.Segment>>()
+                val matches = linkedMapOf<String, List<AudioEffectReferenceMatcher.Match>>()
                 uris.forEachIndexed { index, uri ->
                     if (cancelled.get()) throw InterruptedException("Dibatalkan")
-                    speech[uri] = AudioEffectReferenceMatcher.findMatches(this, uri, references, 55, cancelled) { p ->
+                    matches[uri] = AudioEffectReferenceMatcher.findMatches(this, uri, references, 55, cancelled) { p ->
                         val total = if (p < 12) p.coerceIn(0, 11) else
                             (12f + ((index + (p - 12).coerceAtLeast(0) / 88f) / uris.size) * 88f)
                                 .toInt().coerceIn(12, 99)
@@ -7441,7 +7441,7 @@ class MainActivity : AppCompatActivity() {
                         resultClips.add(clip)
                         firstId[clip.id] = clip.id; lastId[clip.id] = clip.id
                     } else {
-                        val detected = speech[clip.sourceUri].orEmpty()
+                        val detected = matches[clip.sourceUri].orEmpty()
                         val ranges = detected.mapNotNull { match ->
                             // Padding memakai batas asli suara yang cocok: sebelum dari
                             // awal referensi, sesudah dari akhir referensi (bukan titik tengah).
