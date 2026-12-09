@@ -431,6 +431,7 @@ class MainActivity : AppCompatActivity() {
     private var actionCutBeforeMs = 2000
     private var actionCutAfterMs = 1500
     private var actionCutSensitivity = 85
+    private var actionCutScanIntervalMs = 750
     private var actionCutRunning = false
     private var actionCutCancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null
 
@@ -6477,6 +6478,31 @@ class MainActivity : AppCompatActivity() {
         }
         durationSlider("Sebelum kejadian", actionCutBeforeMs) { actionCutBeforeMs = it }
         durationSlider("Sesudah kejadian", actionCutAfterMs) { actionCutAfterMs = it }
+        section("KECEPATAN SCAN FRAME")
+        val samplingText = TextView(this).apply {
+            text = String.format(Locale.US, "%.2f detik / frame", actionCutScanIntervalMs / 1000f)
+            textSize = 11f; setTextColor(green); gravity = Gravity.END
+        }
+        root.addView(samplingText)
+        root.addView(SeekBar(this).apply {
+            max = 27
+            progress = ((actionCutScanIntervalMs - 150) / 50).coerceIn(0, 27)
+            progressTintList = android.content.res.ColorStateList.valueOf(green)
+            thumbTintList = android.content.res.ColorStateList.valueOf(green)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(bar: SeekBar?, p: Int, fromUser: Boolean) {
+                    actionCutScanIntervalMs = 150 + p * 50
+                    samplingText.text = String.format(Locale.US, "%.2f detik / frame", actionCutScanIntervalMs / 1000f)
+                }
+                override fun onStartTrackingTouch(bar: SeekBar?) {}
+                override fun onStopTrackingTouch(bar: SeekBar?) {}
+            })
+        }, LinearLayout.LayoutParams(-1, dp(34)))
+        root.addView(TextView(this).apply {
+            text = "Lebih rapat = lebih teliti tetapi lebih lama. Lebih renggang = scan lebih cepat, namun aksi singkat bisa terlewat."
+            textSize = 9f; setTextColor(Color.GRAY)
+        })
+
         section("KEPEKAAN DETEKSI")
         val sensitivityText = TextView(this).apply {
             text = "$actionCutSensitivity%"; textSize = 11f; setTextColor(green); gravity = Gravity.END
@@ -6544,10 +6570,17 @@ class MainActivity : AppCompatActivity() {
         val templates = actionCutReferences.map { ActionCutTemplate(it.id, it.name, it.bitmap) }
         val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
         actionCutCancelFlag = cancelled; actionCutRunning = true
-        // ACTION CUT mengambil alih sesi editor sementara: hentikan playback utama,
-        // decoder scrub, playback layer-tail, dan preview overlay. Dialog modal di bawah
-        // juga mengunci sentuhan ke timeline serta kontrol editor sampai scan selesai.
+        // Simpan posisi visual lalu hentikan seluruh sesi editor, termasuk callback
+        // scrub/proxy otomatis. Cache proxy tidak dihapus; hanya decoder aktif dilepas.
         if (isLayerTailPlaying) pauseLayerTailPlayback()
+        val scanPositionMs = when {
+            isLayerTailPositionActive -> layerTailPositionMs
+            dedicatedScrubProxyActive || isTimelineScrubbing -> timelineController.positionMs
+            else -> currentTimelinePosition()
+        }.coerceIn(0L, projectDurationMs())
+        timelineController.setPosition(scanPositionMs)
+        pauseAutomaticScrubProxy("action-cut-scan")
+        resetScrubSessionForProjectSwitch("action-cut-scan")
         player.pause(); player.playWhenReady = false
         dedicatedScrubPlayer?.pause()
         overlayPreviewSessions.values.forEach { session -> runCatching { session.player.pause() } }
@@ -6580,7 +6613,7 @@ class MainActivity : AppCompatActivity() {
                 clips.forEachIndexed { index, clip ->
                     if (cancelled.get()) throw InterruptedException("Dibatalkan")
                     matches.addAll(ActionCutTemplateScanner.scanClip(
-                        this, clip, templates, actionCutSensitivity, cancelled
+                        this, clip, templates, actionCutSensitivity, actionCutScanIntervalMs, cancelled
                     ) { local ->
                         val total = (((index + local / 100f) / clips.size) * 100f).toInt().coerceIn(0, 99)
                         handler.post {
@@ -6601,7 +6634,8 @@ class MainActivity : AppCompatActivity() {
                             val clusters = mutableListOf<MutableList<ActionCutMatch>>()
                             ordered.forEach { item ->
                                 val last = clusters.lastOrNull()
-                                if (last == null || item.sourceTimeMs - last.last().sourceTimeMs > 2000L) {
+                                if (last == null || item.sourceTimeMs - last.last().sourceTimeMs >
+                                    maxOf(900L, actionCutScanIntervalMs.toLong() + 350L)) {
                                     clusters.add(mutableListOf(item))
                                 } else last.add(item)
                             }
@@ -6618,19 +6652,21 @@ class MainActivity : AppCompatActivity() {
                         actionCutSelectedMatchKeys.add(match.clipId + "|" + match.targetId + "|" + match.sourceTimeMs)
                     }
                     if (actionCutDetections.isEmpty()) {
+                        restoreActionCutEditor(scanPositionMs, rebuildMainPreview = true)
                         showActionCutPopup()
                         handler.postDelayed({
-                            if (!isFinishing && !isDestroyed) showMessage("Tidak ditemukan kecocokan. Coba crop referensi lebih rapat atau turunkan kepekaan deteksi.")
+                            if (!isFinishing && !isDestroyed) showMessage("Tidak ditemukan kecocokan. Coba crop referensi lebih rapat atau naikkan kepekaan deteksi.")
                         }, 350L)
                     } else {
                         applyActionCutSelection(actionCutBeforeMs.toLong(), actionCutAfterMs.toLong())
-                        if (!isFinishing && !isDestroyed) syncOverlayVideoPreview()
+                        restoreActionCutEditor(scanPositionMs, rebuildMainPreview = false)
                     }
                 }
             } catch (error: Exception) {
                 val wasCancelled = cancelled.get() || error is InterruptedException
                 handler.post {
                     progressDialog.dismiss(); actionCutRunning = false; actionCutCancelFlag = null
+                    if (!isFinishing && !isDestroyed) restoreActionCutEditor(scanPositionMs, rebuildMainPreview = true)
                     if (!wasCancelled && !isFinishing && !isDestroyed) {
                         showMessage("ACTION CUT gagal: " + (error.localizedMessage ?: error.javaClass.simpleName))
                     }
@@ -6638,6 +6674,27 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun restoreActionCutEditor(positionMs: Long, rebuildMainPreview: Boolean) {
+        if (isFinishing || isDestroyed) return
+        val safePosition = positionMs.coerceIn(0L, projectDurationMs())
+        handler.removeCallbacks(layerTailPlaybackRunnable)
+        isLayerTailPlaying = false
+        layerTailPositionMs = safePosition
+        isLayerTailPositionActive = safePosition >= videoClipManager.durationMs &&
+            safePosition < projectDurationMs()
+        setLayerTailPreview(isLayerTailPositionActive)
+        timelineController.setPosition(safePosition)
+        if (::playerView.isInitialized && ::player.isInitialized) playerView.player = player
+        if (rebuildMainPreview) {
+            refreshEditedPreview(safePosition)
+        } else {
+            syncOverlayVideoPreview()
+            updateTime()
+        }
+        scheduleAutomaticScrubProxyResume("action-cut-finished")
+        updatePlayButton()
     }
 
     private fun applyActionCutSelection(beforeMs: Long, afterMs: Long) {
