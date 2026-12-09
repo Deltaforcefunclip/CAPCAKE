@@ -1078,7 +1078,7 @@ class MainActivity : AppCompatActivity() {
                         target >= it.timelineStartMs && target < it.timelineEndMs && !it.isImage
                     }
                     dedicatedScrubExpectedFramePositionMs = targetClip?.let {
-                        (target - it.timelineStartMs).coerceAtLeast(0L)
+                        scrubProxyChunkLocalPositionMs(it, target)
                     } ?: -1L
                     normalScrubExpectedFramePositionMs = if (targetClip != null) {
                         expectedMainPlayerFramePositionMs(target)
@@ -1135,7 +1135,7 @@ class MainActivity : AppCompatActivity() {
                         finalTarget < it.timelineEndMs && !it.isImage
                 }
                 dedicatedScrubExpectedFramePositionMs = finalClip?.let {
-                    (finalTarget - it.timelineStartMs).coerceAtLeast(0L)
+                    scrubProxyChunkLocalPositionMs(it, finalTarget)
                 } ?: -1L
                 if (finalClip != null) {
                     scrubSeekInFlight = true
@@ -4279,6 +4279,51 @@ class MainActivity : AppCompatActivity() {
         return File(previewProxyDirectory(), "${digest}.mp4")
     }
 
+    // Proxy scrubbing dibuat per potongan sumber 5 detik agar pekerjaan awal ringan.
+    private val scrubProxyChunkDurationMs = 5_000L
+
+    private fun buildScrubProxyChunks(clip: VideoClip): List<VideoClip> {
+        if (clip.isImage || clip.durationMs <= 0L) return emptyList()
+        val safeSpeed = clip.speed.coerceIn(0.25f, 4f)
+        val chunks = ArrayList<VideoClip>()
+        var sourceOffsetMs = 0L
+        while (sourceOffsetMs < clip.durationMs) {
+            val chunkDurationMs = minOf(scrubProxyChunkDurationMs, clip.durationMs - sourceOffsetMs)
+                .coerceAtLeast(1L)
+            chunks.add(
+                clip.copy(
+                    sourceStartMs = clip.sourceStartMs + sourceOffsetMs,
+                    durationMs = chunkDurationMs,
+                    timelineStartMs = clip.timelineStartMs + (sourceOffsetMs / safeSpeed).toLong()
+                )
+            )
+            sourceOffsetMs += chunkDurationMs
+        }
+        return chunks
+    }
+
+    private fun scrubProxyChunkAt(clip: VideoClip, positionMs: Long): VideoClip {
+        val safeSpeed = clip.speed.coerceIn(0.25f, 4f)
+        val sourceOffsetMs = (((positionMs - clip.timelineStartMs).coerceAtLeast(0L) * safeSpeed)
+            .toLong()).coerceIn(0L, (clip.durationMs - 1L).coerceAtLeast(0L))
+        val chunkStartMs = (sourceOffsetMs / scrubProxyChunkDurationMs) * scrubProxyChunkDurationMs
+        val chunkDurationMs = minOf(scrubProxyChunkDurationMs, clip.durationMs - chunkStartMs)
+            .coerceAtLeast(1L)
+        return clip.copy(
+            sourceStartMs = clip.sourceStartMs + chunkStartMs,
+            durationMs = chunkDurationMs,
+            timelineStartMs = clip.timelineStartMs + (chunkStartMs / safeSpeed).toLong()
+        )
+    }
+
+    private fun scrubProxyChunkLocalPositionMs(clip: VideoClip, positionMs: Long): Long {
+        val safeSpeed = clip.speed.coerceIn(0.25f, 4f)
+        val sourceOffsetMs = (((positionMs - clip.timelineStartMs).coerceAtLeast(0L) * safeSpeed)
+            .toLong()).coerceIn(0L, (clip.durationMs - 1L).coerceAtLeast(0L))
+        val chunkStartMs = (sourceOffsetMs / scrubProxyChunkDurationMs) * scrubProxyChunkDurationMs
+        return (sourceOffsetMs - chunkStartMs).coerceAtLeast(0L)
+    }
+
     private fun ensurePreviewProxies(quality: Int, fps: Int) {
         if (quality <= 0 || videoClipManager.clips.isEmpty() || proxyTransformer != null) return
         proxyGenerationIsAutomatic = false
@@ -4348,15 +4393,25 @@ class MainActivity : AppCompatActivity() {
         }
 
         proxyQueue.clear()
-        videoClipManager.clips.filter { !it.isImage }
+        val playheadMs = currentTimelinePosition()
+        val pendingChunks = videoClipManager.clips
+            .filter { !it.isImage }
+            .flatMap { buildScrubProxyChunks(it) }
             .distinctBy { previewProxyFile(it, 540, 30).name }
-            .forEach { clip ->
-                val cached = previewProxyFile(clip, 540, 30)
-                if (!cached.isFile || cached.length() < 1024L) {
+            .filter { chunk ->
+                val cached = previewProxyFile(chunk, 540, 30)
+                if (cached.isFile && cached.length() >= 1024L) false
+                else {
                     cached.delete()
-                    proxyQueue.addLast(clip)
+                    true
                 }
             }
+            .sortedBy { chunk ->
+                kotlin.math.abs(
+                    (chunk.timelineStartMs + chunk.timelineDurationMs / 2L) - playheadMs
+                )
+            }
+        pendingChunks.forEach { proxyQueue.addLast(it) }
 
         if (proxyQueue.isEmpty()) {
             proxyAutoPaused = false
@@ -4391,15 +4446,25 @@ class MainActivity : AppCompatActivity() {
                 proxyGeneratingScrubPass = true
                 proxyTargetQuality = 540
                 proxyTargetFps = 30
-                videoClipManager.clips.filter { !it.isImage }
+                val playheadMs = currentTimelinePosition()
+                val pendingChunks = videoClipManager.clips
+                    .filter { !it.isImage }
+                    .flatMap { buildScrubProxyChunks(it) }
                     .distinctBy { previewProxyFile(it, 540, 30).name }
-                    .forEach { clip ->
-                        val cached = previewProxyFile(clip, 540, 30)
-                        if (!cached.exists() || cached.length() < 1024L) {
+                    .filter { chunk ->
+                        val cached = previewProxyFile(chunk, 540, 30)
+                        if (cached.isFile && cached.length() >= 1024L) false
+                        else {
                             cached.delete()
-                            proxyQueue.addLast(clip)
+                            true
                         }
                     }
+                    .sortedBy { chunk ->
+                        kotlin.math.abs(
+                            (chunk.timelineStartMs + chunk.timelineDurationMs / 2L) - playheadMs
+                        )
+                    }
+                pendingChunks.forEach { proxyQueue.addLast(it) }
                 if (proxyQueue.isNotEmpty()) {
                     proxyProgressText?.text = "Menyiapkan proxy scrubbing 540p..."
                     startNextPreviewProxy()
@@ -4892,9 +4957,13 @@ class MainActivity : AppCompatActivity() {
         val clip = videoClipManager.clips.firstOrNull {
             positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs && !it.isImage
         } ?: return
-        val proxy = previewProxyFile(clip, 540, 30)
+        val proxyChunk = scrubProxyChunkAt(clip, positionMs)
+        val proxy = previewProxyFile(proxyChunk, 540, 30)
             .takeIf { it.exists() && it.length() >= 1024L } ?: run {
-                recordPlaybackDiagnostic("SCRUB_PROXY_UNAVAILABLE clip=${clip.id.take(8)}")
+                recordPlaybackDiagnostic(
+                    "SCRUB_PROXY_CHUNK_UNAVAILABLE clip=${clip.id.take(8)} " +
+                        "chunkStart=${proxyChunk.sourceStartMs - clip.sourceStartMs}ms"
+                )
                 return
             }
         val scrubPlayer = dedicatedScrubPlayer ?: ExoPlayer.Builder(this).build().also {
@@ -4958,7 +5027,7 @@ class MainActivity : AppCompatActivity() {
         // sync frame. The proxy has keyframes every 100 ms, keeping preview close
         // to the requested position without always decoding forward from an older keyframe.
         scrubPlayer.setSeekParameters(SeekParameters(50_000L, 50_000L))
-        val localMs = (positionMs - clip.timelineStartMs).coerceAtLeast(0L)
+        val localMs = scrubProxyChunkLocalPositionMs(clip, positionMs)
         if (changedClip) {
             scrubPlayer.setMediaItem(MediaItem.fromUri(Uri.fromFile(proxy)), localMs)
             scrubPlayer.prepare()
@@ -4970,7 +5039,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun dedicatedScrubProxyPositionInClip(): Long {
         val clip = videoClipManager.clips.firstOrNull { it.id == dedicatedScrubProxyClipId } ?: return -1L
-        return (pendingScrubPositionMs - clip.timelineStartMs).coerceAtLeast(0L)
+        return scrubProxyChunkLocalPositionMs(clip, pendingScrubPositionMs)
     }
 
     /** true bila target berhasil dikirim ke decoder proxy khusus. */
@@ -4979,9 +5048,14 @@ class MainActivity : AppCompatActivity() {
         val clip = videoClipManager.clips.firstOrNull {
             positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs && !it.isImage
         } ?: run { stopDedicatedScrubProxy(); return false }
-        val proxy = previewProxyFile(clip, 540, 30)
+        val proxyChunk = scrubProxyChunkAt(clip, positionMs)
+        val proxy = previewProxyFile(proxyChunk, 540, 30)
             .takeIf { it.exists() && it.length() >= 1024L } ?: run {
                 stopDedicatedScrubProxy()
+                recordPlaybackDiagnostic(
+                    "SCRUB_PROXY_CHUNK_MISS clip=${clip.id.take(8)} " +
+                        "chunkStart=${proxyChunk.sourceStartMs - clip.sourceStartMs}ms"
+                )
                 return false
             }
         val scrubPlayer = dedicatedScrubPlayer ?: return false
@@ -4990,7 +5064,7 @@ class MainActivity : AppCompatActivity() {
         scrubPlayer.setSeekParameters(
             if (exact) SeekParameters.EXACT else SeekParameters(50_000L, 50_000L)
         )
-        val localMs = (positionMs - clip.timelineStartMs).coerceAtLeast(0L)
+        val localMs = scrubProxyChunkLocalPositionMs(clip, positionMs)
         if (dedicatedScrubProxyClipId != clip.id || dedicatedScrubProxyUri != proxy.absolutePath) {
             dedicatedScrubProxyClipId = clip.id
             dedicatedScrubProxyUri = proxy.absolutePath
@@ -5267,7 +5341,7 @@ class MainActivity : AppCompatActivity() {
                 target >= it.timelineStartMs && target < it.timelineEndMs && !it.isImage
             }
             dedicatedScrubExpectedFramePositionMs = targetClip?.let {
-                (target - it.timelineStartMs).coerceAtLeast(0L)
+                scrubProxyChunkLocalPositionMs(it, target)
             } ?: -1L
             if (seekDedicatedScrubProxy(target)) {
                 updateTime()
