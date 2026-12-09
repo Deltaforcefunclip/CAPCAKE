@@ -7218,6 +7218,7 @@ class MainActivity : AppCompatActivity() {
             max = 100; progress = 0
             progressTintList = android.content.res.ColorStateList.valueOf(green)
         }
+        lateinit var progressDialog: androidx.appcompat.app.AlertDialog
         val cancel = TextView(this).apply {
             text = "BATALKAN"; gravity = Gravity.CENTER; textSize = 13f
             typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
@@ -7231,6 +7232,7 @@ class MainActivity : AppCompatActivity() {
         box.addView(bar, LinearLayout.LayoutParams(-1, dp(8)))
         box.addView(cancel, LinearLayout.LayoutParams(-1, dp(48)))
         val dialog = androidx.appcompat.app.AlertDialog.Builder(this).setView(box).create()
+        progressDialog = dialog
         dialog.setCancelable(false); dialog.setCanceledOnTouchOutside(false)
         dialog.setOnShowListener {
             dialog.window?.setBackgroundDrawable(android.graphics.drawable.GradientDrawable().apply {
@@ -7394,8 +7396,10 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE)
             setPadding(dp(12), dp(12), dp(12), dp(8))
             setOnClickListener {
-                cancelled.set(true); autoCutWorker?.cancel(true)
+                cancelled.set(true)
+                autoCutWorker?.cancel(true)
                 text = "MEMBATALKAN..."; isEnabled = false; alpha = 0.6f
+                if (::progressDialog.isInitialized) progressDialog.dismiss()
             }
         }
         box.addView(status)
@@ -7425,7 +7429,7 @@ class MainActivity : AppCompatActivity() {
                             (12f + ((index + (p - 12).coerceAtLeast(0) / 88f) / uris.size) * 88f)
                                 .toInt().coerceIn(12, 99)
                         handler.post {
-                            if (autoCutRunning && !isFinishing && !isDestroyed) {
+                            if (autoCutRunning && dialog.isShowing && !isFinishing && !isDestroyed) {
                                 bar.progress = total; percent.text = "$total%"
                                 status.text = "Mencari audio effect • ${index + 1}/${uris.size}"
                             }
