@@ -6949,7 +6949,6 @@ class MainActivity : AppCompatActivity() {
         showActionCutCropDialog(bitmap.copy(Bitmap.Config.ARGB_8888, false), null, true) { roi ->
             if (forPoints) actionCutPointsRoi = roi else actionCutNameRoi = roi
             showMessage("Area OCR " + label + " berhasil disimpan.")
-            showActionCutPopup()
         }
     }
 
