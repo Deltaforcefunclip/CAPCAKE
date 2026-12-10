@@ -174,8 +174,9 @@ object ActionCutTemplateScanner {
                         val colorMask = bitmapToColorMask(calibrationFrame)
                         try {
                             val (roi, _) = extractPaddedRoi(gray, template)
+                            val (roiColor, _) = extractPaddedRoi(colorMask, template)
                             try {
-                                val calibration = findBest(roi, colorMask, template)
+                                val calibration = findBest(roi, roiColor, template)
                                 if (calibration.width <= 0 || calibration.height <= 0 ||
                                     calibration.score < 42f
                                 ) {
@@ -187,6 +188,7 @@ object ActionCutTemplateScanner {
                                 }
                             } finally {
                                 roi.release()
+                                roiColor.release()
                             }
                         } finally {
                             gray.release()
@@ -216,8 +218,9 @@ object ActionCutTemplateScanner {
                             prepared.forEach { template ->
                                 if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
                                 val (roiGray, offset) = extractPaddedRoi(frameGray, template)
+                                val (roiColor, _) = extractPaddedRoi(frameColorMask, template)
                                 try {
-                                    val best = findBest(roiGray, frameColorMask, template)
+                                    val best = findBest(roiGray, roiColor, template)
                                     if (best.score >= threshold && best.width > 0 && best.height > 0) {
                                         val boxCenterX =
                                             (offset.first + best.x + best.width / 2f) / frameGray.cols()
@@ -238,6 +241,7 @@ object ActionCutTemplateScanner {
                                     }
                                 } finally {
                                     roiGray.release()
+                                    roiColor.release()
                                 }
                             }
                         } finally {
@@ -415,8 +419,9 @@ object ActionCutTemplateScanner {
                         val colorMask = bitmapToColorMask(frame)
                         try {
                             val (roiGray, offset) = extractPaddedRoi(gray, template)
+                            val (roiColor, _) = extractPaddedRoi(colorMask, template)
                             try {
-                                val candidate = findBest(roiGray, colorMask, template)
+                                val candidate = findBest(roiGray, roiColor, template)
                                 if (candidate.score > bestRefined.score &&
                                     candidate.width > 0 && candidate.height > 0
                                 ) {
@@ -439,6 +444,7 @@ object ActionCutTemplateScanner {
                                 }
                             } finally {
                                 roiGray.release()
+                                roiColor.release()
                             }
                         } finally {
                             gray.release()
