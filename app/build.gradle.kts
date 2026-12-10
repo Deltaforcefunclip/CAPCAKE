@@ -63,6 +63,8 @@ dependencies {
     implementation("org.tensorflow:tensorflow-lite:2.17.0")
     // OpenCV native vision engine for ACTION CUT feature matching.
     implementation("org.opencv:opencv:4.10.0")
+    // On-device Latin OCR for ACTION CUT HUD points and player-name evidence.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 
     // Offline Indonesian Whisper; model weights are downloaded/imported separately, not bundled in APK.
     implementation("com.github.k2-fsa:sherpa-onnx:v2.0.1") {
