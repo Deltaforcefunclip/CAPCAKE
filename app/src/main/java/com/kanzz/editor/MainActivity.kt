@@ -6466,8 +6466,10 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
         }
         root.addView(playerNameInput, LinearLayout.LayoutParams(-1, dp(40)))
-        root.addView(button("ATUR AREA KILL POINT") { captureActionCutOcrRegion(true) },
-            LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(4) })
+        root.addView(TextView(this).apply {
+            text = "Area point memakai kotak referensi tengkorak yang sama. Pastikan kotak referensi mencakup tengkorak dan angka point."
+            textSize = 10f; setTextColor(Color.LTGRAY)
+        })
         root.addView(button("ATUR AREA NAMA PEMAIN") { captureActionCutOcrRegion(false) },
             LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(4) })
         pointThresholdInput.setOnFocusChangeListener { _, focused ->
@@ -6641,7 +6643,9 @@ class MainActivity : AppCompatActivity() {
             showMessage("Kosongkan layer audio, text, effect, dan overlay sebelum ACTION CUT agar sinkronisasi aman.")
             return
         }
-        if (actionCutUsePointOcr && !actionCutPointsRoiConfigured) { showMessage("Pilih area layar KILL POINT terlebih dahulu."); return }
+        if (actionCutUsePointOcr && actionCutReferences.none { it.sourceTimeMs != null }) {
+            showMessage("Untuk memakai OCR point, ambil referensi tengkorak dari preview agar area point dapat memakai kotak yang sama."); return
+        }
         if (actionCutUsePlayerNameOcr && !actionCutNameRoiConfigured) { showMessage("Pilih area layar NAMA PEMAIN terlebih dahulu."); return }
         val clips = videoClipManager.clips.map { it.copy() }.filter { !it.isImage }
         if (clips.isEmpty()) { showMessage("Tidak ada video di timeline utama."); return }
@@ -6721,11 +6725,14 @@ class MainActivity : AppCompatActivity() {
                         })
                     }
                     if (actionCutUsePointOcr || (actionCutUsePlayerNameOcr && actionCutPlayerName.isNotBlank())) {
+                        val sharedSkullPointRoi = actionCutReferences.firstOrNull { it.sourceTimeMs != null }
                         val settings = ActionCutOcrSettings(
                             playerName = if (actionCutUsePlayerNameOcr) actionCutPlayerName.trim() else "",
                             minimumPoints = actionCutMinimumPoints,
-                            pointsLeft = actionCutPointsRoi.left, pointsTop = actionCutPointsRoi.top,
-                            pointsRight = actionCutPointsRoi.right, pointsBottom = actionCutPointsRoi.bottom,
+                            pointsLeft = sharedSkullPointRoi?.roiLeft ?: 0f,
+                            pointsTop = sharedSkullPointRoi?.roiTop ?: 0f,
+                            pointsRight = sharedSkullPointRoi?.roiRight ?: 1f,
+                            pointsBottom = sharedSkullPointRoi?.roiBottom ?: 1f,
                             nameLeft = actionCutNameRoi.left, nameTop = actionCutNameRoi.top,
                             nameRight = actionCutNameRoi.right, nameBottom = actionCutNameRoi.bottom
                         )
