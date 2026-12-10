@@ -116,13 +116,15 @@ object ActionCutTemplateScanner {
     // Layout HUD kill untuk rekaman gameplay 1:1 yang sudah diuji.
     // ROI ini berada di sekitar ikon tengkorak; angka point di bawahnya tidak
     // pernah menjadi pemicu deteksi.
-    const val SKULL_ROI_LEFT = 0.40f
-    const val SKULL_ROI_TOP = 0.54f
-    const val SKULL_ROI_RIGHT = 0.60f
-    const val SKULL_ROI_BOTTOM = 0.74f
+    // Dua kotak terpisah dan tidak saling tumpang tindih untuk HUD 1:1.
+    // Kotak tengkorak hanya mencakup area ikon; angka point berada di kotaknya sendiri.
+    const val SKULL_ROI_LEFT = 0.42f
+    const val SKULL_ROI_TOP = 0.58f
+    const val SKULL_ROI_RIGHT = 0.58f
+    const val SKULL_ROI_BOTTOM = 0.66f
 
     const val POINT_ROI_LEFT = 0.42f
-    const val POINT_ROI_TOP = 0.66f
+    const val POINT_ROI_TOP = 0.67f
     const val POINT_ROI_RIGHT = 0.58f
     const val POINT_ROI_BOTTOM = 0.78f
 
@@ -238,6 +240,10 @@ object ActionCutTemplateScanner {
                             if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
                             val (roiGray, roiColor, offset) = createSkullRoi(frame)
                             try {
+                                // Lewati frame secepatnya bila kotak tengkorak tidak
+                                // mengandung piksel terang (putih/kuning). Kotak point
+                                // berada di luar crop ini sehingga angka tidak dihitung.
+                                if (Core.countNonZero(roiColor) < 4) return@forEach
                                 val best = findBest(roiGray, roiColor, template)
                                 if (best.score >= threshold && best.width > 0 && best.height > 0) {
                                     events.getValue(template.id).add(
@@ -443,6 +449,9 @@ object ActionCutTemplateScanner {
                     try {
                         val (roiGray, roiColor, offset) = createSkullRoi(frame)
                         try {
+                            // Refinement juga hanya berjalan jika ada warna objek
+                            // di kotak tengkorak; angka point tidak masuk area ini.
+                            if (Core.countNonZero(roiColor) >= 4) {
                             val candidate = findBest(roiGray, roiColor, template)
                             if (candidate.score > bestRefined.score &&
                                 candidate.width > 0 && candidate.height > 0
@@ -455,6 +464,7 @@ object ActionCutTemplateScanner {
                                     widthRatio = (candidate.width.toFloat() / frame.width).coerceIn(0f, 1f),
                                     heightRatio = (candidate.height.toFloat() / frame.height).coerceIn(0f, 1f)
                                 )
+                            }
                             }
                         } finally {
                             roiGray.release()
@@ -600,10 +610,12 @@ object ActionCutTemplateScanner {
     }
 
     private fun createSkullRoi(frame: Bitmap): Triple<Mat, Mat, Pair<Int, Int>> {
-        val left = (frame.width * 0.38f).toInt().coerceIn(0, frame.width - 1)
-        val top = (frame.height * 0.52f).toInt().coerceIn(0, frame.height - 1)
-        val right = (frame.width * 0.62f).toInt().coerceIn(left + 1, frame.width)
-        val bottom = (frame.height * 0.76f).toInt().coerceIn(top + 1, frame.height)
+        // Crop khusus ikon tengkorak. Kotak angka point dimulai pada y=0.67,
+        // terpisah dari kotak tengkorak yang berakhir pada y=0.66.
+        val left = (frame.width * SKULL_ROI_LEFT).toInt().coerceIn(0, frame.width - 1)
+        val top = (frame.height * SKULL_ROI_TOP).toInt().coerceIn(0, frame.height - 1)
+        val right = (frame.width * SKULL_ROI_RIGHT).toInt().coerceIn(left + 1, frame.width)
+        val bottom = (frame.height * SKULL_ROI_BOTTOM).toInt().coerceIn(top + 1, frame.height)
         val crop = Bitmap.createBitmap(frame, left, top, right - left, bottom - top)
         return try {
             Triple(bitmapToGray(crop), bitmapToColorMask(crop), left to top)
