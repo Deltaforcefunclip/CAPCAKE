@@ -7338,6 +7338,11 @@ class MainActivity : AppCompatActivity() {
                         dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null
                         return@post
                     }
+                    // Lepaskan status sibuk sebelum operasi UI/proyek yang lebih berat.
+                    // Jika salah satu langkah refresh gagal, tombol AUTO CUT tidak terkunci.
+                    autoCutRunning = false
+                    autoCutCancelFlag = null
+                    autoCutWorker = null
                     bar.progress = 100; percent.text = "100%"; status.text = "Menerapkan hasil pemotongan..."
                     pushUndoSnapshot()
                     videoClipManager.clips.clear()
@@ -7543,9 +7548,13 @@ class MainActivity : AppCompatActivity() {
                 }
                 handler.post {
                     if (cancelled.get() || isFinishing || isDestroyed) {
-                        dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null
+                        dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null; autoCutWorker = null
                         return@post
                     }
+                    // Hindari flag sibuk tertinggal jika refresh timeline melempar error.
+                    autoCutRunning = false
+                    autoCutCancelFlag = null
+                    autoCutWorker = null
                     bar.progress = 100; percent.text = "100%"; status.text = "Menerapkan hasil pemotongan..."
                     pushUndoSnapshot()
                     videoClipManager.clips.clear()
