@@ -31,8 +31,6 @@ object ActionCutOcrScanner {
         val retriever = MediaMetadataRetriever()
         val pointHits = mutableListOf<Long>()
         val nameHits = mutableListOf<Long>()
-        var previousPoints: Int? = null
-        var lastPointReadAt = Long.MIN_VALUE
         val start = clip.sourceStartMs.coerceAtLeast(0L)
         val end = (clip.sourceStartMs + clip.durationMs).coerceAtLeast(start)
         val interval = intervalMs.coerceIn(250, 2000).toLong()
@@ -51,17 +49,12 @@ object ActionCutOcrScanner {
                     val pointText = regionText(result, frame, settings.pointsLeft, settings.pointsTop, settings.pointsRight, settings.pointsBottom)
                     val nameText = regionText(result, frame, settings.nameLeft, settings.nameTop, settings.nameRight, settings.nameBottom)
                     if (settings.playerName.isNotBlank() && nameText.contains(settings.playerName.trim(), true)) nameHits.add(time)
-                    val values = Regex("\\d{2,6}").findAll(pointText.replace(",", "").replace(".", ""))
-                        .mapNotNull { it.value.toIntOrNull() }
-                    val points = values.maxOrNull()
-                    if (points != null) {
-                        if (lastPointReadAt != Long.MIN_VALUE && time - lastPointReadAt > settings.streakGapMs) previousPoints = null
-                        if (points >= settings.minimumPoints &&
-                            (previousPoints == null || points > previousPoints!!)) pointHits.add(time)
-                        // A falling counter indicates a HUD reset before the next streak.
-                        previousPoints = points
-                        lastPointReadAt = time
-                    }
+                    // Nilai point tidak dibatasi dan tidak harus naik. Satu angka OCR
+                    // yang terbaca di area HUD cukup menjadi bukti tambahan dekat tengkorak.
+                    val hasAnyNumber = Regex("\\d{1,6}").containsMatchIn(
+                        pointText.replace(",", "").replace(".", "")
+                    )
+                    if (hasAnyNumber) pointHits.add(time)
                 } finally { frame.recycle() }
                 index++; progress(((index * 100L) / total).toInt().coerceIn(0, 100)); time += interval
             }
