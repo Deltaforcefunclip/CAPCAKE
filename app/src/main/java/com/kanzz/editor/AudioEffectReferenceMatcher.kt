@@ -89,6 +89,14 @@ internal object AudioEffectReferenceMatcher {
      * Frequency-time fingerprint matching. Normalized log-Mel bands distinguish sounds
      * with similar loudness envelopes but different spectral signatures.
      */
+    private val waveformReferenceCache = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
+
+    /**
+     * Exact-source matching: normalized waveform cross-correlation.
+     * Coarse search samples the waveform sparsely, then refines promising
+     * candidates at full 16 kHz resolution. Local normalization tolerates
+     * gain changes between the reference export and gameplay decode.
+     */
     fun findMatches(
         context: Context,
         sourceUri: String,
@@ -101,104 +109,137 @@ internal object AudioEffectReferenceMatcher {
     ): List<Match> {
         require(references.isNotEmpty()) { "Pilih minimal satu audio referensi." }
         onProgress(1)
-        val samples = if (rangeEndMs != null) {
+        val source = if (rangeEndMs != null) {
             AutoCaptionAudioInput.read16kMonoRange(
                 context, Uri.parse(sourceUri), rangeStartMs, rangeEndMs
             ) { p ->
-            checkCancelled(cancelled)
-                onProgress(1 + p * 15 / 100)
+                checkCancelled(cancelled)
+                onProgress(1 + p * 14 / 100)
             }
         } else {
             AutoCaptionAudioInput.read16kMono(context, Uri.parse(sourceUri)) { p ->
                 checkCancelled(cancelled)
-                onProgress(1 + p * 15 / 100)
+                onProgress(1 + p * 14 / 100)
             }
         }
         checkCancelled(cancelled)
-        onProgress(16)
-        val source = extractFeatures(samples, cancelled) { onProgress(16 + it * 24 / 100) }
-        checkCancelled(cancelled)
-        onProgress(40)
+        onProgress(15)
 
         val output = mutableListOf<Match>()
         references.forEachIndexed { index, reference ->
             checkCancelled(cancelled)
-            val base = 40 + index * 58 / references.size
-            val referenceSpan = 58 / references.size
-            onProgress(base)
-            val cacheKey = reference.file.absolutePath + ":" + reference.file.length() + ":" + reference.file.lastModified()
-            val pattern = referenceFeatureCache[cacheKey] ?: run {
-                val refSamples = AutoCaptionAudioInput.read16kMono(context, Uri.fromFile(reference.file)) { p ->
+            val base = 15 + index * 84 / references.size
+            val span = 84 / references.size
+            val key = reference.file.absolutePath + ":" + reference.file.length() + ":" + reference.file.lastModified()
+            val pattern = waveformReferenceCache[key] ?: run {
+                val decoded = AutoCaptionAudioInput.read16kMono(context, Uri.fromFile(reference.file)) { p ->
                     checkCancelled(cancelled)
-                    onProgress(base + p * 6 / 100 / references.size)
-                }
-                checkCancelled(cancelled)
-                extractFeatures(refSamples, cancelled) {
-                    onProgress(base + 6 / references.size + it * 4 / 100 / references.size)
-                }.also { referenceFeatureCache[cacheKey] = it }
+                    onProgress(base + p * 8 / 100)
+                }.also { waveformReferenceCache[key] = it }
+                decoded
             }
-            if (pattern.vectors.size >= 8 && source.vectors.size >= pattern.vectors.size) {
-                val maxRms = pattern.rms.maxOrNull() ?: 0f
-                val active = pattern.rms.indices.filter {
-                    pattern.rms[it] >= maxOf(0.00035f, maxRms * 0.075f)
+            if (pattern.size >= RATE / 5 && source.size >= pattern.size) {
+                val sampleStride = 8       // 2 kHz sparse fingerprint
+                val searchStep = 80        // 5 ms coarse position step
+                val coarseIndices = (0 until pattern.size step sampleStride).toIntArray()
+                val coarseValues = FloatArray(coarseIndices.size) { pattern[coarseIndices[it]] }
+                val coarseMean = coarseValues.average().toFloat()
+                var coarseEnergy = 0.0
+                for (v in coarseValues) {
+                    val d = v - coarseMean
+                    coarseEnergy += d * d
                 }
-                if (active.size >= 6) {
-                    val threshold = (0.91f - sensitivity.coerceIn(0, 100) * 0.0022f)
-                        .coerceIn(0.67f, 0.91f)
-                    val lastPosition = source.vectors.size - pattern.vectors.size
-                    val found = mutableListOf<Match>()
-                    fun scoreAt(candidate: Int): Float {
-                        var dot = 0.0
-                        var compared = 0
-                        for (frame in active) {
-                            val sourceIndex = candidate + frame
-                            if (source.rms[sourceIndex] < 0.00025f) continue
-                            val a = pattern.vectors[frame]
-                            val b = source.vectors[sourceIndex]
-                            for (band in 0 until MEL_BANDS) dot += a[band] * b[band]
-                            compared++
-                        }
-                        return if (compared < active.size * 0.55f) -1f
-                            else (dot / (compared * MEL_BANDS)).toFloat()
+                val coarseNorm = kotlin.math.sqrt(coarseEnergy).coerceAtLeast(1e-9)
+                val fullMean = pattern.average().toFloat()
+                var fullEnergy = 0.0
+                for (v in pattern) {
+                    val d = v - fullMean
+                    fullEnergy += d * d
+                }
+                val fullNorm = kotlin.math.sqrt(fullEnergy).coerceAtLeast(1e-9)
+
+                fun coarseScore(at: Int): Float {
+                    var sum = 0.0
+                    var sourceSum = 0.0
+                    var sourceSquare = 0.0
+                    for (i in coarseIndices.indices) {
+                        val v = source[at + coarseIndices[i]].toDouble()
+                        sum += v * coarseValues[i]
+                        sourceSum += v
+                        sourceSquare += v * v
                     }
-                    // Tahap kasar melompati 3 dari 4 posisi. Kandidat yang lolos
-                    // diperiksa ulang pada posisi tetangga agar presisi waktu tetap terjaga.
-                    var position = 0
-                    var lastProgress = -1
-                    while (position <= lastPosition) {
-                        if ((position and 15) == 0) checkCancelled(cancelled)
-                        val pct = if (lastPosition == 0) 100 else position * 100 / lastPosition
-                        if (pct / 2 != lastProgress) {
-                            lastProgress = pct / 2
-                            onProgress(base + referenceSpan * 10 / 100 + pct * referenceSpan * 90 / 100 / 100)
-                        }
-                        val coarseScore = scoreAt(position)
-                        if (coarseScore >= threshold) {
-                            var bestPosition = position
-                            var bestScore = coarseScore
-                            val from = maxOf(0, position - 3)
-                            val to = minOf(lastPosition, position + 3)
-                            for (candidate in from..to) {
-                                if ((candidate and 15) == 0) checkCancelled(cancelled)
-                                val score = scoreAt(candidate)
-                                if (score > bestScore) {
-                                    bestScore = score
-                                    bestPosition = candidate
-                                }
+                    val count = coarseIndices.size.toDouble()
+                    val sourceVariance = (sourceSquare - sourceSum * sourceSum / count).coerceAtLeast(1e-12)
+                    val covariance = sum - sourceSum * coarseMean
+                    return (covariance / (coarseNorm * kotlin.math.sqrt(sourceVariance))).toFloat()
+                }
+
+                fun fullScore(at: Int): Float {
+                    var sourceSum = 0.0
+                    var sourceSquare = 0.0
+                    var dot = 0.0
+                    for (i in pattern.indices) {
+                        val v = source[at + i].toDouble()
+                        sourceSum += v
+                        sourceSquare += v * v
+                        dot += v * pattern[i]
+                    }
+                    val count = pattern.size.toDouble()
+                    val sourceVariance = (sourceSquare - sourceSum * sourceSum / count).coerceAtLeast(1e-12)
+                    val covariance = dot - sourceSum * fullMean
+                    return (covariance / (fullNorm * kotlin.math.sqrt(sourceVariance))).toFloat()
+                }
+
+                // Sensitivity lowers the acceptance threshold, but exact-source
+                // correlation remains deliberately stricter than spectral similarity.
+                val threshold = (0.94f - sensitivity.coerceIn(0, 100) * 0.0020f)
+                    .coerceIn(0.72f, 0.94f)
+                val coarseThreshold = maxOf(0.58f, threshold - 0.16f)
+                val lastPosition = source.size - pattern.size
+                var position = 0
+                var lastProgress = -1
+                val found = mutableListOf<Match>()
+                while (position <= lastPosition) {
+                    if ((position and 4095) == 0) checkCancelled(cancelled)
+                    val pct = if (lastPosition == 0) 100 else position * 100 / lastPosition
+                    if (pct / 2 != lastProgress) {
+                        lastProgress = pct / 2
+                        onProgress(base + span * 8 / 100 + pct * span * 92 / 100 / 100)
+                    }
+                    val score = coarseScore(position)
+                    if (score >= coarseThreshold) {
+                        // Refine around the coarse hit in 0.5 ms increments.
+                        var bestAt = position
+                        var bestScore = -1f
+                        val from = maxOf(0, position - searchStep)
+                        val to = minOf(lastPosition, position + searchStep)
+                        var candidate = from
+                        while (candidate <= to) {
+                            if ((candidate and 4095) == 0) checkCancelled(cancelled)
+                            val refined = fullScore(candidate)
+                            if (refined > bestScore) {
+                                bestScore = refined
+                                bestAt = candidate
                             }
-                            if (bestScore >= threshold) {
-                                val start = rangeStartMs + bestPosition * HOP_SIZE * 1000L / RATE
-                                val end = rangeStartMs +
-                                    (bestPosition + pattern.vectors.size) * HOP_SIZE * 1000L / RATE
-                                found.add(Match(start, end, reference.name, bestScore))
-                                position = bestPosition + maxOf(2, pattern.vectors.size / 2)
-                            } else position += 4
-                        } else position += 4
+                            candidate += 8
+                        }
+                        if (bestScore >= threshold) {
+                            val startMs = rangeStartMs + bestAt * 1000L / RATE
+                            val endMs = startMs + pattern.size * 1000L / RATE
+                            found.add(Match(startMs, endMs, reference.name, bestScore))
+                            // Skip the matched event itself, but continue searching
+                            // for later repetitions in the same timeline range.
+                            position = bestAt + maxOf(searchStep, pattern.size / 3)
+                        } else {
+                            position += searchStep
+                        }
+                    } else {
+                        position += searchStep
                     }
-                    output.addAll(found)
                 }
+                output.addAll(found)
             }
-            onProgress(40 + (index + 1) * 58 / references.size)
+            onProgress(15 + (index + 1) * 84 / references.size)
         }
         onProgress(100)
         return output.sortedBy { it.startMs }
