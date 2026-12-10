@@ -442,6 +442,8 @@ class MainActivity : AppCompatActivity() {
     private var actionCutMinimumPoints = 200
     private var actionCutPointsRoi = RectF(0f, 0f, 1f, 1f)
     private var actionCutNameRoi = RectF(0f, 0f, 1f, 1f)
+    private var actionCutPointsRoiConfigured = false
+    private var actionCutNameRoiConfigured = false
     private var actionCutRunning = false
     private var actionCutCancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null
 
@@ -6639,6 +6641,8 @@ class MainActivity : AppCompatActivity() {
             showMessage("Kosongkan layer audio, text, effect, dan overlay sebelum ACTION CUT agar sinkronisasi aman.")
             return
         }
+        if (actionCutUsePointOcr && !actionCutPointsRoiConfigured) { showMessage("Pilih area layar KILL POINT terlebih dahulu."); return }
+        if (actionCutUsePlayerNameOcr && !actionCutNameRoiConfigured) { showMessage("Pilih area layar NAMA PEMAIN terlebih dahulu."); return }
         val clips = videoClipManager.clips.map { it.copy() }.filter { !it.isImage }
         if (clips.isEmpty()) { showMessage("Tidak ada video di timeline utama."); return }
         val templates = actionCutReferences.map { ref ->
@@ -6947,7 +6951,13 @@ class MainActivity : AppCompatActivity() {
         if (bitmap == null) { showMessage("Frame preview belum tersedia. Geser playhead ke frame yang menampilkan poin/nama, lalu coba lagi."); return }
         val label = if (forPoints) "KILL POINT" else "NAMA PEMAIN"
         showActionCutCropDialog(bitmap.copy(Bitmap.Config.ARGB_8888, false), null, true) { roi ->
-            if (forPoints) actionCutPointsRoi = roi else actionCutNameRoi = roi
+            if (forPoints) {
+                actionCutPointsRoi = roi
+                actionCutPointsRoiConfigured = true
+            } else {
+                actionCutNameRoi = roi
+                actionCutNameRoiConfigured = true
+            }
             showMessage("Area OCR " + label + " berhasil disimpan.")
         }
     }
