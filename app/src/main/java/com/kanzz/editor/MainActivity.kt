@@ -6462,7 +6462,7 @@ class MainActivity : AppCompatActivity() {
         })
         val playerNameInput = EditText(this).apply {
             hint = "Masukkan nama persis seperti di game"
-            setText(actionCutPlayerName); singleLine = true; textSize = 11f
+            setText(actionCutPlayerName); setSingleLine(true); textSize = 11f
             setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
         }
         root.addView(playerNameInput, LinearLayout.LayoutParams(-1, dp(40)))
