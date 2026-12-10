@@ -555,6 +555,8 @@ class MainActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private val autoCutExecutor = Executors.newSingleThreadExecutor()
     private var autoCutRunning = false
+    private var autoCutLastSelectedTab = 0
+    private var mainToolMenuScrollX = 0
     private var autoCutCancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null
     @Volatile private var autoCutWorker: java.util.concurrent.Future<*>? = null
 
@@ -6974,7 +6976,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAutoCutPopup() {
-        if (autoCutRunning) return
+        if (autoCutRunning) {
+            showMessage("AUTO CUT sedang berjalan. Tunggu sampai proses selesai atau batalkan prosesnya.")
+            return
+        }
         if (autoCutLayerClipCount() > 0) {
             showMessage("AUTO CUT hanya dapat digunakan jika semua layer kosong.")
             return
@@ -7124,7 +7129,8 @@ class MainActivity : AppCompatActivity() {
         effectPage.visibility = View.GONE
 
         fun selectTab(index: Int) {
-            activePage = index
+            activePage = index.coerceIn(0, 1)
+            autoCutLastSelectedTab = activePage
             speechPage.visibility = if (index == 0) View.VISIBLE else View.GONE
             effectPage.visibility = if (index == 1) View.VISIBLE else View.GONE
             for (i in 0 until tabs.childCount) {
@@ -7185,11 +7191,14 @@ class MainActivity : AppCompatActivity() {
                 android.view.WindowManager.LayoutParams.WRAP_CONTENT)
         }
         dialog.show()
-        selectTab(0)
+        selectTab(autoCutLastSelectedTab)
     }
 
     private fun startAutoCut(toleranceMs: Long, sensitivity: Int) {
-        if (autoCutRunning || autoCutLayerClipCount() > 0) {
+        if (autoCutRunning) {
+            showMessage("AUTO CUT sedang berjalan. Tunggu sampai selesai atau batalkan prosesnya."); return
+        }
+        if (autoCutLayerClipCount() > 0) {
             showMessage("Kosongkan semua layer sebelum menjalankan AUTO CUT."); return
         }
         val sourceClips = videoClipManager.clips.map { it.copy() }
@@ -7360,7 +7369,10 @@ class MainActivity : AppCompatActivity() {
 
 
     private fun startAudioEffectCut(references: List<AudioEffectReferenceLibrary.Asset>, beforeMs: Long, afterMs: Long) {
-        if (autoCutRunning || autoCutLayerClipCount() > 0) {
+        if (autoCutRunning) {
+            showMessage("AUTO CUT sedang berjalan. Tunggu sampai selesai atau batalkan prosesnya."); return
+        }
+        if (autoCutLayerClipCount() > 0) {
             showMessage("Kosongkan semua layer sebelum menjalankan AUDIO EFFECT."); return
         }
         val sourceClips = videoClipManager.clips.map { it.copy() }
@@ -7686,6 +7698,14 @@ class MainActivity : AppCompatActivity() {
         if (::videoSelectionOverlay.isInitialized) videoSelectionOverlay.invalidate()
         if (!::toolsContainer.isInitialized) return
 
+        // Simpan posisi horizontal sebelum menu dibangun ulang. Mengetuk area
+        // kosong di atas menu dapat memicu refresh UI, tetapi tidak boleh
+        // mengembalikan daftar menu ke posisi paling kiri.
+        val previousMenuScroll = (0 until toolsContainer.childCount)
+            .mapNotNull { toolsContainer.getChildAt(it) as? HorizontalScrollView }
+            .firstOrNull()
+        if (previousMenuScroll != null) mainToolMenuScrollX = previousMenuScroll.scrollX
+
         toolsContainer.removeAllViews()
 
         // Garis pemisah tipis yang menandai batas tetap antara area layer dan menu utama.
@@ -7763,7 +7783,10 @@ class MainActivity : AppCompatActivity() {
 
         val scroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+            isFillViewport = false
             setBackgroundColor(bg)
+            setOnScrollChangeListener { _, x, _, _, _ -> mainToolMenuScrollX = x }
         }
 
         val row = LinearLayout(this).apply {
@@ -8248,6 +8271,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         scroll.addView(row)
+        scroll.post { scroll.scrollTo(mainToolMenuScrollX.coerceAtLeast(0), 0) }
 
         toolsContainer.addView(
             scroll,
