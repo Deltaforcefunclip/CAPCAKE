@@ -190,7 +190,7 @@ object ActionCutTemplateScanner {
             val level = sensitivity.coerceIn(0, 100)
             // Template ikon tengkorak yang sudah diisolasi jauh lebih spesifik.
             // Ambang tinggi mencegah teks/angka HUD dianggap sebagai tengkorak.
-            val threshold = (90f - level * 0.12f).coerceIn(78f, 90f)
+            val threshold = (92f - level * 0.27f).coerceIn(65f, 92f)
             val start = clip.sourceStartMs.coerceAtLeast(0L)
             val end = (clip.sourceStartMs + clip.durationMs).coerceAtLeast(start)
             val duration = (end - start).coerceAtLeast(1L)
@@ -261,8 +261,12 @@ object ActionCutTemplateScanner {
                                 prepared.forEach { template ->
                                     if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
                                     // Angka point tidak pernah masuk ROI ini dan tidak bisa memicu cut.
-                                    if (!hasPlausibleSkullComponent(roiColor, template)) return@forEach
+                                    // Filter komponen dipakai sebagai pemeriksaan tambahan, bukan gerbang mutlak.
+                                    // Ikon HUD dapat terpecah menjadi beberapa komponen saat animasi/fade.
+                                    // Template matching tetap memeriksa bentuk, tepi, warna, dan skala.
+                                    val plausibleComponent = hasPlausibleSkullComponent(roiColor, template)
                                     val best = findBest(roiGray, roiColor, template)
+                                    if (!plausibleComponent && best.score < threshold + 8f) return@forEach
                                     if (best.score >= threshold && best.width > 0 && best.height > 0) {
                                         events.getValue(template.id).add(
                                             HitSample(
@@ -470,10 +474,13 @@ object ActionCutTemplateScanner {
                         try {
                             // Refinement juga hanya berjalan jika ada warna objek
                             // di kotak tengkorak; angka point tidak masuk area ini.
-                            if (Core.countNonZero(roiColor) >= 4 &&
-                                hasPlausibleSkullComponent(roiColor, template)
-                            ) {
+                            if (Core.countNonZero(roiColor) >= 4) {
+                            val plausibleComponent = hasPlausibleSkullComponent(roiColor, template)
                             val candidate = findBest(roiGray, roiColor, template)
+                            if (!plausibleComponent && candidate.score < 73f) {
+                                time += stepMs
+                                continue
+                            }
                             if (candidate.score > bestRefined.score &&
                                 candidate.width > 0 && candidate.height > 0
                             ) {
