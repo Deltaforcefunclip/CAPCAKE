@@ -517,15 +517,19 @@ object ActionCutTemplateScanner {
                 val resizedEdges = Mat()
                 val resizedMask = Mat()
                 val edgeResult = Mat()
+                val normalizedGray = Mat()
+                val combinedResult = Mat()
                 try {
                     val targetSize = Size(width.toDouble(), height.toDouble())
                     Imgproc.resize(template.gray, resized, targetSize, 0.0, 0.0,
                         if (scale < 1f) Imgproc.INTER_AREA else Imgproc.INTER_CUBIC)
                     Imgproc.matchTemplate(frameGray, resized, grayResult, Imgproc.TM_CCOEFF_NORMED)
                     var grayExtrema = Core.minMaxLoc(grayResult)
+                    var grayUsesCorrelation = false
                     if (grayExtrema.maxVal < 0.0 || grayExtrema.maxVal.isNaN()) {
                         Imgproc.matchTemplate(frameGray, resized, grayResult, Imgproc.TM_CCORR_NORMED)
                         grayExtrema = Core.minMaxLoc(grayResult)
+                        grayUsesCorrelation = true
                     }
 
                     val hasEdges = !template.edge.empty() && Core.countNonZero(template.edge) >= 4
@@ -534,23 +538,29 @@ object ActionCutTemplateScanner {
                         Imgproc.resize(template.edgeMask, resizedMask, targetSize, 0.0, 0.0, Imgproc.INTER_NEAREST)
                         Imgproc.matchTemplate(frameEdges, resizedEdges, edgeResult,
                             Imgproc.TM_CCORR_NORMED, resizedMask)
-                        val edgeExtrema = Core.minMaxLoc(edgeResult)
 
-                        // Kedua skor wajib berasal dari koordinat yang sama. Sebelumnya
-                        // skor grayscale dan edge dari dua lokasi berbeda dijumlahkan,
-                        // sehingga dua pola acak dapat tampak seperti satu objek valid.
-                        listOf(grayExtrema.maxLoc, edgeExtrema.maxLoc).forEach { location ->
-                            val x = location.x.toInt()
-                            val y = location.y.toInt()
-                            val grayAt = grayResult.get(y, x)?.firstOrNull()?.coerceIn(0.0, 1.0) ?: 0.0
-                            val edgeAt = edgeResult.get(y, x)?.firstOrNull()?.coerceIn(0.0, 1.0) ?: 0.0
-                            val combined = ((grayAt * 0.55 + edgeAt * 0.45) * 100.0).toFloat()
-                            if (combined > best.score) best = Candidate(combined, x, y, width, height)
+                        // Gabungkan dua peta skor pada setiap piksel lokasi yang sama.
+                        // Sebelumnya nilai maksimum grayscale dan edge diambil dari dua
+                        // lokasi berbeda; pola acak bisa terlihat seperti satu objek valid.
+                        if (grayUsesCorrelation) {
+                            grayResult.copyTo(normalizedGray)
+                        } else {
+                            Core.add(grayResult, Scalar(1.0), normalizedGray)
+                            Core.multiply(normalizedGray, Scalar(0.5), normalizedGray)
+                        }
+                        Core.addWeighted(normalizedGray, 0.55, edgeResult, 0.45, 0.0, combinedResult)
+                        val combinedExtrema = Core.minMaxLoc(combinedResult)
+                        val score = (combinedExtrema.maxVal * 100.0).toFloat().coerceIn(0f, 100f)
+                        if (score > best.score) {
+                            best = Candidate(score, combinedExtrema.maxLoc.x.toInt(),
+                                combinedExtrema.maxLoc.y.toInt(), width, height)
                         }
                     } else {
                         val score = (grayExtrema.maxVal * 100.0).toFloat().coerceIn(0f, 100f)
-                        if (score > best.score) best = Candidate(score,
-                            grayExtrema.maxLoc.x.toInt(), grayExtrema.maxLoc.y.toInt(), width, height)
+                        if (score > best.score) {
+                            best = Candidate(score, grayExtrema.maxLoc.x.toInt(),
+                                grayExtrema.maxLoc.y.toInt(), width, height)
+                        }
                     }
                 } finally {
                     resized.release()
@@ -558,10 +568,13 @@ object ActionCutTemplateScanner {
                     resizedEdges.release()
                     resizedMask.release()
                     edgeResult.release()
+                    normalizedGray.release()
+                    combinedResult.release()
                 }
             }
         } finally {
             frameEdges.release()
         }
         return best
-    }}
+    }
+}}
