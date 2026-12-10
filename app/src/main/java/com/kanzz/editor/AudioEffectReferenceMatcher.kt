@@ -260,13 +260,6 @@ internal object AudioEffectReferenceMatcher {
                 }
                 output.addAll(found)
             }
-                 }
-                    } else {
-                        position += searchStep
-                    }
-                }
-                output.addAll(found)
-            }
             onProgress(15 + (index + 1) * 84 / references.size)
         }
         onProgress(100)
