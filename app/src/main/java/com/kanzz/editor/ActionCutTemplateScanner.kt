@@ -150,7 +150,9 @@ object ActionCutTemplateScanner {
             if (prepared.isEmpty()) return emptyList()
 
             val level = sensitivity.coerceIn(0, 100)
-            val threshold = (78f - level * 0.20f).coerceIn(58f, 78f)
+            // Template ikon tengkorak yang sudah diisolasi jauh lebih spesifik.
+            // Ambang tinggi mencegah teks/angka HUD dianggap sebagai tengkorak.
+            val threshold = (90f - level * 0.12f).coerceIn(78f, 90f)
             val start = clip.sourceStartMs.coerceAtLeast(0L)
             val end = (clip.sourceStartMs + clip.durationMs).coerceAtLeast(start)
             val duration = (end - start).coerceAtLeast(1L)
@@ -262,22 +264,31 @@ object ActionCutTemplateScanner {
             // Tahap 2: kelompokkan kemunculan, lalu cari timestamp paling tepat.
             val clustersByTemplate = prepared.mapNotNull { template ->
                 val samples = events.getValue(template.id)
-                if (samples.isEmpty()) return@mapNotNull null
+                if (samples.size < 2) return@mapNotNull null
 
-                val clusters = mutableListOf<HitSample>()
-                var best = samples.first()
-                var lastTime = best.timeMs
-                for (sample in samples.drop(1)) {
-                    if (sample.timeMs - lastTime > maxOf(900L, interval + 350L)) {
-                        clusters.add(best)
-                        best = sample
-                    } else if (sample.score > best.score) {
-                        best = sample
+                // Satu frame saja tidak cukup untuk memicu cut. Ikon harus muncul
+                // konsisten pada minimal dua sampel dan tetap berada di area yang sama.
+                val groups = mutableListOf<MutableList<HitSample>>()
+                samples.sortedBy { it.timeMs }.forEach { sample ->
+                    val group = groups.lastOrNull()
+                    if (group == null || sample.timeMs - group.last().timeMs >
+                        maxOf(1100L, interval + 350L)) {
+                        groups.add(mutableListOf(sample))
+                    } else {
+                        group.add(sample)
                     }
-                    lastTime = sample.timeMs
                 }
-                clusters.add(best)
-                template to clusters
+                val confirmed = groups.filter { group ->
+                    if (group.size < 2) return@filter false
+                    val spatiallyConsistent = group.any { a ->
+                        group.any { b ->
+                            abs(a.centerX - b.centerX) <= 0.10f &&
+                                abs(a.centerY - b.centerY) <= 0.10f
+                        }
+                    }
+                    spatiallyConsistent
+                }.map { group -> group.maxByOrNull { it.score }!! }
+                if (confirmed.isEmpty()) null else template to confirmed
             }
 
             val totalClusters = clustersByTemplate.sumOf { it.second.size }.coerceAtLeast(1)
@@ -469,14 +480,21 @@ object ActionCutTemplateScanner {
         try {
             Utils.bitmapToMat(source.bitmap, rgba)
             Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
-            val preparedGray = gray.clone()
+            val smallHud = isSmallHudTarget(source)
+            val iconBounds = if (smallHud || source.name.contains("kill", true) ||
+                source.name.contains("skull", true) || source.name.contains("tengkorak", true)) {
+                findBrightSkullBounds(gray)
+            } else null
+            // Referensi sering ikut memuat angka point yang berubah setiap frame.
+            // Isolasi komponen tengkorak terbesar agar angka tidak ikut dicocokkan.
+            val preparedGray = if (iconBounds != null) gray.submat(iconBounds).clone() else gray.clone()
+            val fullColorMask = bitmapToColorMask(source.bitmap)
+            val colorMask = if (iconBounds != null) fullColorMask.submat(iconBounds).clone()
+                else fullColorMask.clone()
+            fullColorMask.release()
             val edge = Mat()
             val edgeMask = Mat()
-            val colorMask = bitmapToColorMask(source.bitmap)
-            // Garis objek lebih tahan terhadap perubahan warna dan pencahayaan.
             Imgproc.Canny(preparedGray, edge, 45.0, 130.0)
-            // Mask hanya memberi bobot pada struktur/tepi yang tampak di referensi.
-            // Dilasi tipis memberi toleransi terhadap pergeseran dan teks kecil yang menutup garis.
             Imgproc.dilate(edge, edgeMask, Imgproc.getStructuringElement(
                 Imgproc.MORPH_RECT, Size(3.0, 3.0)
             ))
@@ -488,11 +506,69 @@ object ActionCutTemplateScanner {
                 edgeMask,
                 colorMask,
                 source,
-                isSmallHudTarget(source)
+                smallHud
             )
         } finally {
             rgba.release()
             gray.release()
+        }
+    }
+
+    /**
+     * Mencari komponen ikon tengkorak pada crop referensi. Pada HUD game ikon
+     * berbentuk terang, relatif membulat, dan berada di atas angka point.
+     * Komponen angka/teks di bawahnya sengaja tidak ikut menjadi template.
+     */
+    private fun findBrightSkullBounds(gray: Mat): Rect? {
+        if (gray.empty() || gray.cols() < 12 || gray.rows() < 12) return null
+        val binary = Mat()
+        val labels = Mat()
+        val stats = Mat()
+        val centroids = Mat()
+        try {
+            Imgproc.threshold(gray, binary, 175.0, 255.0, Imgproc.THRESH_BINARY)
+            val count = Imgproc.connectedComponentsWithStats(
+                binary, labels, stats, centroids, 8, org.opencv.core.CvType.CV_32S
+            )
+            var best: Rect? = null
+            var bestScore = 0.0
+            for (i in 1 until count) {
+                val x = stats.get(i, Imgproc.CC_STAT_LEFT)[0].toInt()
+                val y = stats.get(i, Imgproc.CC_STAT_TOP)[0].toInt()
+                val w = stats.get(i, Imgproc.CC_STAT_WIDTH)[0].toInt()
+                val h = stats.get(i, Imgproc.CC_STAT_HEIGHT)[0].toInt()
+                val area = stats.get(i, Imgproc.CC_STAT_AREA)[0]
+                if (w < 7 || h < 7 || area < 35.0) continue
+                val aspect = w.toFloat() / h.toFloat()
+                val fill = area / (w.toDouble() * h.toDouble())
+                val centerY = (y + h / 2f) / gray.rows().toFloat()
+                if (aspect !in 0.48f..1.35f || fill < 0.18 || centerY > 0.88f) continue
+                val boxAreaRatio = (w.toDouble() * h) / (gray.cols().toDouble() * gray.rows())
+                if (boxAreaRatio > 0.78) continue
+                val shapePenalty = 1.0 - (abs(aspect - 0.84f) * 0.35)
+                val score = area * shapePenalty * (1.0 - centerY * 0.12)
+                if (score > bestScore) {
+                    bestScore = score
+                    best = Rect(x, y, w, h)
+                }
+            }
+            val bounds = best ?: return null
+            // Jika hampir seluruh gambar adalah ikon, pertahankan crop penuh.
+            val ratio = (bounds.width.toDouble() * bounds.height) /
+                (gray.cols().toDouble() * gray.rows())
+            if (ratio > 0.62) return null
+            val padX = max(1, bounds.width / 14)
+            val padY = max(1, bounds.height / 14)
+            val left = (bounds.x - padX).coerceAtLeast(0)
+            val top = (bounds.y - padY).coerceAtLeast(0)
+            val right = (bounds.x + bounds.width + padX).coerceAtMost(gray.cols())
+            val bottom = (bounds.y + bounds.height + padY).coerceAtMost(gray.rows())
+            return Rect(left, top, right - left, bottom - top)
+        } finally {
+            binary.release()
+            labels.release()
+            stats.release()
+            centroids.release()
         }
     }
 
@@ -542,7 +618,9 @@ object ActionCutTemplateScanner {
         val frameEdges = Mat()
         Imgproc.Canny(frameGray, frameEdges, 45.0, 130.0)
         val scales = if (template.isSmallTarget) {
-            floatArrayOf(0.55f, 0.68f, 0.80f, 0.92f, 1.0f, 1.10f, 1.22f, 1.38f, 1.55f)
+            // Ikon HUD dapat membesar saat animasi kill lalu mengecil kembali.
+            // Tujuh skala cukup untuk rentang itu tanpa sembilan pencarian lama.
+            floatArrayOf(0.55f, 0.75f, 0.95f, 1.15f, 1.40f, 1.70f, 2.0f)
         } else {
             floatArrayOf(0.35f, 0.48f, 0.62f, 0.78f, 0.95f, 1.15f, 1.4f, 1.7f, 2.0f)
         }
