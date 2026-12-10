@@ -32,6 +32,7 @@ object ActionCutOcrScanner {
         val pointHits = mutableListOf<Long>()
         val nameHits = mutableListOf<Long>()
         var previousPoints: Int? = null
+        var lastPointReadAt = Long.MIN_VALUE
         val start = clip.sourceStartMs.coerceAtLeast(0L)
         val end = (clip.sourceStartMs + clip.durationMs).coerceAtLeast(start)
         val interval = intervalMs.coerceIn(250, 2000).toLong()
@@ -54,10 +55,12 @@ object ActionCutOcrScanner {
                         .mapNotNull { it.value.toIntOrNull() }
                     val points = values.maxOrNull()
                     if (points != null) {
+                        if (lastPointReadAt != Long.MIN_VALUE && time - lastPointReadAt > settings.streakGapMs) previousPoints = null
                         if (points >= settings.minimumPoints &&
                             (previousPoints == null || points > previousPoints!!)) pointHits.add(time)
                         // A falling counter indicates a HUD reset before the next streak.
                         previousPoints = points
+                        lastPointReadAt = time
                     }
                 } finally { frame.recycle() }
                 index++; progress(((index * 100L) / total).toInt().coerceIn(0, 100)); time += interval
