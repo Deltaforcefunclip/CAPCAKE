@@ -280,8 +280,10 @@ object ActionCutTemplateScanner {
                 }
                 val confirmed = groups.filter { group ->
                     if (group.size < 2) return@filter false
-                    val spatiallyConsistent = group.any { a ->
-                        group.any { b ->
+                    val spatiallyConsistent = group.indices.any { i ->
+                        (i + 1 until group.size).any { j ->
+                            val a = group[i]
+                            val b = group[j]
                             abs(a.centerX - b.centerX) <= 0.10f &&
                                 abs(a.centerY - b.centerY) <= 0.10f
                         }
