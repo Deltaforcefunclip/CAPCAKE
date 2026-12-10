@@ -244,6 +244,9 @@ object ActionCutTemplateScanner {
                                 // mengandung piksel terang (putih/kuning). Kotak point
                                 // berada di luar crop ini sehingga angka tidak dihitung.
                                 if (Core.countNonZero(roiColor) < 4) return@forEach
+                                // Piksel terang hanya gerbang cepat. Sebelum template matching,
+                                // wajib ada komponen hidup dengan ukuran dan proporsi mirip ikon.
+                                if (!hasPlausibleSkullComponent(roiColor, template)) return@forEach
                                 val best = findBest(roiGray, roiColor, template)
                                 if (best.score >= threshold && best.width > 0 && best.height > 0) {
                                     events.getValue(template.id).add(
@@ -451,7 +454,9 @@ object ActionCutTemplateScanner {
                         try {
                             // Refinement juga hanya berjalan jika ada warna objek
                             // di kotak tengkorak; angka point tidak masuk area ini.
-                            if (Core.countNonZero(roiColor) >= 4) {
+                            if (Core.countNonZero(roiColor) >= 4 &&
+                                hasPlausibleSkullComponent(roiColor, template)
+                            ) {
                             val candidate = findBest(roiGray, roiColor, template)
                             if (candidate.score > bestRefined.score &&
                                 candidate.width > 0 && candidate.height > 0
@@ -633,6 +638,72 @@ object ActionCutTemplateScanner {
             return gray
         } finally {
             rgba.release()
+        }
+    }
+
+    /**
+     * Filter kandidat LANGSUNG pada frame gameplay, bukan hanya pada gambar referensi.
+     * Komponen terang yang terlalu kecil/besar, terlalu pipih/memanjang, atau memiliki
+     * proporsi berbeda dari ikon referensi tidak diteruskan ke template matching.
+     * Morphological close menyatukan bagian ikon yang terputus akibat kompresi video.
+     */
+    private fun hasPlausibleSkullComponent(
+        colorMask: Mat,
+        template: PreparedTemplate
+    ): Boolean {
+        if (colorMask.empty() || template.gray.empty()) return false
+
+        val closed = Mat()
+        val labels = Mat()
+        val stats = Mat()
+        val centroids = Mat()
+        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(3.0, 3.0))
+        try {
+            Imgproc.morphologyEx(colorMask, closed, Imgproc.MORPH_CLOSE, kernel)
+            val count = Imgproc.connectedComponentsWithStats(
+                closed, labels, stats, centroids, 8, org.opencv.core.CvType.CV_32S
+            )
+            val refW = template.gray.cols().toFloat().coerceAtLeast(1f)
+            val refH = template.gray.rows().toFloat().coerceAtLeast(1f)
+            val refAspect = refW / refH
+            val refArea = refW * refH
+
+            for (i in 1 until count) {
+                val x = stats.get(i, Imgproc.CC_STAT_LEFT)[0].toInt()
+                val y = stats.get(i, Imgproc.CC_STAT_TOP)[0].toInt()
+                val w = stats.get(i, Imgproc.CC_STAT_WIDTH)[0].toInt()
+                val h = stats.get(i, Imgproc.CC_STAT_HEIGHT)[0].toInt()
+                val area = stats.get(i, Imgproc.CC_STAT_AREA)[0].toFloat()
+                if (w < 5 || h < 5 || area < 12f) continue
+
+                val aspect = w.toFloat() / h.toFloat()
+                val aspectRatio = aspect / refAspect.coerceAtLeast(0.1f)
+                // Skala aktual objek harus masuk rentang realistis relatif template.
+                val scaleW = w / refW
+                val scaleH = h / refH
+                if (scaleW !in 0.42f..1.85f || scaleH !in 0.42f..1.85f) continue
+                if (aspectRatio !in 0.52f..1.92f) continue
+
+                val fill = area / (w.toFloat() * h.toFloat()).coerceAtLeast(1f)
+                if (fill !in 0.10f..0.96f) continue
+
+                // Batas posisi tambahan: kandidat harus berada di dalam kotak HUD
+                // ikon, bukan sekadar satu garis/fragmen di tepi crop.
+                val centerX = (x + w / 2f) / colorMask.cols().toFloat()
+                val centerY = (y + h / 2f) / colorMask.rows().toFloat()
+                if (centerX !in 0.08f..0.92f || centerY !in 0.08f..0.92f) continue
+
+                val areaRatio = area / refArea.coerceAtLeast(1f)
+                if (areaRatio !in 0.12f..3.4f) continue
+                return true
+            }
+            return false
+        } finally {
+            closed.release()
+            labels.release()
+            stats.release()
+            centroids.release()
+            kernel.release()
         }
     }
 
