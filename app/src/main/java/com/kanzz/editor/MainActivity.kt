@@ -6697,17 +6697,49 @@ class MainActivity : AppCompatActivity() {
                 val matches = mutableListOf<ActionCutMatch>()
                 clips.forEachIndexed { index, clip ->
                     if (cancelled.get()) throw InterruptedException("Dibatalkan")
-                    matches.addAll(ActionCutTemplateScanner.scanClip(
-                        this, clip, templates, actionCutSensitivity, actionCutScanIntervalMs, cancelled
-                    ) { local ->
-                        val total = (((index + local / 100f) / clips.size) * 100f).toInt().coerceIn(0, 99)
-                        handler.post {
-                            if (actionCutRunning && !isFinishing && !isDestroyed) {
-                                bar.progress = total; percent.text = "$total%"
-                                status.text = "Memindai video " + (index + 1) + "/" + clips.size
+                    if (templates.isNotEmpty()) {
+                        matches.addAll(ActionCutTemplateScanner.scanClip(
+                            this, clip, templates, actionCutSensitivity, actionCutScanIntervalMs, cancelled
+                        ) { local ->
+                            val total = (((index + local / 200f) / clips.size) * 100f).toInt().coerceIn(0, 99)
+                            handler.post {
+                                if (actionCutRunning && !isFinishing && !isDestroyed) {
+                                    bar.progress = total; percent.text = "$total%"
+                                    status.text = "Deteksi objek • video " + (index + 1) + "/" + clips.size
+                                }
+                            }
+                        })
+                    }
+                    if (actionCutUsePointOcr || (actionCutUsePlayerNameOcr && actionCutPlayerName.isNotBlank())) {
+                        val settings = ActionCutOcrSettings(
+                            playerName = if (actionCutUsePlayerNameOcr) actionCutPlayerName.trim() else "",
+                            minimumPoints = actionCutMinimumPoints
+                        )
+                        val ocrEvents = ActionCutOcrScanner.scanClip(
+                            this, clip, settings, actionCutScanIntervalMs, cancelled
+                        ) { local ->
+                            val total = (((index + 0.5f + local / 200f) / clips.size) * 100f).toInt().coerceIn(0, 99)
+                            handler.post {
+                                if (actionCutRunning && !isFinishing && !isDestroyed) {
+                                    bar.progress = total; percent.text = "$total%"
+                                    status.text = "OCR poin/nama • video " + (index + 1) + "/" + clips.size
+                                }
                             }
                         }
-                    })
+                        ocrEvents.forEach { event ->
+                            if ((event.evidence == "POINT" && actionCutUsePointOcr) ||
+                                (event.evidence == "PLAYER_NAME" && actionCutUsePlayerNameOcr)) {
+                                matches.add(ActionCutMatch(
+                                    clipId = clip.id,
+                                    targetId = "ocr_" + event.evidence.lowercase(),
+                                    targetName = if (event.evidence == "POINT") "KILL POINT" else "NAMA PEMAIN",
+                                    sourceTimeMs = event.startMs,
+                                    score = event.confidence,
+                                    eventEndMs = event.endMs
+                                ))
+                            }
+                        }
+                    }
                 }
                 if (cancelled.get()) throw InterruptedException("Dibatalkan")
                 handler.post {
