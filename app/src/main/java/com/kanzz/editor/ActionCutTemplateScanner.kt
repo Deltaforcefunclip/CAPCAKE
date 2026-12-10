@@ -549,9 +549,9 @@ object ActionCutTemplateScanner {
                 if (w < 7 || h < 7 || area < 35.0) continue
                 val aspect = w.toFloat() / h.toFloat()
                 val fill = area / (w.toDouble() * h.toDouble())
-                val centerY = (y + h / 2f) / gray.rows().toFloat()
+                val centerY = (y + h / 2f) / colorMask.rows().toFloat()
                 if (aspect !in 0.48f..1.35f || fill < 0.18 || centerY > 0.88f) continue
-                val boxAreaRatio = (w.toDouble() * h) / (gray.cols().toDouble() * gray.rows())
+                val boxAreaRatio = (w.toDouble() * h) / (colorMask.cols().toDouble() * colorMask.rows())
                 if (boxAreaRatio > 0.78) continue
                 val shapePenalty = 1.0 - (abs(aspect - 0.84f).toDouble() * 0.35)
                 val score = area * shapePenalty * (1.0 - centerY.toDouble() * 0.12)
@@ -563,14 +563,14 @@ object ActionCutTemplateScanner {
             val bounds = best ?: return null
             // Jika hampir seluruh gambar adalah ikon, pertahankan crop penuh.
             val ratio = (bounds.width.toDouble() * bounds.height) /
-                (gray.cols().toDouble() * gray.rows())
-            if (ratio > 0.62) return null
+                (colorMask.cols().toDouble() * colorMask.rows())
+            if (ratio > 0.62) return Rect(0, 0, colorMask.cols(), colorMask.rows())
             val padX = max(1, bounds.width / 14)
             val padY = max(1, bounds.height / 14)
             val left = (bounds.x - padX).coerceAtLeast(0)
             val top = (bounds.y - padY).coerceAtLeast(0)
-            val right = (bounds.x + bounds.width + padX).coerceAtMost(gray.cols())
-            val bottom = (bounds.y + bounds.height + padY).coerceAtMost(gray.rows())
+            val right = (bounds.x + bounds.width + padX).coerceAtMost(colorMask.cols())
+            val bottom = (bounds.y + bounds.height + padY).coerceAtMost(colorMask.rows())
             return Rect(left, top, right - left, bottom - top)
         } finally {
             binary.release()
