@@ -113,7 +113,26 @@ object ActionCutTemplateScanner {
         }
     }
 
+    // Layout HUD kill untuk rekaman gameplay 1:1 yang sudah diuji.
+    // ROI ini berada di sekitar ikon tengkorak; angka point di bawahnya tidak
+    // pernah menjadi pemicu deteksi.
+    const val SKULL_ROI_LEFT = 0.40f
+    const val SKULL_ROI_TOP = 0.54f
+    const val SKULL_ROI_RIGHT = 0.60f
+    const val SKULL_ROI_BOTTOM = 0.74f
+
+    const val POINT_ROI_LEFT = 0.42f
+    const val POINT_ROI_TOP = 0.66f
+    const val POINT_ROI_RIGHT = 0.58f
+    const val POINT_ROI_BOTTOM = 0.78f
+
+    private fun isSkullReference(source: ActionCutTemplate): Boolean =
+        source.name.contains("kill", true) ||
+            source.name.contains("skull", true) ||
+            source.name.contains("tengkorak", true)
+
     private fun isSmallHudTarget(source: ActionCutTemplate): Boolean {
+        if (isSkullReference(source)) return true
         val w = (source.roiRight - source.roiLeft).coerceIn(0f, 1f)
         val h = (source.roiBottom - source.roiTop).coerceIn(0f, 1f)
         val roiArea = w * h
@@ -384,21 +403,27 @@ object ActionCutTemplateScanner {
         val source = template.source
         val cols = frameGray.cols()
         val rows = frameGray.rows()
-        val isFullFrame = source.roiLeft <= 0.01f &&
-            source.roiTop <= 0.01f &&
-            source.roiRight >= 0.99f &&
-            source.roiBottom >= 0.99f
-        val marginRatio = if (template.isSmallTarget) 0.04f else 0.08f
+        // Untuk target KILL, jangan gunakan ROI yang dipilih pengguna atau seluruh
+        // frame. Cari hanya di posisi HUD tengkorak yang terukur dari video 1:1.
+        val fixedSkullArea = isSkullReference(source)
+        val roiLeft = if (fixedSkullArea) SKULL_ROI_LEFT else source.roiLeft
+        val roiTop = if (fixedSkullArea) SKULL_ROI_TOP else source.roiTop
+        val roiRight = if (fixedSkullArea) SKULL_ROI_RIGHT else source.roiRight
+        val roiBottom = if (fixedSkullArea) SKULL_ROI_BOTTOM else source.roiBottom
+        val isFullFrame = !fixedSkullArea &&
+            source.roiLeft <= 0.01f && source.roiTop <= 0.01f &&
+            source.roiRight >= 0.99f && source.roiBottom >= 0.99f
+        val marginRatio = if (template.isSmallTarget) 0.02f else 0.08f
         val padX = if (isFullFrame) 0f else marginRatio
         val padY = if (isFullFrame) 0f else marginRatio
 
-        val left = ((source.roiLeft - padX).coerceIn(0f, 1f) * cols)
+        val left = ((roiLeft - padX).coerceIn(0f, 1f) * cols)
             .toInt().coerceIn(0, cols - 1)
-        val top = ((source.roiTop - padY).coerceIn(0f, 1f) * rows)
+        val top = ((roiTop - padY).coerceIn(0f, 1f) * rows)
             .toInt().coerceIn(0, rows - 1)
-        val right = ((source.roiRight + padX).coerceIn(0f, 1f) * cols)
+        val right = ((roiRight + padX).coerceIn(0f, 1f) * cols)
             .toInt().coerceIn(left + 1, cols)
-        val bottom = ((source.roiBottom + padY).coerceIn(0f, 1f) * rows)
+        val bottom = ((roiBottom + padY).coerceIn(0f, 1f) * rows)
             .toInt().coerceIn(top + 1, rows)
 
         val roi = frameGray.submat(Rect(left, top, right - left, bottom - top))
@@ -484,8 +509,7 @@ object ActionCutTemplateScanner {
             Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
             val smallHud = isSmallHudTarget(source)
             val fullColorMask = bitmapToColorMask(source.bitmap)
-            val isSkullReference = source.name.contains("kill", true) ||
-                source.name.contains("skull", true) || source.name.contains("tengkorak", true)
+            val isSkullReference = isSkullReference(source)
             val iconBounds = if (smallHud || isSkullReference) findBrightSkullBounds(fullColorMask) else null
             if (isSkullReference && iconBounds == null) {
                 fullColorMask.release()
