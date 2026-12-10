@@ -25,8 +25,9 @@ data class ActionCutOcrEvent(val startMs: Long, val endMs: Long, val evidence: S
 
 object ActionCutOcrScanner {
     fun scanClip(context: Context, clip: VideoClip, settings: ActionCutOcrSettings,
-        intervalMs: Int, cancelled: AtomicBoolean, progress: (Int) -> Unit): List<ActionCutOcrEvent> {
-        if (clip.isImage) return emptyList()
+        intervalMs: Int, cancelled: AtomicBoolean, candidateTimes: List<Long>,
+        progress: (Int) -> Unit): List<ActionCutOcrEvent> {
+        if (clip.isImage || candidateTimes.isEmpty()) return emptyList()
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         val retriever = MediaMetadataRetriever()
         val pointHits = mutableListOf<Long>()
@@ -34,12 +35,18 @@ object ActionCutOcrScanner {
         val start = clip.sourceStartMs.coerceAtLeast(0L)
         val end = (clip.sourceStartMs + clip.durationMs).coerceAtLeast(start)
         val interval = intervalMs.coerceIn(250, 2000).toLong()
-        val total = ((end - start + interval - 1L) / interval).coerceAtLeast(1L)
+        // OCR hanya memeriksa sekitar kandidat tengkorak. Tidak lagi membaca seluruh
+        // video kedua kalinya, sehingga durasi proses jauh lebih singkat.
+        val window = interval.coerceIn(250L, 600L)
+        val scanTimes = candidateTimes.flatMap { hit ->
+            listOf(hit - window, hit, hit + window)
+        }.filter { it >= start && it < end }.distinct().sorted()
+        if (scanTimes.isEmpty()) return emptyList()
+        val total = scanTimes.size.toLong()
         try {
             retriever.setDataSource(context, Uri.parse(clip.sourceUri))
-            var time = start
             var index = 0L
-            while (time < end) {
+            scanTimes.forEach { time ->
                 if (cancelled.get()) throw InterruptedException("ACTION CUT OCR dibatalkan")
                 val frame = if (android.os.Build.VERSION.SDK_INT >= 27)
                     retriever.getScaledFrameAtTime(time * 1000L, MediaMetadataRetriever.OPTION_CLOSEST, 1280, 720)
@@ -56,7 +63,7 @@ object ActionCutOcrScanner {
                     )
                     if (hasAnyNumber) pointHits.add(time)
                 } finally { frame.recycle() }
-                index++; progress(((index * 100L) / total).toInt().coerceIn(0, 100)); time += interval
+                index++; progress(((index * 100L) / total).toInt().coerceIn(0, 100))
             }
         } finally { runCatching { retriever.release() }; runCatching { recognizer.close() } }
 
