@@ -6758,8 +6758,34 @@ class MainActivity : AppCompatActivity() {
                             }
                             clusters.mapNotNull { cluster -> cluster.maxByOrNull { it.score } }
                         }
+                    // Satukan bukti objek, poin, dan nama yang muncul dalam satu rentang kill.
+                    // Ini juga membuat satu kill streak menjadi satu kejadian potong.
+                    val fusedMatches = bestMatches.groupBy { it.clipId }.values.flatMap { clipMatches ->
+                        val ordered = clipMatches.sortedBy { it.sourceTimeMs }
+                        val groups = mutableListOf<MutableList<ActionCutMatch>>()
+                        ordered.forEach { item ->
+                            val current = groups.lastOrNull()
+                            val previousEnd = current?.maxOfOrNull { it.eventEndMs ?: it.sourceTimeMs }
+                            if (current == null || item.sourceTimeMs - (previousEnd ?: current.last().sourceTimeMs) >
+                                maxOf(1500L, actionCutScanIntervalMs.toLong() * 2L)) {
+                                groups.add(mutableListOf(item))
+                            } else current.add(item)
+                        }
+                        groups.map { group ->
+                            if (group.size == 1) group.first() else {
+                                val first = group.minByOrNull { it.sourceTimeMs }!!
+                                val lastEnd = group.maxOf { it.eventEndMs ?: it.sourceTimeMs }
+                                first.copy(
+                                    targetId = "kill_confirmed_" + first.clipId + "_" + first.sourceTimeMs,
+                                    targetName = "KILL • KONFIRMASI GABUNGAN",
+                                    score = group.maxOf { it.score },
+                                    eventEndMs = lastEnd
+                                )
+                            }
+                        }
+                    }
                     actionCutDetections.clear()
-                    actionCutDetections.addAll(bestMatches.sortedBy { match ->
+                    actionCutDetections.addAll(fusedMatches.sortedBy { match ->
                         val clip = clips.firstOrNull { it.id == match.clipId }
                         (clip?.timelineStartMs ?: 0L) + ((match.sourceTimeMs - (clip?.sourceStartMs ?: 0L)) /
                             (clip?.speed ?: 1f)).toLong()
