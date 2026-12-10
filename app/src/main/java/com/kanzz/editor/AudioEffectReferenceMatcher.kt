@@ -122,6 +122,19 @@ internal object AudioEffectReferenceMatcher {
      * candidates at full 16 kHz resolution. Local normalization tolerates
      * gain changes between the reference export and gameplay decode.
      */
+    private data class Landmark(val hash: Int, val frame: Int)
+    private data class Peak(val bin: Int, val strength: Float)
+    private val landmarkReferenceCache = java.util.concurrent.ConcurrentHashMap<String, List<Landmark>>()
+
+    private const val LANDMARK_FFT = 1024
+    private const val LANDMARK_HOP = 256
+    private const val LANDMARK_PEAKS = 5
+
+    /**
+     * Shazam-style spectral landmark matching. Prominent spectral peaks are paired
+     * across nearby frames; hash-offset voting tolerates unrelated game audio,
+     * gain changes and partial masking far better than waveform correlation.
+     */
     fun findMatches(
         context: Context,
         sourceUri: String,
@@ -137,164 +150,173 @@ internal object AudioEffectReferenceMatcher {
         val source = if (rangeEndMs != null) {
             AutoCaptionAudioInput.read16kMonoRange(
                 context, Uri.parse(sourceUri), rangeStartMs, rangeEndMs
-            ) { p ->
-                checkCancelled(cancelled)
-                onProgress(1 + p * 14 / 100)
-            }
+            ) { p -> checkCancelled(cancelled); onProgress(1 + p * 14 / 100) }
         } else {
-            AutoCaptionAudioInput.read16kMono(context, Uri.parse(sourceUri)) { p ->
-                checkCancelled(cancelled)
-                onProgress(1 + p * 14 / 100)
-            }
+            AutoCaptionAudioInput.read16kMono(
+                context, Uri.parse(sourceUri)
+            ) { p -> checkCancelled(cancelled); onProgress(1 + p * 14 / 100) }
         }
         checkCancelled(cancelled)
         onProgress(15)
+        if (source.size < LANDMARK_FFT) { onProgress(100); return emptyList() }
+
+        val sourceMarks = createLandmarks(source, cancelled) { p ->
+            onProgress(15 + p * 20 / 100)
+        }
+        checkCancelled(cancelled)
+        if (sourceMarks.isEmpty()) { onProgress(100); return emptyList() }
+
+        // Inverted index dibangun sekali untuk seluruh referensi pada rentang video ini.
+        val sourceIndex = HashMap<Int, MutableList<Int>>(sourceMarks.size * 2)
+        sourceMarks.forEachIndexed { i, mark ->
+            if ((i and 4095) == 0) checkCancelled(cancelled)
+            sourceIndex.getOrPut(mark.hash) { ArrayList(2) }.add(mark.frame)
+        }
 
         val output = mutableListOf<Match>()
         references.forEachIndexed { index, reference ->
             checkCancelled(cancelled)
-            val base = 15 + index * 84 / references.size
-            val span = 84 / references.size
-            val key = reference.file.absolutePath + ":" + reference.file.length() + ":" + reference.file.lastModified()
-            val pattern = waveformReferenceCache[key] ?: run {
-                val decoded = AutoCaptionAudioInput.read16kMono(
+            val base = 35 + index * 64 / references.size
+            val span = 64 / references.size
+            val key = reference.file.absolutePath + ":" + reference.file.length() +
+                ":" + reference.file.lastModified()
+            val refMarks = landmarkReferenceCache[key] ?: run {
+                val pcm = AutoCaptionAudioInput.read16kMono(
                     context, Uri.fromFile(reference.file)
                 ) { p ->
                     checkCancelled(cancelled)
                     onProgress(base + p * 8 / 100)
                 }
-                waveformReferenceCache[key] = decoded
-                decoded
+                createLandmarks(pcm, cancelled) { p ->
+                    onProgress(base + 8 + p * 12 / 100)
+                }.also { landmarkReferenceCache[key] = it }
             }
 
-            if (pattern.size >= RATE / 5 && source.size >= pattern.size) {
-                // Kill yang sama dapat bercampur dengan suara gameplay berbeda.
-                // Cocokkan beberapa segmen dan toleransi satu segmen yang tertutup.
-                val segmentCount = if (pattern.size >= RATE * 3 / 5) 4 else 3
-                val segmentLength = pattern.size / segmentCount
-                val segments = (0 until segmentCount).map { segment ->
-                    val offset = segment * segmentLength
-                    val length = if (segment == segmentCount - 1) {
-                        pattern.size - offset
-                    } else segmentLength
-                    val values = FloatArray(length) { pattern[offset + it] }
-                    val mean = values.average().toFloat()
-                    var energy = 0.0
-                    for (v in values) {
-                        val d = v - mean
-                        energy += d * d
-                    }
-                    val norm = kotlin.math.sqrt(energy).coerceAtLeast(1e-9)
-                    val indices = IntArray((length + 7) / 8) { it * 8 }
-                    val coarse = FloatArray(indices.size) { values[indices[it]] }
-                    val coarseMean = coarse.average().toFloat()
-                    var coarseEnergy = 0.0
-                    for (v in coarse) {
-                        val d = v - coarseMean
-                        coarseEnergy += d * d
-                    }
-                    Triple(
-                        offset,
-                        values,
-                        SegmentData(
-                            mean, norm, indices, coarse, coarseMean,
-                            kotlin.math.sqrt(coarseEnergy).coerceAtLeast(1e-9)
-                        )
-                    )
-                }
-
-                val searchStep = 80 // 5 ms coarse scan
-                val lastPosition = source.size - pattern.size
-
-                fun scoreAt(at: Int, coarse: Boolean): Float {
-                    val scores = FloatArray(segments.size)
-                    for (segmentIndex in segments.indices) {
-                        val (offset, values, data) = segments[segmentIndex]
-                        if (coarse) {
-                            var dot = 0.0
-                            var sourceSum = 0.0
-                            var sourceSquare = 0.0
-                            for (i in data.indices.indices) {
-                                val v = source[at + offset + data.indices[i]].toDouble()
-                                dot += v * data.coarse[i]
-                                sourceSum += v
-                                sourceSquare += v * v
-                            }
-                            val count = data.indices.size.toDouble()
-                            val variance = (sourceSquare - sourceSum * sourceSum / count).coerceAtLeast(1e-12)
-                            val covariance = dot - sourceSum * data.coarseMean
-                            scores[segmentIndex] = (covariance /
-                                (data.coarseNorm * kotlin.math.sqrt(variance))).toFloat()
-                        } else {
-                            var dot = 0.0
-                            var sourceSum = 0.0
-                            var sourceSquare = 0.0
-                            for (i in values.indices) {
-                                val v = source[at + offset + i].toDouble()
-                                dot += v * values[i]
-                                sourceSum += v
-                                sourceSquare += v * v
-                            }
-                            val count = values.size.toDouble()
-                            val variance = (sourceSquare - sourceSum * sourceSum / count).coerceAtLeast(1e-12)
-                            val covariance = dot - sourceSum * data.mean
-                            scores[segmentIndex] = (covariance /
-                                (data.norm * kotlin.math.sqrt(variance))).toFloat()
+            if (refMarks.size >= 8) {
+                // Dua frame per bin memberi toleransi kecil pada perbedaan decoder/encoder.
+                val votes = HashMap<Int, Int>(refMarks.size * 2)
+                val offsetSums = HashMap<Int, Long>()
+                refMarks.forEachIndexed { markIndex, mark ->
+                    if ((markIndex and 255) == 0) checkCancelled(cancelled)
+                    val hits = sourceIndex[mark.hash] ?: return@forEachIndexed
+                    hits.forEach { sourceFrame ->
+                        val delta = sourceFrame - mark.frame
+                        if (delta >= -2) {
+                            val bin = kotlin.math.floor(delta / 2.0 + 0.5).toInt()
+                            votes[bin] = (votes[bin] ?: 0) + 1
+                            offsetSums[bin] = (offsetSums[bin] ?: 0L) + delta
                         }
                     }
-                    scores.sort()
-                    // Ambil mayoritas segmen terbaik; satu segmen boleh terkontaminasi.
-                    val accepted = maxOf(2, scores.size - 1)
-                    var total = 0f
-                    for (i in scores.size - accepted until scores.size) total += scores[i]
-                    return total / accepted
                 }
 
-                val threshold = (0.88f - sensitivity.coerceIn(0, 100) * 0.0012f)
-                    .coerceIn(0.72f, 0.88f)
-                val coarseThreshold = maxOf(0.56f, threshold - 0.14f)
-                var position = 0
-                var lastProgress = -1
+                val threshold = (maxOf(7, (refMarks.size * 0.006f).toInt()) -
+                    sensitivity.coerceIn(0, 100) / 18).coerceAtLeast(5)
+                val candidates = votes.entries
+                    .filter { it.value >= threshold }
+                    .sortedByDescending { it.value }
+                val acceptedOffsets = mutableListOf<Int>()
                 val found = mutableListOf<Match>()
-                while (position <= lastPosition) {
-                    if ((position and 4095) == 0) checkCancelled(cancelled)
-                    val pct = if (lastPosition == 0) 100 else position * 100 / lastPosition
-                    if (pct / 2 != lastProgress) {
-                        lastProgress = pct / 2
-                        onProgress(base + span * 8 / 100 + pct * span * 92 / 100 / 100)
-                    }
-                    if (scoreAt(position, true) >= coarseThreshold) {
-                        var bestAt = position
-                        var bestScore = -1f
-                        var candidate = maxOf(0, position - searchStep)
-                        val to = minOf(lastPosition, position + searchStep)
-                        while (candidate <= to) {
-                            if ((candidate and 4095) == 0) checkCancelled(cancelled)
-                            val refined = scoreAt(candidate, false)
-                            if (refined > bestScore) {
-                                bestScore = refined
-                                bestAt = candidate
-                            }
-                            candidate += 8 // 0.5 ms refinement
-                        }
-                        if (bestScore >= threshold) {
-                            val startMs = rangeStartMs + bestAt * 1000L / RATE
-                            val endMs = startMs + pattern.size * 1000L / RATE
-                            found.add(Match(startMs, endMs, reference.name, bestScore))
-                            position = bestAt + maxOf(searchStep, pattern.size / 3)
-                        } else {
-                            position += searchStep
-                        }
-                    } else {
-                        position += searchStep
+                for ((bin, count) in candidates) {
+                    checkCancelled(cancelled)
+                    val center = bin * 2
+                    if (acceptedOffsets.any { kotlin.math.abs(it - center) < 8 }) continue
+                    val nearbyVotes = (bin - 1..bin + 1).sumOf { votes[it] ?: 0 }
+                    if (nearbyVotes < threshold) continue
+                    val weightedOffset = ((offsetSums[bin] ?: center.toLong()) /
+                        count.coerceAtLeast(1)).toInt()
+                    val startFrame = weightedOffset.coerceAtLeast(0)
+                    val startMs = rangeStartMs + startFrame.toLong() * LANDMARK_HOP * 1000L / RATE
+                    val refFrames = (refMarks.maxOf { it.frame } + 1)
+                    val durationMs = (refFrames.toLong() * LANDMARK_HOP * 1000L / RATE)
+                        .coerceAtLeast(120L)
+                    val endMs = startMs + durationMs
+                    // Tolak kandidat yang hanya berasal dari satu hash berulang.
+                    if (nearbyVotes >= threshold && endMs > startMs) {
+                        found.add(Match(startMs, endMs, reference.name,
+                            (nearbyVotes.toFloat() / (threshold * 2f)).coerceIn(0.55f, 1f)))
+                        acceptedOffsets.add(center)
                     }
                 }
-                output.addAll(found)
+                output.addAll(found.sortedBy { it.startMs })
             }
-            onProgress(15 + (index + 1) * 84 / references.size)
+            onProgress(35 + (index + 1) * 64 / references.size)
         }
         onProgress(100)
         return output.sortedBy { it.startMs }
+    }
+
+    private fun createLandmarks(
+        samples: FloatArray,
+        cancelled: java.util.concurrent.atomic.AtomicBoolean,
+        onProgress: (Int) -> Unit
+    ): List<Landmark> {
+        if (samples.size < LANDMARK_FFT) return emptyList()
+        val window = FloatArray(LANDMARK_FFT) { i ->
+            (0.5 - 0.5 * kotlin.math.cos(2.0 * Math.PI * i / (LANDMARK_FFT - 1))).toFloat()
+        }
+        val real = DoubleArray(LANDMARK_FFT)
+        val imag = DoubleArray(LANDMARK_FFT)
+        val frameCount = 1 + (samples.size - LANDMARK_FFT) / LANDMARK_HOP
+        val frames = Array(frameCount) { emptyList<Peak>() }
+        for (frame in 0 until frameCount) {
+            if ((frame and 15) == 0) checkCancelled(cancelled)
+            val offset = frame * LANDMARK_HOP
+            java.util.Arrays.fill(real, 0.0)
+            java.util.Arrays.fill(imag, 0.0)
+            var rms = 0.0
+            for (i in 0 until LANDMARK_FFT) {
+                val value = samples[offset + i].toDouble()
+                rms += value * value
+                real[i] = value * window[i]
+            }
+            if (rms / LANDMARK_FFT > 1e-8) {
+                fft(real, imag)
+                val magnitudes = DoubleArray(LANDMARK_FFT / 2)
+                for (bin in 2 until magnitudes.size - 1) {
+                    magnitudes[bin] = kotlin.math.ln(1.0 +
+                        real[bin] * real[bin] + imag[bin] * imag[bin])
+                }
+                val peaks = ArrayList<Peak>(LANDMARK_PEAKS)
+                val ranked = (3 until magnitudes.size - 2)
+                    .filter { bin ->
+                        magnitudes[bin] > magnitudes[bin - 1] &&
+                            magnitudes[bin] >= magnitudes[bin + 1]
+                    }.sortedByDescending { magnitudes[it] }
+                for (bin in ranked) {
+                    if (peaks.none { kotlin.math.abs(it.bin - bin) < 3 }) {
+                        peaks.add(Peak(bin, magnitudes[bin].toFloat()))
+                        if (peaks.size == LANDMARK_PEAKS) break
+                    }
+                }
+                frames[frame] = peaks
+            }
+            if (frame % maxOf(1, frameCount / 100) == 0) {
+                onProgress(frame * 100 / frameCount)
+            }
+        }
+
+        val result = ArrayList<Landmark>(frameCount * 24)
+        for (anchorFrame in frames.indices) {
+            if ((anchorFrame and 31) == 0) checkCancelled(cancelled)
+            val anchors = frames[anchorFrame]
+            if (anchors.isEmpty()) continue
+            val maxTarget = minOf(frames.lastIndex, anchorFrame + 8)
+            for (targetFrame in anchorFrame + 1..maxTarget) {
+                val targets = frames[targetFrame]
+                if (targets.isEmpty()) continue
+                val delta = targetFrame - anchorFrame
+                for (anchor in anchors.take(4)) {
+                    for (target in targets.take(4)) {
+                        // Quantized frequency pair + time gap forms a compact stable hash.
+                        val hash = (anchor.bin * 73856093) xor
+                            (target.bin * 19349663) xor (delta * 83492791)
+                        result.add(Landmark(hash, anchorFrame))
+                    }
+                }
+            }
+        }
+        onProgress(100)
+        return result
     }
 
     private fun extractFeatures(
