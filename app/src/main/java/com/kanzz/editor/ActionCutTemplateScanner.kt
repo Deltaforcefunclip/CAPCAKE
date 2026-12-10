@@ -126,10 +126,9 @@ object ActionCutTemplateScanner {
     const val POINT_ROI_RIGHT = 0.58f
     const val POINT_ROI_BOTTOM = 0.78f
 
-    private fun isSkullReference(source: ActionCutTemplate): Boolean =
-        source.name.contains("kill", true) ||
-            source.name.contains("skull", true) ||
-            source.name.contains("tengkorak", true)
+    // Semua referensi yang diproses scanner ini adalah ikon tengkorak.
+    // Penentuan ROI tidak boleh bergantung pada nama file/label buatan pengguna.
+    private fun isSkullReference(source: ActionCutTemplate): Boolean = true
 
     private fun isSmallHudTarget(source: ActionCutTemplate): Boolean {
         if (isSkullReference(source)) return true
@@ -233,41 +232,29 @@ object ActionCutTemplateScanner {
 
                 if (frame != null) {
                     try {
-                        val frameGray = bitmapToGray(frame)
-                        val frameColorMask = bitmapToColorMask(frame)
-                        try {
-                            prepared.forEach { template ->
-                                if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
-                                val (roiGray, offset) = extractPaddedRoi(frameGray, template)
-                                val (roiColor, _) = extractPaddedRoi(frameColorMask, template)
-                                try {
-                                    val best = findBest(roiGray, roiColor, template)
-                                    if (best.score >= threshold && best.width > 0 && best.height > 0) {
-                                        val boxCenterX =
-                                            (offset.first + best.x + best.width / 2f) / frameGray.cols()
-                                        val boxCenterY =
-                                            (offset.second + best.y + best.height / 2f) / frameGray.rows()
-                                        events.getValue(template.id).add(
-                                            HitSample(
-                                                timeMs = time,
-                                                score = best.score.toInt().coerceIn(0, 100),
-                                                centerX = boxCenterX.coerceIn(0f, 1f),
-                                                centerY = boxCenterY.coerceIn(0f, 1f),
-                                                widthRatio = (best.width.toFloat() / frameGray.cols())
-                                                    .coerceIn(0f, 1f),
-                                                heightRatio = (best.height.toFloat() / frameGray.rows())
-                                                    .coerceIn(0f, 1f)
-                                            )
+                        // Decoder mengambil frame sumber, tetapi seluruh pemrosesan
+                        // OpenCV hanya melihat crop HUD 24% x 24%, bukan frame penuh.
+                        prepared.forEach { template ->
+                            if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
+                            val (roiGray, roiColor, offset) = createSkullRoi(frame)
+                            try {
+                                val best = findBest(roiGray, roiColor, template)
+                                if (best.score >= threshold && best.width > 0 && best.height > 0) {
+                                    events.getValue(template.id).add(
+                                        HitSample(
+                                            timeMs = time,
+                                            score = best.score.toInt().coerceIn(0, 100),
+                                            centerX = ((offset.first + best.x + best.width / 2f) / frame.width).coerceIn(0f, 1f),
+                                            centerY = ((offset.second + best.y + best.height / 2f) / frame.height).coerceIn(0f, 1f),
+                                            widthRatio = (best.width.toFloat() / frame.width).coerceIn(0f, 1f),
+                                            heightRatio = (best.height.toFloat() / frame.height).coerceIn(0f, 1f)
                                         )
-                                    }
-                                } finally {
-                                    roiGray.release()
-                                    roiColor.release()
+                                    )
                                 }
+                            } finally {
+                                roiGray.release()
+                                roiColor.release()
                             }
-                        } finally {
-                            frameGray.release()
-                            frameColorMask.release()
                         }
                     } finally {
                         frame.recycle()
@@ -442,7 +429,8 @@ object ActionCutTemplateScanner {
         cancelled: AtomicBoolean
     ): HitSample {
         var bestRefined = coarseHit
-        val stepMs = 60L
+        // Refinement cukup dua sisi coarse hit; jangan decode belasan frame per kandidat.
+        val stepMs = max(150L, searchRadiusMs / 2L)
         val refineStart = max(clipStartMs, coarseHit.timeMs - searchRadiusMs)
         val refineEnd = min(clipEndMs - 1L, coarseHit.timeMs + searchRadiusMs)
 
@@ -453,40 +441,24 @@ object ActionCutTemplateScanner {
                 val frame = decodeFrameAt(retriever, time, scanWidth, scanHeight)
                 if (frame != null) {
                     try {
-                        val gray = bitmapToGray(frame)
-                        val colorMask = bitmapToColorMask(frame)
+                        val (roiGray, roiColor, offset) = createSkullRoi(frame)
                         try {
-                            val (roiGray, offset) = extractPaddedRoi(gray, template)
-                            val (roiColor, _) = extractPaddedRoi(colorMask, template)
-                            try {
-                                val candidate = findBest(roiGray, roiColor, template)
-                                if (candidate.score > bestRefined.score &&
-                                    candidate.width > 0 && candidate.height > 0
-                                ) {
-                                    bestRefined = HitSample(
-                                        timeMs = time,
-                                        score = candidate.score.toInt().coerceIn(0, 100),
-                                        centerX = (
-                                            (offset.first + candidate.x + candidate.width / 2f) /
-                                                gray.cols()
-                                            ).coerceIn(0f, 1f),
-                                        centerY = (
-                                            (offset.second + candidate.y + candidate.height / 2f) /
-                                                gray.rows()
-                                            ).coerceIn(0f, 1f),
-                                        widthRatio = (candidate.width.toFloat() / gray.cols())
-                                            .coerceIn(0f, 1f),
-                                        heightRatio = (candidate.height.toFloat() / gray.rows())
-                                            .coerceIn(0f, 1f)
-                                    )
-                                }
-                            } finally {
-                                roiGray.release()
-                                roiColor.release()
+                            val candidate = findBest(roiGray, roiColor, template)
+                            if (candidate.score > bestRefined.score &&
+                                candidate.width > 0 && candidate.height > 0
+                            ) {
+                                bestRefined = HitSample(
+                                    timeMs = time,
+                                    score = candidate.score.toInt().coerceIn(0, 100),
+                                    centerX = ((offset.first + candidate.x + candidate.width / 2f) / frame.width).coerceIn(0f, 1f),
+                                    centerY = ((offset.second + candidate.y + candidate.height / 2f) / frame.height).coerceIn(0f, 1f),
+                                    widthRatio = (candidate.width.toFloat() / frame.width).coerceIn(0f, 1f),
+                                    heightRatio = (candidate.height.toFloat() / frame.height).coerceIn(0f, 1f)
+                                )
                             }
                         } finally {
-                            gray.release()
-                            colorMask.release()
+                            roiGray.release()
+                            roiColor.release()
                         }
                     } finally {
                         frame.recycle()
@@ -627,6 +599,19 @@ object ActionCutTemplateScanner {
         }
     }
 
+    private fun createSkullRoi(frame: Bitmap): Triple<Mat, Mat, Pair<Int, Int>> {
+        val left = (frame.width * 0.38f).toInt().coerceIn(0, frame.width - 1)
+        val top = (frame.height * 0.52f).toInt().coerceIn(0, frame.height - 1)
+        val right = (frame.width * 0.62f).toInt().coerceIn(left + 1, frame.width)
+        val bottom = (frame.height * 0.76f).toInt().coerceIn(top + 1, frame.height)
+        val crop = Bitmap.createBitmap(frame, left, top, right - left, bottom - top)
+        return try {
+            Triple(bitmapToGray(crop), bitmapToColorMask(crop), left to top)
+        } finally {
+            crop.recycle()
+        }
+    }
+
     private fun bitmapToGray(bitmap: Bitmap): Mat {
         val rgba = Mat()
         val gray = Mat()
@@ -650,9 +635,8 @@ object ActionCutTemplateScanner {
         val frameEdges = Mat()
         Imgproc.Canny(frameGray, frameEdges, 45.0, 130.0)
         val scales = if (template.isSmallTarget) {
-            // Ikon HUD dapat membesar saat animasi kill lalu mengecil kembali.
-            // Tujuh skala cukup untuk rentang itu tanpa sembilan pencarian lama.
-            floatArrayOf(0.55f, 0.75f, 0.95f, 1.15f, 1.40f, 1.70f, 2.0f)
+            // Lima skala untuk ikon HUD; hindari pencarian multiskala berlebihan.
+            floatArrayOf(0.65f, 0.85f, 1.0f, 1.25f, 1.55f)
         } else {
             floatArrayOf(0.35f, 0.48f, 0.62f, 0.78f, 0.95f, 1.15f, 1.4f, 1.7f, 2.0f)
         }
