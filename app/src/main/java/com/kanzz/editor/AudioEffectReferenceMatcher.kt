@@ -97,44 +97,36 @@ internal object AudioEffectReferenceMatcher {
     data class Match(val startMs: Long, val endMs: Long, val assetName: String, val confidence: Float)
 
     private const val RATE = 16_000
-    private const val FFT_SIZE = 512
-    private const val WINDOW_SIZE = 400
-    private const val HOP_SIZE = 320
-    private const val MEL_BANDS = 32
-
-    private data class Features(val vectors: Array<FloatArray>, val rms: FloatArray)
-    private data class MelFilter(val firstBin: Int, val weights: DoubleArray)
-    private data class SegmentData(
-        val mean: Float, val norm: Double, val indices: IntArray,
-        val coarse: FloatArray, val coarseMean: Float, val coarseNorm: Double
-    )
-    private val referenceFeatureCache = java.util.concurrent.ConcurrentHashMap<String, Features>()
-
-    /**
-     * Frequency-time fingerprint matching. Normalized log-Mel bands distinguish sounds
-     * with similar loudness envelopes but different spectral signatures.
-     */
-    private val waveformReferenceCache = java.util.concurrent.ConcurrentHashMap<String, FloatArray>()
-
-    /**
-     * Exact-source matching: normalized waveform cross-correlation.
-     * Coarse search samples the waveform sparsely, then refines promising
-     * candidates at full 16 kHz resolution. Local normalization tolerates
-     * gain changes between the reference export and gameplay decode.
-     */
-    private data class Landmark(val hash: Int, val frame: Int)
-    private data class Peak(val bin: Int, val strength: Float)
-    private data class ReferenceFingerprint(val landmarks: List<Landmark>, val durationMs: Long)
-    private val landmarkReferenceCache = java.util.concurrent.ConcurrentHashMap<String, ReferenceFingerprint>()
-
     private const val LANDMARK_FFT = 1024
     private const val LANDMARK_HOP = 256
     private const val LANDMARK_PEAKS = 5
+    private const val MIN_LANDMARK_HZ = 900.0
+    private const val MAX_LANDMARK_HZ = 7_000.0
+    private val MIN_LANDMARK_BIN =
+        kotlin.math.ceil(MIN_LANDMARK_HZ * LANDMARK_FFT / RATE).toInt().coerceAtLeast(3)
+    private val MAX_LANDMARK_BIN =
+        (MAX_LANDMARK_HZ * LANDMARK_FFT / RATE).toInt().coerceAtMost(LANDMARK_FFT / 2 - 2)
+
+    private data class Landmark(val hash: Int, val frame: Int)
+    private data class Peak(val bin: Int, val strength: Float)
+    private data class TrimmedReference(
+        val samples: FloatArray,
+        val leadingTrimMs: Long,
+        val originalDurationMs: Long
+    )
+    private data class ReferenceFingerprint(
+        val landmarks: List<Landmark>,
+        val leadingTrimMs: Long,
+        val originalDurationMs: Long
+    )
+    private data class OffsetVote(val referenceMarkIndex: Int, val delta: Int)
+
+    private val landmarkReferenceCache =
+        java.util.concurrent.ConcurrentHashMap<String, ReferenceFingerprint>()
 
     /**
-     * Shazam-style spectral landmark matching. Prominent spectral peaks are paired
-     * across nearby frames; hash-offset voting tolerates unrelated game audio,
-     * gain changes and partial masking far better than waveform correlation.
+     * Shazam-style spectral landmark matching. Search is limited to the source
+     * ranges actually used by the main timeline clips.
      */
     fun findMatches(
         context: Context,
@@ -159,15 +151,21 @@ internal object AudioEffectReferenceMatcher {
         }
         checkCancelled(cancelled)
         onProgress(15)
-        if (source.size < LANDMARK_FFT) { onProgress(100); return emptyList() }
+        if (source.size < LANDMARK_FFT) {
+            onProgress(100)
+            return emptyList()
+        }
 
         val sourceMarks = createLandmarks(source, cancelled) { p ->
             onProgress(15 + p * 20 / 100)
         }
         checkCancelled(cancelled)
-        if (sourceMarks.isEmpty()) { onProgress(100); return emptyList() }
+        if (sourceMarks.isEmpty()) {
+            onProgress(100)
+            return emptyList()
+        }
 
-        // Inverted index dibangun sekali untuk seluruh referensi pada rentang video ini.
+        // Indeks terbalik dibuat sekali; semua referensi memakai hasil scan sumber yang sama.
         val sourceIndex = HashMap<Int, MutableList<Int>>(sourceMarks.size * 2)
         sourceMarks.forEachIndexed { i, mark ->
             if ((i and 4095) == 0) checkCancelled(cancelled)
@@ -175,83 +173,99 @@ internal object AudioEffectReferenceMatcher {
         }
 
         val output = mutableListOf<Match>()
+        val clampedSensitivity = sensitivity.coerceIn(0, 100)
         references.forEachIndexed { index, reference ->
             checkCancelled(cancelled)
             val base = 35 + index * 64 / references.size
-            val span = 64 / references.size
             val key = reference.file.absolutePath + ":" + reference.file.length() +
                 ":" + reference.file.lastModified()
+
             val fingerprint = landmarkReferenceCache[key] ?: run {
-                val pcm = AutoCaptionAudioInput.read16kMono(
+                val rawPcm = AutoCaptionAudioInput.read16kMono(
                     context, Uri.fromFile(reference.file)
                 ) { p ->
                     checkCancelled(cancelled)
                     onProgress(base + p * 8 / 100)
                 }
-                val marks = createLandmarks(pcm, cancelled) { p ->
+                val trimmed = trimSilence(rawPcm, cancelled)
+                val marks = createLandmarks(trimmed.samples, cancelled) { p ->
                     onProgress(base + 8 + p * 12 / 100)
                 }
-                ReferenceFingerprint(marks, pcm.size.toLong() * 1000L / RATE)
-                    .also { landmarkReferenceCache[key] = it }
+                ReferenceFingerprint(
+                    landmarks = marks,
+                    leadingTrimMs = trimmed.leadingTrimMs,
+                    originalDurationMs = trimmed.originalDurationMs
+                ).also { landmarkReferenceCache[key] = it }
             }
-            val refMarks = fingerprint.landmarks
 
-            if (refMarks.size >= 8 && fingerprint.durationMs >= 180L) {
-                // Voting pada offset timeline. Bin dua frame (~32 ms) menyerap
-                // pergeseran kecil akibat kompresi, resampling dan pencampuran suara.
-                val votes = HashMap<Int, Int>(refMarks.size * 2)
-                val offsetSums = HashMap<Int, Long>()
+            val refMarks = fingerprint.landmarks
+            if (refMarks.size >= 8 && fingerprint.originalDurationMs >= 150L) {
+                // Set per-cluster menghitung landmark referensi unik, bukan semua tabrakan
+                // hash/frame. Ini mengurangi confidence palsu dari suara gameplay berulang.
+                val votes = HashMap<Int, MutableList<OffsetVote>>(refMarks.size * 2)
                 refMarks.forEachIndexed { markIndex, mark ->
                     if ((markIndex and 255) == 0) checkCancelled(cancelled)
                     val hits = sourceIndex[mark.hash] ?: return@forEachIndexed
+                    val seenBinsForMark = HashSet<Int>()
                     hits.forEach { sourceFrame ->
                         val delta = sourceFrame - mark.frame
-                        if (delta >= -2) {
+                        if (delta >= 0) {
                             val bin = kotlin.math.floor(delta / 2.0 + 0.5).toInt()
-                            votes[bin] = (votes[bin] ?: 0) + 1
-                            offsetSums[bin] = (offsetSums[bin] ?: 0L) + delta
+                            if (seenBinsForMark.add(bin)) {
+                                votes.getOrPut(bin) { ArrayList() }
+                                    .add(OffsetVote(markIndex, delta))
+                            }
                         }
                     }
                 }
 
-                val threshold = maxOf(
-                    4,
-                    (refMarks.size * 0.0035f).toInt() -
-                        sensitivity.coerceIn(0, 100) / 35
-                )
-                val candidateBins = votes.keys.sortedByDescending { votes[it] ?: 0 }
+                // Ambang meningkat untuk referensi yang kompleks dan turun secara
+                // terkendali saat sensitivitas dinaikkan. Minimal enam landmark unik.
+                val ratio = 0.012f - (clampedSensitivity / 100f) * 0.008f
+                val threshold = maxOf(6, kotlin.math.ceil(refMarks.size * ratio).toInt())
+                val candidateBins = votes.keys.sortedByDescending { votes[it]?.size ?: 0 }
                 val acceptedOffsets = mutableListOf<Int>()
                 val found = mutableListOf<Match>()
+
                 for (bin in candidateBins) {
                     checkCancelled(cancelled)
-                    val center = bin * 2
-                    // Satu peristiwa menghasilkan beberapa bin tetangga; ambil satu
-                    // puncak per cluster, tetapi jangan menekan kemunculan berikutnya.
-                    if (acceptedOffsets.any { kotlin.math.abs(it - center) < 10 }) continue
-                    var clusterVotes = 0
-                    var weightedDelta = 0L
-                    var weightedCount = 0
-                    for (nearBin in bin - 2..bin + 2) {
-                        val count = votes[nearBin] ?: 0
-                        if (count > 0) {
-                            clusterVotes += count
-                            weightedDelta += offsetSums[nearBin] ?: 0L
-                            weightedCount += count
+                    val centerFrame = bin * 2
+                    if (acceptedOffsets.any { abs(it - centerFrame) < 10 }) continue
+
+                    val uniqueVotes = HashMap<Int, MutableList<Int>>()
+                    for (nearBin in (bin - 2)..(bin + 2)) {
+                        if (nearBin < 0) continue
+                        votes[nearBin]?.forEach { vote ->
+                            uniqueVotes.getOrPut(vote.referenceMarkIndex) { ArrayList(2) }
+                                .add(vote.delta)
                         }
                     }
-                    if (clusterVotes < threshold) continue
-                    val startFrame = (weightedDelta / weightedCount.coerceAtLeast(1))
-                        .toInt().coerceAtLeast(0)
-                    val startMs = rangeStartMs +
-                        startFrame.toLong() * LANDMARK_HOP * 1000L / RATE
-                    val endMs = startMs + fingerprint.durationMs
-                    if (endMs <= startMs) continue
+                    val matchedLandmarks = uniqueVotes.size
+                    if (matchedLandmarks < threshold) continue
 
-                    // Confidence mengukur dukungan fingerprint yang independen.
-                    val confidence = (clusterVotes.toFloat() /
-                        maxOf(threshold * 3, refMarks.size / 18)).coerceIn(0.5f, 1f)
-                    found.add(Match(startMs, endMs, reference.name, confidence))
-                    acceptedOffsets.add(center)
+                    // Satu landmark referensi hanya menyumbang satu offset rata-rata,
+                    // walau hash-nya muncul beberapa kali pada sumber.
+                    var deltaSum = 0L
+                    uniqueVotes.values.forEach { offsets ->
+                        deltaSum += offsets.average().toLong()
+                    }
+                    val startFrame = (deltaSum / matchedLandmarks.coerceAtLeast(1))
+                        .toInt().coerceAtLeast(0)
+
+                    // Landmark ditemukan pada audio setelah silence awal referensi dibuang.
+                    // Kembalikan offset tersebut agar posisi dan durasi memakai referensi asli.
+                    val matchedTrimmedStartMs =
+                        startFrame.toLong() * LANDMARK_HOP * 1000L / RATE
+                    val originalStartMs = (rangeStartMs + matchedTrimmedStartMs -
+                        fingerprint.leadingTrimMs).coerceAtLeast(rangeStartMs)
+                    val endMs = originalStartMs + fingerprint.originalDurationMs
+                    if (endMs <= originalStartMs) continue
+
+                    val coverage = matchedLandmarks.toFloat() / refMarks.size.coerceAtLeast(1)
+                    val confidence = (coverage / maxOf(ratio * 2.5f, 0.025f))
+                        .coerceIn(0f, 1f)
+                    found.add(Match(originalStartMs, endMs, reference.name, confidence))
+                    acceptedOffsets.add(centerFrame)
                 }
                 output.addAll(found.sortedBy { it.startMs })
             }
@@ -259,6 +273,69 @@ internal object AudioEffectReferenceMatcher {
         }
         onProgress(100)
         return output.sortedBy { it.startMs }
+    }
+
+    /**
+     * Deteksi silence memakai RMS blok 10 ms, bukan amplitudo satu sampel.
+     * Offset awal dan durasi asli disimpan agar pemotongan tidak menggeser hasil.
+     */
+    private fun trimSilence(
+        samples: FloatArray,
+        cancelled: java.util.concurrent.atomic.AtomicBoolean
+    ): TrimmedReference {
+        val originalDurationMs = samples.size.toLong() * 1000L / RATE
+        if (samples.isEmpty()) return TrimmedReference(samples, 0L, 0L)
+
+        val frameSize = RATE / 100 // 10 ms
+        val frameCount = (samples.size + frameSize - 1) / frameSize
+        val rmsByFrame = FloatArray(frameCount)
+        var peakRms = 0f
+
+        for (frame in 0 until frameCount) {
+            if ((frame and 255) == 0) checkCancelled(cancelled)
+            val from = frame * frameSize
+            val to = minOf(samples.size, from + frameSize)
+            var energy = 0.0
+            for (i in from until to) {
+                val value = samples[i].toDouble()
+                energy += value * value
+            }
+            val rms = kotlin.math.sqrt(energy / (to - from).coerceAtLeast(1)).toFloat()
+            rmsByFrame[frame] = rms
+            if (rms > peakRms) peakRms = rms
+        }
+
+        // Absolute floor handles ordinary normalized files; relative floor adapts
+        // to quieter references without treating the noise floor as the sound.
+        val activeThreshold = maxOf(0.004f, peakRms * 0.06f)
+        var firstActive = -1
+        var lastActive = -1
+        for (frame in rmsByFrame.indices) {
+            if (rmsByFrame[frame] >= activeThreshold) {
+                if (firstActive < 0) firstActive = frame
+                lastActive = frame
+            }
+        }
+        // Jika file memang sangat pelan atau tidak memiliki batas hening yang jelas,
+        // jangan memangkasnya secara spekulatif.
+        if (firstActive < 0 || lastActive < firstActive) {
+            return TrimmedReference(samples, 0L, originalDurationMs)
+        }
+
+        val padFrames = 5 // pertahankan 50 ms di kedua sisi transien.
+        val firstFrame = (firstActive - padFrames).coerceAtLeast(0)
+        val lastFrame = (lastActive + padFrames).coerceAtMost(frameCount - 1)
+        val startSample = (firstFrame * frameSize).coerceIn(0, samples.size)
+        val endSampleExclusive = minOf(samples.size, (lastFrame + 1) * frameSize)
+        if (endSampleExclusive - startSample < LANDMARK_FFT) {
+            return TrimmedReference(samples, 0L, originalDurationMs)
+        }
+
+        return TrimmedReference(
+            samples = samples.copyOfRange(startSample, endSampleExclusive),
+            leadingTrimMs = startSample.toLong() * 1000L / RATE,
+            originalDurationMs = originalDurationMs
+        )
     }
 
     private fun createLandmarks(
@@ -274,6 +351,7 @@ internal object AudioEffectReferenceMatcher {
         val imag = DoubleArray(LANDMARK_FFT)
         val frameCount = 1 + (samples.size - LANDMARK_FFT) / LANDMARK_HOP
         val frames = Array(frameCount) { emptyList<Peak>() }
+
         for (frame in 0 until frameCount) {
             if ((frame and 15) == 0) checkCancelled(cancelled)
             val offset = frame * LANDMARK_HOP
@@ -285,21 +363,25 @@ internal object AudioEffectReferenceMatcher {
                 rms += value * value
                 real[i] = value * window[i]
             }
+
             if (rms / LANDMARK_FFT > 1e-8) {
                 fft(real, imag)
                 val magnitudes = DoubleArray(LANDMARK_FFT / 2)
-                for (bin in 2 until magnitudes.size - 1) {
-                    magnitudes[bin] = kotlin.math.ln(1.0 +
-                        real[bin] * real[bin] + imag[bin] * imag[bin])
+                for (bin in (MIN_LANDMARK_BIN - 1)..(MAX_LANDMARK_BIN + 1)) {
+                    magnitudes[bin] = kotlin.math.ln(
+                        1.0 + real[bin] * real[bin] + imag[bin] * imag[bin]
+                    )
                 }
-                val peaks = ArrayList<Peak>(LANDMARK_PEAKS)
-                val ranked = (3 until magnitudes.size - 2)
+                val ranked = (MIN_LANDMARK_BIN..MAX_LANDMARK_BIN)
                     .filter { bin ->
                         magnitudes[bin] > magnitudes[bin - 1] &&
                             magnitudes[bin] >= magnitudes[bin + 1]
-                    }.sortedByDescending { magnitudes[it] }
+                    }
+                    .sortedByDescending { magnitudes[it] }
+
+                val peaks = ArrayList<Peak>(LANDMARK_PEAKS)
                 for (bin in ranked) {
-                    if (peaks.none { kotlin.math.abs(it.bin - bin) < 3 }) {
+                    if (peaks.none { abs(it.bin - bin) < 3 }) {
                         peaks.add(Peak(bin, magnitudes[bin].toFloat()))
                         if (peaks.size == LANDMARK_PEAKS) break
                     }
@@ -317,16 +399,13 @@ internal object AudioEffectReferenceMatcher {
             val anchors = frames[anchorFrame]
             if (anchors.isEmpty()) continue
             val maxTarget = minOf(frames.lastIndex, anchorFrame + 8)
-            for (targetFrame in anchorFrame + 1..maxTarget) {
+            for (targetFrame in (anchorFrame + 1)..maxTarget) {
                 val targets = frames[targetFrame]
                 if (targets.isEmpty()) continue
                 val delta = targetFrame - anchorFrame
                 for (anchor in anchors.take(4)) {
                     for (target in targets.take(4)) {
-                        // Gabungkan bin frekuensi berdekatan agar fingerprint tetap
-                        // cocok saat suara referensi bercampur dengan audio game atau
-                        // mengalami pergeseran kecil akibat encoder/resampling.
-                        // Pada FFT 1024, dua bin mencakup sekitar 31 Hz.
+                        // Kuantisasi dua bin memberi toleransi kecil pada encoder.
                         val anchorBand = anchor.bin / 2
                         val targetBand = target.bin / 2
                         val hash = (anchorBand * 73856093) xor
@@ -340,98 +419,15 @@ internal object AudioEffectReferenceMatcher {
         return result
     }
 
-    private fun extractFeatures(
-        samples: FloatArray,
-        cancelled: java.util.concurrent.atomic.AtomicBoolean,
-        onProgress: (Int) -> Unit
-    ): Features {
-        if (samples.size < WINDOW_SIZE) return Features(emptyArray(), FloatArray(0))
-        val window = FloatArray(WINDOW_SIZE) { i ->
-            (0.5 - 0.5 * kotlin.math.cos(2.0 * Math.PI * i / (WINDOW_SIZE - 1))).toFloat()
-        }
-        // Filter bank disimpan sebagai rentang bin aktif. Bin di luar segitiga Mel
-        // tidak dihitung lagi pada setiap frame (penghematan besar untuk rekaman panjang).
-        val filters = buildMelFilters()
-        val count = 1 + (samples.size - WINDOW_SIZE) / HOP_SIZE
-        val vectors = Array(count) { FloatArray(MEL_BANDS) }
-        val rms = FloatArray(count)
-        val real = DoubleArray(FFT_SIZE)
-        val imag = DoubleArray(FFT_SIZE)
-
-        for (frame in 0 until count) {
-            if ((frame and 15) == 0) checkCancelled(cancelled)
-            val offset = frame * HOP_SIZE
-            var energy = 0.0
-            java.util.Arrays.fill(real, 0.0)
-            java.util.Arrays.fill(imag, 0.0)
-            for (i in 0 until WINDOW_SIZE) {
-                val value = samples[offset + i].toDouble()
-                energy += value * value
-                real[i] = value * window[i]
-            }
-            rms[frame] = kotlin.math.sqrt(energy / WINDOW_SIZE).toFloat()
-            fft(real, imag)
-            val vector = vectors[frame]
-            var mean = 0.0
-            for (band in 0 until MEL_BANDS) {
-                val filter = filters[band]
-                var sum = 0.0
-                for (index in filter.weights.indices) {
-                    val bin = filter.firstBin + index
-                    val magnitudePower = real[bin] * real[bin] + imag[bin] * imag[bin]
-                    sum += magnitudePower * filter.weights[index]
-                }
-                vector[band] = kotlin.math.ln(1.0 + sum * 1000.0).toFloat()
-                mean += vector[band]
-            }
-            mean /= MEL_BANDS
-            var normSquared = 0.0
-            for (band in 0 until MEL_BANDS) {
-                vector[band] = (vector[band] - mean.toFloat())
-                normSquared += vector[band] * vector[band]
-            }
-            val norm = kotlin.math.sqrt(normSquared).coerceAtLeast(1e-8)
-            for (band in 0 until MEL_BANDS) vector[band] = (vector[band] / norm).toFloat()
-            // Laporkan kemajuan tiap ~1%, bukan hanya 5% sekali. Pengguna bisa
-            // melihat ekstraksi tetap bergerak pada rekaman gameplay yang panjang.
-            if (frame % maxOf(1, count / 100) == 0) onProgress(frame * 100 / count)
-        }
-        onProgress(100)
-        return Features(vectors, rms)
-    }
-
-    private fun buildMelFilters(): Array<MelFilter> {
-        fun hzToMel(hz: Double) = 2595.0 * kotlin.math.ln(1.0 + hz / 700.0) / kotlin.math.ln(10.0)
-        fun melToHz(mel: Double) = 700.0 * (Math.pow(10.0, mel / 2595.0) - 1.0)
-        val low = hzToMel(80.0)
-        val high = hzToMel(RATE / 2.0)
-        val points = DoubleArray(MEL_BANDS + 2) {
-            melToHz(low + (high - low) * it / (MEL_BANDS + 1))
-        }
-        return Array(MEL_BANDS) { band ->
-            val first = (points[band] * FFT_SIZE / RATE).toInt().coerceIn(0, FFT_SIZE / 2)
-            val last = kotlin.math.ceil(points[band + 2] * FFT_SIZE / RATE)
-                .toInt().coerceIn(first + 1, FFT_SIZE / 2 + 1)
-            val weights = DoubleArray(last - first) { index ->
-                val hz = (first + index) * RATE.toDouble() / FFT_SIZE
-                when {
-                    hz < points[band] || hz > points[band + 2] -> 0.0
-                    hz <= points[band + 1] -> (hz - points[band]) /
-                        (points[band + 1] - points[band]).coerceAtLeast(1e-9)
-                    else -> (points[band + 2] - hz) /
-                        (points[band + 2] - points[band + 1]).coerceAtLeast(1e-9)
-                }.coerceAtLeast(0.0)
-            }
-            MelFilter(first, weights)
-        }
-    }
-
     private fun fft(real: DoubleArray, imag: DoubleArray) {
         val n = real.size
         var j = 0
         for (i in 1 until n) {
             var bit = n shr 1
-            while ((j and bit) != 0) { j = j xor bit; bit = bit shr 1 }
+            while ((j and bit) != 0) {
+                j = j xor bit
+                bit = bit shr 1
+            }
             j = j xor bit
             if (i < j) {
                 val r = real[i]; real[i] = real[j]; real[j] = r
