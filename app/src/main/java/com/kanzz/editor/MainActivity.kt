@@ -435,7 +435,7 @@ class MainActivity : AppCompatActivity() {
     private var actionCutBeforeMs = 2000
     private var actionCutAfterMs = 1500
     private var actionCutSensitivity = 85
-    private var actionCutScanIntervalMs = 750
+    private var actionCutScanIntervalMs = 500
     private var actionCutUsePointOcr = false
     private var actionCutUsePlayerNameOcr = false
     private var actionCutPlayerName = ""
@@ -6719,7 +6719,11 @@ class MainActivity : AppCompatActivity() {
                             }
                         })
                     }
-                    if (actionCutUsePointOcr || (actionCutUsePlayerNameOcr && actionCutPlayerName.isNotBlank())) {
+                    val skullCandidateTimes = matches.filter {
+                        it.clipId == clip.id && !it.targetId.startsWith("ocr_")
+                    }.map { it.sourceTimeMs }.distinct()
+                    if (skullCandidateTimes.isNotEmpty() &&
+                        (actionCutUsePointOcr || (actionCutUsePlayerNameOcr && actionCutPlayerName.isNotBlank()))) {
                         val sharedSkullPointRoi = actionCutReferences.firstOrNull { it.sourceTimeMs != null }
                         val settings = ActionCutOcrSettings(
                             playerName = if (actionCutUsePlayerNameOcr) actionCutPlayerName.trim() else "",
@@ -6732,7 +6736,7 @@ class MainActivity : AppCompatActivity() {
                             nameRight = actionCutNameRoi.right, nameBottom = actionCutNameRoi.bottom
                         )
                         val ocrEvents = ActionCutOcrScanner.scanClip(
-                            this, clip, settings, actionCutScanIntervalMs, cancelled
+                            this, clip, settings, actionCutScanIntervalMs, cancelled, skullCandidateTimes
                         ) { local ->
                             val total = (((index + 0.5f + local / 200f) / clips.size) * 100f).toInt().coerceIn(0, 99)
                             handler.post {
