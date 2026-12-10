@@ -150,7 +150,7 @@ object ActionCutTemplateScanner {
             if (prepared.isEmpty()) return emptyList()
 
             val level = sensitivity.coerceIn(0, 100)
-            val threshold = (85f - level * 0.20f).coerceIn(65f, 85f)
+            val threshold = (78f - level * 0.20f).coerceIn(58f, 78f)
             val start = clip.sourceStartMs.coerceAtLeast(0L)
             val end = (clip.sourceStartMs + clip.durationMs).coerceAtLeast(start)
             val duration = (end - start).coerceAtLeast(1L)
