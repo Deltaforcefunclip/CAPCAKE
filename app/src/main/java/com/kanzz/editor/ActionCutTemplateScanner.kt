@@ -64,6 +64,22 @@ data class ActionCutMatch(
  * - Runs a coarse scan, groups events, then refines timestamps at 60ms steps.
  */
 object ActionCutTemplateScanner {
+    private data class ScaledTemplate(
+        val gray: Mat,
+        val edge: Mat,
+        val edgeMask: Mat,
+        val colorMask: Mat,
+        val width: Int,
+        val height: Int
+    ) {
+        fun release() {
+            gray.release()
+            edge.release()
+            edgeMask.release()
+            colorMask.release()
+        }
+    }
+
     private data class PreparedTemplate(
         val id: String,
         val name: String,
@@ -72,13 +88,15 @@ object ActionCutTemplateScanner {
         val edgeMask: Mat,
         val colorMask: Mat,
         val source: ActionCutTemplate,
-        val isSmallTarget: Boolean
+        val isSmallTarget: Boolean,
+        val variants: List<ScaledTemplate>
     ) {
         fun release() {
             gray.release()
             edge.release()
             edgeMask.release()
             colorMask.release()
+            variants.forEach { it.release() }
         }
     }
 
@@ -236,34 +254,32 @@ object ActionCutTemplateScanner {
                     try {
                         // Decoder mengambil frame sumber, tetapi seluruh pemrosesan
                         // OpenCV hanya melihat crop HUD 24% x 24%, bukan frame penuh.
-                        prepared.forEach { template ->
-                            if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
-                            val (roiGray, roiColor, offset) = createSkullRoi(frame)
-                            try {
-                                // Lewati frame secepatnya bila kotak tengkorak tidak
-                                // mengandung piksel terang (putih/kuning). Kotak point
-                                // berada di luar crop ini sehingga angka tidak dihitung.
-                                if (Core.countNonZero(roiColor) < 4) return@forEach
-                                // Piksel terang hanya gerbang cepat. Sebelum template matching,
-                                // wajib ada komponen hidup dengan ukuran dan proporsi mirip ikon.
-                                if (!hasPlausibleSkullComponent(roiColor, template)) return@forEach
-                                val best = findBest(roiGray, roiColor, template)
-                                if (best.score >= threshold && best.width > 0 && best.height > 0) {
-                                    events.getValue(template.id).add(
-                                        HitSample(
-                                            timeMs = time,
-                                            score = best.score.toInt().coerceIn(0, 100),
-                                            centerX = ((offset.first + best.x + best.width / 2f) / frame.width).coerceIn(0f, 1f),
-                                            centerY = ((offset.second + best.y + best.height / 2f) / frame.height).coerceIn(0f, 1f),
-                                            widthRatio = (best.width.toFloat() / frame.width).coerceIn(0f, 1f),
-                                            heightRatio = (best.height.toFloat() / frame.height).coerceIn(0f, 1f)
+                        // Satu konversi ROI per frame, dipakai ulang oleh seluruh template.
+                        val (roiGray, roiColor, offset) = createSkullRoi(frame)
+                        try {
+                            if (Core.countNonZero(roiColor) >= 4) {
+                                prepared.forEach { template ->
+                                    if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
+                                    // Angka point tidak pernah masuk ROI ini dan tidak bisa memicu cut.
+                                    if (!hasPlausibleSkullComponent(roiColor, template)) return@forEach
+                                    val best = findBest(roiGray, roiColor, template)
+                                    if (best.score >= threshold && best.width > 0 && best.height > 0) {
+                                        events.getValue(template.id).add(
+                                            HitSample(
+                                                timeMs = time,
+                                                score = best.score.toInt().coerceIn(0, 100),
+                                                centerX = ((offset.first + best.x + best.width / 2f) / frame.width).coerceIn(0f, 1f),
+                                                centerY = ((offset.second + best.y + best.height / 2f) / frame.height).coerceIn(0f, 1f),
+                                                widthRatio = (best.width.toFloat() / frame.width).coerceIn(0f, 1f),
+                                                heightRatio = (best.height.toFloat() / frame.height).coerceIn(0f, 1f)
+                                            )
                                         )
-                                    )
+                                    }
                                 }
-                            } finally {
-                                roiGray.release()
-                                roiColor.release()
                             }
+                        } finally {
+                            roiGray.release()
+                            roiColor.release()
                         }
                     } finally {
                         frame.recycle()
@@ -517,15 +533,33 @@ object ActionCutTemplateScanner {
             Imgproc.dilate(edge, edgeMask, Imgproc.getStructuringElement(
                 Imgproc.MORPH_RECT, Size(3.0, 3.0)
             ))
+            val scales = if (smallHud) floatArrayOf(0.65f, 0.85f, 1.0f, 1.25f, 1.55f)
+                else floatArrayOf(0.35f, 0.48f, 0.62f, 0.78f, 0.95f, 1.15f, 1.4f, 1.7f, 2.0f)
+            val variants = scales.mapNotNull { scale ->
+                val width = (preparedGray.cols() * scale).toInt().coerceAtLeast(if (smallHud) 4 else 6)
+                val height = (preparedGray.rows() * scale).toInt().coerceAtLeast(if (smallHud) 4 else 6)
+                val targetSize = Size(width.toDouble(), height.toDouble())
+                val variantGray = Mat()
+                val variantEdge = Mat()
+                val variantEdgeMask = Mat()
+                val variantColor = Mat()
+                try {
+                    Imgproc.resize(preparedGray, variantGray, targetSize, 0.0, 0.0,
+                        if (scale < 1f) Imgproc.INTER_AREA else Imgproc.INTER_CUBIC)
+                    Imgproc.resize(edge, variantEdge, targetSize, 0.0, 0.0, Imgproc.INTER_NEAREST)
+                    Imgproc.resize(edgeMask, variantEdgeMask, targetSize, 0.0, 0.0, Imgproc.INTER_NEAREST)
+                    Imgproc.resize(colorMask, variantColor, targetSize, 0.0, 0.0,
+                        if (scale < 1f) Imgproc.INTER_AREA else Imgproc.INTER_NEAREST)
+                    ScaledTemplate(variantGray, variantEdge, variantEdgeMask, variantColor, width, height)
+                } catch (t: Throwable) {
+                    variantGray.release(); variantEdge.release()
+                    variantEdgeMask.release(); variantColor.release()
+                    throw t
+                }
+            }
             return PreparedTemplate(
-                source.id,
-                source.name,
-                preparedGray,
-                edge,
-                edgeMask,
-                colorMask,
-                source,
-                smallHud
+                source.id, source.name, preparedGray, edge, edgeMask, colorMask,
+                source, smallHud, variants
             )
         } finally {
             rgba.release()
@@ -604,8 +638,10 @@ object ActionCutTemplateScanner {
             Utils.bitmapToMat(bitmap, rgba)
             Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
             Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
-            Core.inRange(hsv, Scalar(0.0, 0.0, 145.0), Scalar(180.0, 100.0, 255.0), white)
-            Core.inRange(hsv, Scalar(10.0, 35.0, 70.0), Scalar(43.0, 255.0, 255.0), yellow)
+            // Ambang sedikit lebih toleran terhadap kompresi/fade animasi HUD.
+            // Warna tetap dibatasi saturasi sehingga latar gelap/abu tidak lolos.
+            Core.inRange(hsv, Scalar(0.0, 0.0, 125.0), Scalar(180.0, 115.0, 255.0), white)
+            Core.inRange(hsv, Scalar(10.0, 30.0, 55.0), Scalar(43.0, 255.0, 255.0), yellow)
             Core.bitwise_or(white, yellow, combined)
             return combined.clone()
         } finally {
@@ -713,94 +749,65 @@ object ActionCutTemplateScanner {
         template: PreparedTemplate
     ): Candidate {
         var best = Candidate(-1f)
-        if (template.gray.empty() || frameGray.empty()) return best
+        if (frameGray.empty() || template.variants.isEmpty()) return best
 
         val frameEdges = Mat()
         Imgproc.Canny(frameGray, frameEdges, 45.0, 130.0)
-        val scales = if (template.isSmallTarget) {
-            // Lima skala untuk ikon HUD; hindari pencarian multiskala berlebihan.
-            floatArrayOf(0.65f, 0.85f, 1.0f, 1.25f, 1.55f)
-        } else {
-            floatArrayOf(0.35f, 0.48f, 0.62f, 0.78f, 0.95f, 1.15f, 1.4f, 1.7f, 2.0f)
-        }
-        val minDim = if (template.isSmallTarget) 4 else 6
         try {
-            scales.forEach { scale ->
-                val width = (template.gray.cols() * scale).toInt().coerceAtLeast(minDim)
-                val height = (template.gray.rows() * scale).toInt().coerceAtLeast(minDim)
-                if (width > frameGray.cols() || height > frameGray.rows()) return@forEach
-
-                val resized = Mat()
+            // Semua ukuran template sudah disiapkan sekali sebelum pemindaian.
+            // Tidak ada resize template berulang pada setiap frame.
+            template.variants.forEach { variant ->
+                if (variant.width > frameGray.cols() || variant.height > frameGray.rows()) return@forEach
                 val grayResult = Mat()
-                val resizedEdges = Mat()
-                val resizedMask = Mat()
-                val resizedColorMask = Mat()
                 val edgeResult = Mat()
                 val normalizedGray = Mat()
                 val combinedResult = Mat()
                 val colorResult = Mat()
                 try {
-                    val targetSize = Size(width.toDouble(), height.toDouble())
-                    Imgproc.resize(template.gray, resized, targetSize, 0.0, 0.0,
-                        if (scale < 1f) Imgproc.INTER_AREA else Imgproc.INTER_CUBIC)
-                    Imgproc.matchTemplate(frameGray, resized, grayResult, Imgproc.TM_CCOEFF_NORMED)
+                    Imgproc.matchTemplate(frameGray, variant.gray, grayResult, Imgproc.TM_CCOEFF_NORMED)
                     var grayExtrema = Core.minMaxLoc(grayResult)
                     var grayUsesCorrelation = false
                     if (grayExtrema.maxVal < 0.0 || grayExtrema.maxVal.isNaN()) {
-                        Imgproc.matchTemplate(frameGray, resized, grayResult, Imgproc.TM_CCORR_NORMED)
+                        Imgproc.matchTemplate(frameGray, variant.gray, grayResult, Imgproc.TM_CCORR_NORMED)
                         grayExtrema = Core.minMaxLoc(grayResult)
                         grayUsesCorrelation = true
                     }
 
-                    val hasEdges = !template.edge.empty() && Core.countNonZero(template.edge) >= 4
+                    val hasEdges = !variant.edge.empty() && Core.countNonZero(variant.edge) >= 4
                     if (hasEdges) {
-                        Imgproc.resize(template.edge, resizedEdges, targetSize, 0.0, 0.0, Imgproc.INTER_NEAREST)
-                        Imgproc.resize(template.edgeMask, resizedMask, targetSize, 0.0, 0.0, Imgproc.INTER_NEAREST)
-                        Imgproc.matchTemplate(frameEdges, resizedEdges, edgeResult,
-                            Imgproc.TM_CCORR_NORMED, resizedMask)
-
-                        // Gabungkan dua peta skor pada setiap piksel lokasi yang sama.
-                        // Sebelumnya nilai maksimum grayscale dan edge diambil dari dua
-                        // lokasi berbeda; pola acak bisa terlihat seperti satu objek valid.
+                        // TM_CCORR_NORMED mendukung mask OpenCV; CCOEFF_NORMED tidak.
+                        Imgproc.matchTemplate(frameEdges, variant.edge, edgeResult,
+                            Imgproc.TM_CCORR_NORMED, variant.edgeMask)
                         if (grayUsesCorrelation) {
                             grayResult.copyTo(normalizedGray)
                         } else {
                             Core.add(grayResult, Scalar(1.0), normalizedGray)
                             Core.multiply(normalizedGray, Scalar(0.5), normalizedGray)
                         }
-                        if (!template.colorMask.empty() && Core.countNonZero(template.colorMask) >= 4) {
-                            // Mask warna harus mengikuti skala template grayscale/edge.
-                            // Tanpa resize ini, ukuran peta hasil matchTemplate berbeda
-                            // pada skala selain 1.0 dan addWeighted melempar cv::Exception.
-                            Imgproc.resize(template.colorMask, resizedColorMask, targetSize, 0.0, 0.0,
-                                if (scale < 1f) Imgproc.INTER_AREA else Imgproc.INTER_NEAREST)
-                            Imgproc.matchTemplate(frameColorMask, resizedColorMask, colorResult,
+
+                        if (!variant.colorMask.empty() && Core.countNonZero(variant.colorMask) >= 4) {
+                            Imgproc.matchTemplate(frameColorMask, variant.colorMask, colorResult,
                                 Imgproc.TM_CCORR_NORMED)
-                            // Warna hanya petunjuk tambahan; bentuk dan tepi tetap dominan.
                             Core.addWeighted(normalizedGray, 0.45, edgeResult, 0.35, 0.0, combinedResult)
                             Core.addWeighted(combinedResult, 1.0, colorResult, 0.20, 0.0, combinedResult)
                         } else {
                             Core.addWeighted(normalizedGray, 0.55, edgeResult, 0.45, 0.0, combinedResult)
                         }
-                        val combinedExtrema = Core.minMaxLoc(combinedResult)
-                        val score = (combinedExtrema.maxVal * 100.0).toFloat().coerceIn(0f, 100f)
+                        val extrema = Core.minMaxLoc(combinedResult)
+                        val score = (extrema.maxVal * 100.0).toFloat().coerceIn(0f, 100f)
                         if (score > best.score) {
-                            best = Candidate(score, combinedExtrema.maxLoc.x.toInt(),
-                                combinedExtrema.maxLoc.y.toInt(), width, height)
+                            best = Candidate(score, extrema.maxLoc.x.toInt(), extrema.maxLoc.y.toInt(),
+                                variant.width, variant.height)
                         }
                     } else {
                         val score = (grayExtrema.maxVal * 100.0).toFloat().coerceIn(0f, 100f)
                         if (score > best.score) {
-                            best = Candidate(score, grayExtrema.maxLoc.x.toInt(),
-                                grayExtrema.maxLoc.y.toInt(), width, height)
+                            best = Candidate(score, grayExtrema.maxLoc.x.toInt(), grayExtrema.maxLoc.y.toInt(),
+                                variant.width, variant.height)
                         }
                     }
                 } finally {
-                    resized.release()
                     grayResult.release()
-                    resizedEdges.release()
-                    resizedMask.release()
-                    resizedColorMask.release()
                     edgeResult.release()
                     normalizedGray.release()
                     combinedResult.release()
