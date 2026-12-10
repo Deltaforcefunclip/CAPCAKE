@@ -323,9 +323,14 @@ internal object AudioEffectReferenceMatcher {
                 val delta = targetFrame - anchorFrame
                 for (anchor in anchors.take(4)) {
                     for (target in targets.take(4)) {
-                        // Quantized frequency pair + time gap forms a compact stable hash.
-                        val hash = (anchor.bin * 73856093) xor
-                            (target.bin * 19349663) xor (delta * 83492791)
+                        // Gabungkan bin frekuensi berdekatan agar fingerprint tetap
+                        // cocok saat suara referensi bercampur dengan audio game atau
+                        // mengalami pergeseran kecil akibat encoder/resampling.
+                        // Pada FFT 1024, dua bin mencakup sekitar 31 Hz.
+                        val anchorBand = anchor.bin / 2
+                        val targetBand = target.bin / 2
+                        val hash = (anchorBand * 73856093) xor
+                            (targetBand * 19349663) xor (delta * 83492791)
                         result.add(Landmark(hash, anchorFrame))
                     }
                 }
