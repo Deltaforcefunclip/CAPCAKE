@@ -7486,6 +7486,9 @@ class MainActivity : AppCompatActivity() {
                 val firstId = mutableMapOf<String, String>()
                 val lastId = mutableMapOf<String, String>()
                 var kept = 0
+                val totalMatches = matches.values.sumOf { it.size }
+                var overlappingMatches = 0
+                var discardedShortMatches = 0
                 sourceClips.forEach { clip ->
                     if (clip.isImage) {
                         resultClips.add(clip)
@@ -7498,12 +7501,15 @@ class MainActivity : AppCompatActivity() {
                             val matchStart = maxOf(match.startMs, clip.sourceStartMs)
                             val matchEnd = minOf(match.endMs, clip.sourceEndMs)
                             if (matchEnd <= matchStart) null else {
+                                overlappingMatches++
                                 val start = (match.startMs - beforeMs - clip.sourceStartMs)
                                     .coerceAtLeast(0L)
                                 val end = (match.endMs + afterMs - clip.sourceStartMs)
                                     .coerceAtMost(clip.durationMs)
-                                if (end <= start || end - start < 80L) null
-                                else AutoCutSpeechAnalyzer.Segment(start, end)
+                                if (end <= start || end - start < 80L) {
+                                    discardedShortMatches++
+                                    null
+                                } else AutoCutSpeechAnalyzer.Segment(start, end)
                             }
                         }.sortedBy { it.startMs }
                         val merged = mutableListOf<AutoCutSpeechAnalyzer.Segment>()
@@ -7535,9 +7541,14 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (cancelled.get()) throw InterruptedException("Dibatalkan")
                 if (kept == 0) {
+                    val sampleTimes = matches.values.flatten().take(3).joinToString(", ") {
+                        "${it.assetName} ${it.startMs / 1000.0}s"
+                    }.ifBlank { "tidak ada timestamp" }
                     handler.post {
                         dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null; autoCutWorker = null
-                        showMessage("Tidak ditemukan audio effect yang cocok. Timeline tidak diubah.")
+                        showMessage("Diagnostik AUDIO EFFECT: $totalMatches deteksi matcher, " +
+                            "$overlappingMatches cocok dengan rentang klip, $discardedShortMatches terlalu pendek. " +
+                            "$sampleTimes. Timeline tidak diubah.")
                     }
                     return@submit
                 }
@@ -7570,7 +7581,11 @@ class MainActivity : AppCompatActivity() {
                     refreshEditedPreview(target)
                     saveCurrentProject(); updateToolMenu()
                     dialog.dismiss(); autoCutRunning = false; autoCutCancelFlag = null
-                    showMessage("AUDIO EFFECT selesai. $kept bagian suara dipertahankan.")
+                    val sampleTimes = matches.values.flatten().take(3).joinToString(", ") {
+                        "${it.assetName} ${it.startMs / 1000.0}s"
+                    }
+                    showMessage("AUDIO EFFECT selesai: $totalMatches deteksi, $overlappingMatches masuk rentang klip, " +
+                        "$kept potongan dibuat. ${sampleTimes.take(90)}")
                 }
             } catch (error: Exception) {
                 val wasCancelled = cancelled.get() || error is InterruptedException
