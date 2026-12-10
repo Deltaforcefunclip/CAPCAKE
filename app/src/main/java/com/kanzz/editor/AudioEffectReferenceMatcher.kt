@@ -56,10 +56,31 @@ internal object AudioEffectReferenceLibrary {
         save(context, assets)
     }
 
+    @Synchronized
     fun delete(context: Context, id: String) {
-        val assets = list(context)
-        assets.firstOrNull { it.id == id }?.file?.delete()
-        save(context, assets.filterNot { it.id == id })
+        val dir = directory(context)
+        val metadata = File(dir, "assets.json")
+        val rows = runCatching { JSONArray(metadata.readText()) }.getOrNull() ?: JSONArray()
+        val retained = JSONArray()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            if (row.optString("id") == id) {
+                val fileName = row.optString("file")
+                if (fileName.isNotBlank()) {
+                    // Hapus file fisik terlebih dahulu; metadata tetap dibersihkan
+                    // meskipun file sudah hilang atau gagal dihapus.
+                    File(dir, fileName).delete()
+                }
+            } else {
+                retained.put(row)
+            }
+        }
+        val temp = File(dir, "assets.json.tmp")
+        temp.writeText(retained.toString())
+        if (!temp.renameTo(metadata)) {
+            metadata.writeText(retained.toString())
+            temp.delete()
+        }
     }
 
     private fun save(context: Context, assets: List<Asset>) {
