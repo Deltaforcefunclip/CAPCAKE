@@ -219,18 +219,25 @@ internal object AudioEffectReferenceMatcher {
                     }
                 }
 
-                // Ambang meningkat untuk referensi yang kompleks dan turun secara
-                // terkendali saat sensitivitas dinaikkan. Minimal enam landmark unik.
-                val ratio = 0.012f - (clampedSensitivity / 100f) * 0.008f
-                val threshold = maxOf(6, kotlin.math.ceil(refMarks.size * ratio).toInt())
+                // Kandidat harus memiliki landmark yang benar-benar berkumpul pada
+                // satu offset. Ambang lebih kuat mencegah tabrakan hash acak dianggap cocok.
+                val ratio = 0.025f - (clampedSensitivity / 100f) * 0.015f
+                val threshold = maxOf(10, kotlin.math.ceil(refMarks.size * ratio).toInt())
                 val candidateBins = votes.keys.sortedByDescending { votes[it]?.size ?: 0 }
                 val acceptedOffsets = mutableListOf<Int>()
                 val found = mutableListOf<Match>()
+                val referenceSpan = (refMarks.maxOfOrNull { it.frame } ?: 0) -
+                    (refMarks.minOfOrNull { it.frame } ?: 0)
+                val duplicateDistance = maxOf(
+                    10,
+                    (fingerprint.originalDurationMs * RATE /
+                        (LANDMARK_HOP * 1000L) * 0.45f).toInt()
+                )
 
                 for (bin in candidateBins) {
                     checkCancelled(cancelled)
                     val centerFrame = bin * 2
-                    if (acceptedOffsets.any { abs(it - centerFrame) < 10 }) continue
+                    if (acceptedOffsets.any { abs(it - centerFrame) < duplicateDistance }) continue
 
                     val uniqueVotes = HashMap<Int, MutableList<Int>>()
                     for (nearBin in (bin - 2)..(bin + 2)) {
@@ -240,17 +247,31 @@ internal object AudioEffectReferenceMatcher {
                                 .add(vote.delta)
                         }
                     }
-                    val matchedLandmarks = uniqueVotes.size
+                    if (uniqueVotes.size < threshold) continue
+
+                    // Ambil median offset tiap landmark, lalu median global. Jangan
+                    // merata-ratakan tabrakan hash dari waktu berbeda karena bisa
+                    // menggeser semua deteksi ke satu lokasi yang salah.
+                    val perMarkOffsets = uniqueVotes.values.map { offsets ->
+                        val sorted = offsets.sorted()
+                        sorted[sorted.size / 2]
+                    }.sorted()
+                    val medianDelta = perMarkOffsets[perMarkOffsets.size / 2]
+                    val inlierIndices = uniqueVotes.entries.filter { (_, offsets) ->
+                        val sorted = offsets.sorted()
+                        abs(sorted[sorted.size / 2] - medianDelta) <= 2
+                    }.map { it.key }
+                    val matchedLandmarks = inlierIndices.size
                     if (matchedLandmarks < threshold) continue
 
-                    // Satu landmark referensi hanya menyumbang satu offset rata-rata,
-                    // walau hash-nya muncul beberapa kali pada sumber.
-                    var deltaSum = 0L
-                    uniqueVotes.values.forEach { offsets ->
-                        deltaSum += offsets.average().toLong()
-                    }
-                    val startFrame = (deltaSum / matchedLandmarks.coerceAtLeast(1))
-                        .toInt().coerceAtLeast(0)
+                    // Landmark yang cocok harus tersebar pada bagian referensi,
+                    // bukan hanya menumpuk di satu bunyi pendek yang kebetulan mirip.
+                    val matchedFrames = inlierIndices.map { refMarks[it].frame }
+                    val matchedSpan = (matchedFrames.maxOrNull() ?: 0) -
+                        (matchedFrames.minOrNull() ?: 0)
+                    if (referenceSpan > 0 && matchedSpan < (referenceSpan * 0.25f).toInt()) continue
+
+                    val startFrame = medianDelta.coerceAtLeast(0)
 
                     // Landmark ditemukan pada audio setelah silence awal referensi dibuang.
                     // Kembalikan offset tersebut agar posisi dan durasi memakai referensi asli.
@@ -262,10 +283,10 @@ internal object AudioEffectReferenceMatcher {
                     if (endMs <= originalStartMs) continue
 
                     val coverage = matchedLandmarks.toFloat() / refMarks.size.coerceAtLeast(1)
-                    val confidence = (coverage / maxOf(ratio * 2.5f, 0.025f))
+                    val confidence = (coverage / maxOf(ratio * 2.5f, 0.04f))
                         .coerceIn(0f, 1f)
                     found.add(Match(originalStartMs, endMs, reference.name, confidence))
-                    acceptedOffsets.add(centerFrame)
+                    acceptedOffsets.add(startFrame)
                 }
                 output.addAll(found.sortedBy { it.startMs })
             }
