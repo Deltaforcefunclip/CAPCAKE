@@ -124,7 +124,8 @@ internal object AudioEffectReferenceMatcher {
      */
     private data class Landmark(val hash: Int, val frame: Int)
     private data class Peak(val bin: Int, val strength: Float)
-    private val landmarkReferenceCache = java.util.concurrent.ConcurrentHashMap<String, List<Landmark>>()
+    private data class ReferenceFingerprint(val landmarks: List<Landmark>, val durationMs: Long)
+    private val landmarkReferenceCache = java.util.concurrent.ConcurrentHashMap<String, ReferenceFingerprint>()
 
     private const val LANDMARK_FFT = 1024
     private const val LANDMARK_HOP = 256
@@ -180,20 +181,24 @@ internal object AudioEffectReferenceMatcher {
             val span = 64 / references.size
             val key = reference.file.absolutePath + ":" + reference.file.length() +
                 ":" + reference.file.lastModified()
-            val refMarks = landmarkReferenceCache[key] ?: run {
+            val fingerprint = landmarkReferenceCache[key] ?: run {
                 val pcm = AutoCaptionAudioInput.read16kMono(
                     context, Uri.fromFile(reference.file)
                 ) { p ->
                     checkCancelled(cancelled)
                     onProgress(base + p * 8 / 100)
                 }
-                createLandmarks(pcm, cancelled) { p ->
+                val marks = createLandmarks(pcm, cancelled) { p ->
                     onProgress(base + 8 + p * 12 / 100)
-                }.also { landmarkReferenceCache[key] = it }
+                }
+                ReferenceFingerprint(marks, pcm.size.toLong() * 1000L / RATE)
+                    .also { landmarkReferenceCache[key] = it }
             }
+            val refMarks = fingerprint.landmarks
 
-            if (refMarks.size >= 8) {
-                // Dua frame per bin memberi toleransi kecil pada perbedaan decoder/encoder.
+            if (refMarks.size >= 8 && fingerprint.durationMs >= 180L) {
+                // Voting pada offset timeline. Bin dua frame (~32 ms) menyerap
+                // pergeseran kecil akibat kompresi, resampling dan pencampuran suara.
                 val votes = HashMap<Int, Int>(refMarks.size * 2)
                 val offsetSums = HashMap<Int, Long>()
                 refMarks.forEachIndexed { markIndex, mark ->
@@ -209,33 +214,44 @@ internal object AudioEffectReferenceMatcher {
                     }
                 }
 
-                val threshold = (maxOf(7, (refMarks.size * 0.006f).toInt()) -
-                    sensitivity.coerceIn(0, 100) / 18).coerceAtLeast(5)
-                val candidates = votes.entries
-                    .filter { it.value >= threshold }
-                    .sortedByDescending { it.value }
+                val threshold = maxOf(
+                    4,
+                    (refMarks.size * 0.0035f).toInt() -
+                        sensitivity.coerceIn(0, 100) / 35
+                )
+                val candidateBins = votes.keys.sortedByDescending { votes[it] ?: 0 }
                 val acceptedOffsets = mutableListOf<Int>()
                 val found = mutableListOf<Match>()
-                for ((bin, count) in candidates) {
+                for (bin in candidateBins) {
                     checkCancelled(cancelled)
                     val center = bin * 2
-                    if (acceptedOffsets.any { kotlin.math.abs(it - center) < 8 }) continue
-                    val nearbyVotes = (bin - 1..bin + 1).sumOf { votes[it] ?: 0 }
-                    if (nearbyVotes < threshold) continue
-                    val weightedOffset = ((offsetSums[bin] ?: center.toLong()) /
-                        count.coerceAtLeast(1)).toInt()
-                    val startFrame = weightedOffset.coerceAtLeast(0)
-                    val startMs = rangeStartMs + startFrame.toLong() * LANDMARK_HOP * 1000L / RATE
-                    val refFrames = (refMarks.maxOf { it.frame } + 1)
-                    val durationMs = (refFrames.toLong() * LANDMARK_HOP * 1000L / RATE)
-                        .coerceAtLeast(120L)
-                    val endMs = startMs + durationMs
-                    // Tolak kandidat yang hanya berasal dari satu hash berulang.
-                    if (nearbyVotes >= threshold && endMs > startMs) {
-                        found.add(Match(startMs, endMs, reference.name,
-                            (nearbyVotes.toFloat() / (threshold * 2f)).coerceIn(0.55f, 1f)))
-                        acceptedOffsets.add(center)
+                    // Satu peristiwa menghasilkan beberapa bin tetangga; ambil satu
+                    // puncak per cluster, tetapi jangan menekan kemunculan berikutnya.
+                    if (acceptedOffsets.any { kotlin.math.abs(it - center) < 10 }) continue
+                    var clusterVotes = 0
+                    var weightedDelta = 0L
+                    var weightedCount = 0
+                    for (nearBin in bin - 2..bin + 2) {
+                        val count = votes[nearBin] ?: 0
+                        if (count > 0) {
+                            clusterVotes += count
+                            weightedDelta += offsetSums[nearBin] ?: 0L
+                            weightedCount += count
+                        }
                     }
+                    if (clusterVotes < threshold) continue
+                    val startFrame = (weightedDelta / weightedCount.coerceAtLeast(1))
+                        .toInt().coerceAtLeast(0)
+                    val startMs = rangeStartMs +
+                        startFrame.toLong() * LANDMARK_HOP * 1000L / RATE
+                    val endMs = startMs + fingerprint.durationMs
+                    if (endMs <= startMs) continue
+
+                    // Confidence mengukur dukungan fingerprint yang independen.
+                    val confidence = (clusterVotes.toFloat() /
+                        maxOf(threshold * 3, refMarks.size / 18)).coerceIn(0.5f, 1f)
+                    found.add(Match(startMs, endMs, reference.name, confidence))
+                    acceptedOffsets.add(center)
                 }
                 output.addAll(found.sortedBy { it.startMs })
             }
