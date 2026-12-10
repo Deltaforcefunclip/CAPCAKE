@@ -6636,7 +6636,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startActionCutScan() {
         if (actionCutRunning || autoCutRunning) return
-        if (actionCutReferences.isEmpty() && !actionCutUsePointOcr && !(actionCutUsePlayerNameOcr && actionCutPlayerName.isNotBlank())) { showMessage("Aktifkan minimal satu metode: objek, poin, atau nama pemain."); return }
+        if (actionCutReferences.isEmpty()) { showMessage("Tambahkan gambar referensi tengkorak/objek kill terlebih dahulu. Point dan nama pemain hanya sebagai konfirmasi."); return }
         if (autoCutLayerClipCount() > 0) {
             showMessage("Kosongkan layer audio, text, effect, dan overlay sebelum ACTION CUT agar sinkronisasi aman.")
             return
@@ -6772,22 +6772,39 @@ class MainActivity : AppCompatActivity() {
                             }
                             clusters.mapNotNull { cluster -> cluster.maxByOrNull { it.score } }
                         }
-                    // Satukan bukti objek, poin, dan nama yang muncul dalam satu rentang kill.
-                    // Ini juga membuat satu kill streak menjadi satu kejadian potong.
-                    val ocrConfirmationEnabled = actionCutUsePointOcr ||
-                        (actionCutUsePlayerNameOcr && actionCutPlayerName.isNotBlank())
-                    val evidenceMatches = if (!ocrConfirmationEnabled) bestMatches else {
-                        bestMatches.filter { candidate ->
-                            val isOcr = candidate.targetId.startsWith("ocr_")
-                            val isHighConfidenceObject = !isOcr && candidate.score >= 85
-                            isOcr || isHighConfidenceObject || bestMatches.any { evidence ->
-                                evidence.clipId == candidate.clipId &&
-                                    evidence.targetId.startsWith("ocr_") &&
-                                    kotlin.math.abs(evidence.sourceTimeMs - candidate.sourceTimeMs) <= 2500L
+                    // TENGKORAK/OBJEK adalah pemicu wajib. OCR tidak pernah membuat event
+                    // sendiri; point dan nama hanya menguatkan objek yang sudah ditemukan.
+                    val objectMatches = bestMatches.filterNot { it.targetId.startsWith("ocr_") }
+                    val pointEvidence = bestMatches.filter { it.targetId == "ocr_point" || it.targetId == "ocr_point".replace("point", "point") }
+                    val nameEvidence = bestMatches.filter { it.targetId == "ocr_player_name" }
+                    val confirmedObjects = objectMatches.map { skull ->
+                        val nearbyPoint = if (actionCutUsePointOcr) pointEvidence.firstOrNull { evidence ->
+                            evidence.clipId == skull.clipId &&
+                                kotlin.math.abs(evidence.sourceTimeMs - skull.sourceTimeMs) <= 2500L
+                        } else null
+                        // Nama pemain dipakai sebagai fallback jika point tidak terbaca/
+                        // tidak meyakinkan di sekitar deteksi objek.
+                        val nearbyName = if (nearbyPoint == null && actionCutUsePlayerNameOcr) {
+                            nameEvidence.firstOrNull { evidence ->
+                                evidence.clipId == skull.clipId &&
+                                    kotlin.math.abs(evidence.sourceTimeMs - skull.sourceTimeMs) <= 2500L
                             }
+                        } else null
+                        when {
+                            nearbyPoint != null -> skull.copy(
+                                score = (skull.score + 5).coerceAtMost(100),
+                                targetName = skull.targetName + " • POINT OK"
+                            )
+                            nearbyName != null -> skull.copy(
+                                score = (skull.score + 3).coerceAtMost(100),
+                                targetName = skull.targetName + " • NAMA OK"
+                            )
+                            else -> skull
                         }
                     }
-                    val fusedMatches = evidenceMatches.groupBy { it.clipId }.values.flatMap { clipMatches ->
+                    // Kelompokkan hanya deteksi objek/tengkorak. OCR tidak menggeser
+                    // timestamp, tidak memperpanjang event, dan tidak bisa membuat cut.
+                    val fusedMatches = confirmedObjects.groupBy { it.clipId }.values.flatMap { clipMatches ->
                         val ordered = clipMatches.sortedBy { it.sourceTimeMs }
                         val groups = mutableListOf<MutableList<ActionCutMatch>>()
                         ordered.forEach { item ->
@@ -6801,10 +6818,11 @@ class MainActivity : AppCompatActivity() {
                         groups.map { group ->
                             if (group.size == 1) group.first() else {
                                 val first = group.minByOrNull { it.sourceTimeMs }!!
+                                val best = group.maxByOrNull { it.score }!!
                                 val lastEnd = group.maxOf { it.eventEndMs ?: it.sourceTimeMs }
                                 first.copy(
-                                    targetId = "kill_confirmed_" + first.clipId + "_" + first.sourceTimeMs,
-                                    targetName = "KILL • KONFIRMASI GABUNGAN",
+                                    targetId = "kill_object_" + first.clipId + "_" + first.sourceTimeMs,
+                                    targetName = best.targetName,
                                     score = group.maxOf { it.score },
                                     eventEndMs = lastEnd
                                 )
