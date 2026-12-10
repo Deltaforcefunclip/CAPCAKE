@@ -70,6 +70,7 @@ object ActionCutTemplateScanner {
         val gray: Mat,
         val edge: Mat,
         val edgeMask: Mat,
+        val colorMask: Mat,
         val source: ActionCutTemplate,
         val isSmallTarget: Boolean
     ) {
@@ -77,6 +78,7 @@ object ActionCutTemplateScanner {
             gray.release()
             edge.release()
             edgeMask.release()
+            colorMask.release()
         }
     }
 
@@ -169,10 +171,11 @@ object ActionCutTemplateScanner {
                     )
                     try {
                         val gray = bitmapToGray(calibrationFrame)
+                        val colorMask = bitmapToColorMask(calibrationFrame)
                         try {
                             val (roi, _) = extractPaddedRoi(gray, template)
                             try {
-                                val calibration = findBest(roi, template)
+                                val calibration = findBest(roi, colorMask, template)
                                 if (calibration.width <= 0 || calibration.height <= 0 ||
                                     calibration.score < 42f
                                 ) {
@@ -187,6 +190,7 @@ object ActionCutTemplateScanner {
                             }
                         } finally {
                             gray.release()
+                            colorMask.release()
                         }
                     } finally {
                         calibrationFrame.recycle()
@@ -207,12 +211,13 @@ object ActionCutTemplateScanner {
                 if (frame != null) {
                     try {
                         val frameGray = bitmapToGray(frame)
+                        val frameColorMask = bitmapToColorMask(frame)
                         try {
                             prepared.forEach { template ->
                                 if (cancelled.get()) throw InterruptedException("ACTION CUT dibatalkan")
                                 val (roiGray, offset) = extractPaddedRoi(frameGray, template)
                                 try {
-                                    val best = findBest(roiGray, template)
+                                    val best = findBest(roiGray, frameColorMask, template)
                                     if (best.score >= threshold && best.width > 0 && best.height > 0) {
                                         val boxCenterX =
                                             (offset.first + best.x + best.width / 2f) / frameGray.cols()
@@ -237,6 +242,7 @@ object ActionCutTemplateScanner {
                             }
                         } finally {
                             frameGray.release()
+                            frameColorMask.release()
                         }
                     } finally {
                         frame.recycle()
@@ -406,10 +412,11 @@ object ActionCutTemplateScanner {
                 if (frame != null) {
                     try {
                         val gray = bitmapToGray(frame)
+                        val colorMask = bitmapToColorMask(frame)
                         try {
                             val (roiGray, offset) = extractPaddedRoi(gray, template)
                             try {
-                                val candidate = findBest(roiGray, template)
+                                val candidate = findBest(roiGray, colorMask, template)
                                 if (candidate.score > bestRefined.score &&
                                     candidate.width > 0 && candidate.height > 0
                                 ) {
@@ -435,6 +442,7 @@ object ActionCutTemplateScanner {
                             }
                         } finally {
                             gray.release()
+                            colorMask.release()
                         }
                     } finally {
                         frame.recycle()
@@ -458,6 +466,7 @@ object ActionCutTemplateScanner {
             val preparedGray = gray.clone()
             val edge = Mat()
             val edgeMask = Mat()
+            val colorMask = bitmapToColorMask(source.bitmap)
             // Garis objek lebih tahan terhadap perubahan warna dan pencahayaan.
             Imgproc.Canny(preparedGray, edge, 45.0, 130.0)
             // Mask hanya memberi bobot pada struktur/tepi yang tampak di referensi.
@@ -471,12 +480,36 @@ object ActionCutTemplateScanner {
                 preparedGray,
                 edge,
                 edgeMask,
+                colorMask,
                 source,
                 isSmallHudTarget(source)
             )
         } finally {
             rgba.release()
             gray.release()
+        }
+    }
+
+    // Mask warna toleran untuk HUD kill: putih dan kuning sekitar #DEA959.
+    // HSV diberi rentang lebar agar kompresi video tidak menggagalkan deteksi.
+    private fun bitmapToColorMask(bitmap: Bitmap): Mat {
+        val rgba = Mat()
+        val rgb = Mat()
+        val hsv = Mat()
+        val white = Mat()
+        val yellow = Mat()
+        val combined = Mat()
+        try {
+            Utils.bitmapToMat(bitmap, rgba)
+            Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
+            Imgproc.cvtColor(rgb, hsv, Imgproc.COLOR_RGB2HSV)
+            Core.inRange(hsv, Scalar(0.0, 0.0, 145.0), Scalar(180.0, 100.0, 255.0), white)
+            Core.inRange(hsv, Scalar(10.0, 35.0, 70.0), Scalar(43.0, 255.0, 255.0), yellow)
+            Core.bitwise_or(white, yellow, combined)
+            return combined.clone()
+        } finally {
+            rgba.release(); rgb.release(); hsv.release()
+            white.release(); yellow.release(); combined.release()
         }
     }
 
@@ -494,6 +527,7 @@ object ActionCutTemplateScanner {
 
     private fun findBest(
         frameGray: Mat,
+        frameColorMask: Mat,
         template: PreparedTemplate
     ): Candidate {
         var best = Candidate(-1f)
@@ -502,7 +536,7 @@ object ActionCutTemplateScanner {
         val frameEdges = Mat()
         Imgproc.Canny(frameGray, frameEdges, 45.0, 130.0)
         val scales = if (template.isSmallTarget) {
-            floatArrayOf(0.85f, 0.92f, 1.0f, 1.08f, 1.15f)
+            floatArrayOf(0.55f, 0.68f, 0.80f, 0.92f, 1.0f, 1.10f, 1.22f, 1.38f, 1.55f)
         } else {
             floatArrayOf(0.35f, 0.48f, 0.62f, 0.78f, 0.95f, 1.15f, 1.4f, 1.7f, 2.0f)
         }
@@ -520,6 +554,7 @@ object ActionCutTemplateScanner {
                 val edgeResult = Mat()
                 val normalizedGray = Mat()
                 val combinedResult = Mat()
+                val colorResult = Mat()
                 try {
                     val targetSize = Size(width.toDouble(), height.toDouble())
                     Imgproc.resize(template.gray, resized, targetSize, 0.0, 0.0,
@@ -549,7 +584,15 @@ object ActionCutTemplateScanner {
                             Core.add(grayResult, Scalar(1.0), normalizedGray)
                             Core.multiply(normalizedGray, Scalar(0.5), normalizedGray)
                         }
-                        Core.addWeighted(normalizedGray, 0.55, edgeResult, 0.45, 0.0, combinedResult)
+                        if (!template.colorMask.empty() && Core.countNonZero(template.colorMask) >= 4) {
+                            Imgproc.matchTemplate(frameColorMask, template.colorMask, colorResult,
+                                Imgproc.TM_CCORR_NORMED)
+                            // Warna hanya petunjuk tambahan; bentuk dan tepi tetap dominan.
+                            Core.addWeighted(normalizedGray, 0.45, edgeResult, 0.35, 0.0, combinedResult)
+                            Core.addWeighted(combinedResult, 1.0, colorResult, 0.20, 0.0, combinedResult)
+                        } else {
+                            Core.addWeighted(normalizedGray, 0.55, edgeResult, 0.45, 0.0, combinedResult)
+                        }
                         val combinedExtrema = Core.minMaxLoc(combinedResult)
                         val score = (combinedExtrema.maxVal * 100.0).toFloat().coerceIn(0f, 100f)
                         if (score > best.score) {
@@ -571,6 +614,7 @@ object ActionCutTemplateScanner {
                     edgeResult.release()
                     normalizedGray.release()
                     combinedResult.release()
+                    colorResult.release()
                 }
             }
         } finally {
