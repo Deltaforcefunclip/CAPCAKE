@@ -36,7 +36,8 @@ data class ActionCutMatch(
     val centerX: Float = 0.5f,
     val centerY: Float = 0.5f,
     val widthRatio: Float = 0f,
-    val heightRatio: Float = 0f
+    val heightRatio: Float = 0f,
+    val eventEndMs: Long? = null
 ) {
     val positionLabel: String
         get() {
