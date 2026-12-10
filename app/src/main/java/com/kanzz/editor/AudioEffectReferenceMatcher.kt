@@ -136,17 +136,26 @@ internal object AudioEffectReferenceMatcher {
             val span = 84 / references.size
             val key = reference.file.absolutePath + ":" + reference.file.length() + ":" + reference.file.lastModified()
             val pattern = waveformReferenceCache[key] ?: run {
-                val decoded = AutoCaptionAudioInput.read16kMono(context, Uri.fromFile(reference.file)) { p ->
-                     if (pattern.size >= RATE / 5 && source.size >= pattern.size) {
-                // Bagi referensi menjadi beberapa segmen. Untuk efek yang sama pada
-                // kill berbeda, sebagian segmen bisa tertutup suara gameplay lain.
-                // Karena itu, nilai kecocokan memakai mayoritas segmen terbaik,
-                // bukan menuntut seluruh waveform identik.
+                val decoded = AutoCaptionAudioInput.read16kMono(
+                    context, Uri.fromFile(reference.file)
+                ) { p ->
+                    checkCancelled(cancelled)
+                    onProgress(base + p * 8 / 100)
+                }
+                waveformReferenceCache[key] = decoded
+                decoded
+            }
+
+            if (pattern.size >= RATE / 5 && source.size >= pattern.size) {
+                // Kill yang sama dapat bercampur dengan suara gameplay berbeda.
+                // Cocokkan beberapa segmen dan toleransi satu segmen yang tertutup.
                 val segmentCount = if (pattern.size >= RATE * 3 / 5) 4 else 3
                 val segmentLength = pattern.size / segmentCount
                 val segments = (0 until segmentCount).map { segment ->
                     val offset = segment * segmentLength
-                    val length = if (segment == segmentCount - 1) pattern.size - offset else segmentLength
+                    val length = if (segment == segmentCount - 1) {
+                        pattern.size - offset
+                    } else segmentLength
                     val values = FloatArray(length) { pattern[offset + it] }
                     val mean = values.average().toFloat()
                     var energy = 0.0
@@ -155,8 +164,7 @@ internal object AudioEffectReferenceMatcher {
                         energy += d * d
                     }
                     val norm = kotlin.math.sqrt(energy).coerceAtLeast(1e-9)
-                    val stride = 8
-                    val indices = IntArray((length + stride - 1) / stride) { it * stride }
+                    val indices = IntArray((length + 7) / 8) { it * 8 }
                     val coarse = FloatArray(indices.size) { values[indices[it]] }
                     val coarseMean = coarse.average().toFloat()
                     var coarseEnergy = 0.0
@@ -164,13 +172,17 @@ internal object AudioEffectReferenceMatcher {
                         val d = v - coarseMean
                         coarseEnergy += d * d
                     }
-                    Triple(offset, values, SegmentData(
-                        mean, norm, indices, coarse, coarseMean,
-                        kotlin.math.sqrt(coarseEnergy).coerceAtLeast(1e-9)
-                    ))
+                    Triple(
+                        offset,
+                        values,
+                        SegmentData(
+                            mean, norm, indices, coarse, coarseMean,
+                            kotlin.math.sqrt(coarseEnergy).coerceAtLeast(1e-9)
+                        )
+                    )
                 }
-                val sampleStride = 8
-                val searchStep = 80 // 5 ms
+
+                val searchStep = 80 // 5 ms coarse scan
                 val lastPosition = source.size - pattern.size
 
                 fun scoreAt(at: Int, coarse: Boolean): Float {
@@ -178,43 +190,42 @@ internal object AudioEffectReferenceMatcher {
                     for (segmentIndex in segments.indices) {
                         val (offset, values, data) = segments[segmentIndex]
                         if (coarse) {
-                            var sum = 0.0
+                            var dot = 0.0
                             var sourceSum = 0.0
                             var sourceSquare = 0.0
                             for (i in data.indices.indices) {
                                 val v = source[at + offset + data.indices[i]].toDouble()
-                                sum += v * data.coarse[i]
+                                dot += v * data.coarse[i]
                                 sourceSum += v
                                 sourceSquare += v * v
                             }
                             val count = data.indices.size.toDouble()
                             val variance = (sourceSquare - sourceSum * sourceSum / count).coerceAtLeast(1e-12)
-                            val covariance = sum - sourceSum * data.coarseMean
+                            val covariance = dot - sourceSum * data.coarseMean
                             scores[segmentIndex] = (covariance /
                                 (data.coarseNorm * kotlin.math.sqrt(variance))).toFloat()
                         } else {
-                            var sum = 0.0
+                            var dot = 0.0
                             var sourceSum = 0.0
                             var sourceSquare = 0.0
                             for (i in values.indices) {
                                 val v = source[at + offset + i].toDouble()
-                                sum += v * values[i]
+                                dot += v * values[i]
                                 sourceSum += v
                                 sourceSquare += v * v
                             }
                             val count = values.size.toDouble()
                             val variance = (sourceSquare - sourceSum * sourceSum / count).coerceAtLeast(1e-12)
-                            val covariance = sum - sourceSum * data.mean
+                            val covariance = dot - sourceSum * data.mean
                             scores[segmentIndex] = (covariance /
                                 (data.norm * kotlin.math.sqrt(variance))).toFloat()
                         }
                     }
-                    scores.sortDescending()
-                    // Abaikan satu segmen terburuk agar suara latar sesaat tidak
-                    // menggagalkan efek yang sebenarnya sama.
+                    scores.sort()
+                    // Ambil mayoritas segmen terbaik; satu segmen boleh terkontaminasi.
                     val accepted = maxOf(2, scores.size - 1)
                     var total = 0f
-                    for (i in 0 until accepted) total += scores[i]
+                    for (i in scores.size - accepted until scores.size) total += scores[i]
                     return total / accepted
                 }
 
@@ -234,9 +245,8 @@ internal object AudioEffectReferenceMatcher {
                     if (scoreAt(position, true) >= coarseThreshold) {
                         var bestAt = position
                         var bestScore = -1f
-                        val from = maxOf(0, position - searchStep)
+                        var candidate = maxOf(0, position - searchStep)
                         val to = minOf(lastPosition, position + searchStep)
-                        var candidate = from
                         while (candidate <= to) {
                             if ((candidate and 4095) == 0) checkCancelled(cancelled)
                             val refined = scoreAt(candidate, false)
@@ -244,7 +254,7 @@ internal object AudioEffectReferenceMatcher {
                                 bestScore = refined
                                 bestAt = candidate
                             }
-                            candidate += 8 // refinement 0.5 ms
+                            candidate += 8 // 0.5 ms refinement
                         }
                         if (bestScore >= threshold) {
                             val startMs = rangeStartMs + bestAt * 1000L / RATE
