@@ -6437,6 +6437,39 @@ class MainActivity : AppCompatActivity() {
             text = "Scan gambar target lalu potong otomatis. Hasil potongan tetap bisa di-trim manual di timeline."
             textSize = 11f; setTextColor(Color.LTGRAY)
         })
+        section("KONFIRMASI ANGKA / TEKS (OCR)")
+        root.addView(android.widget.CheckBox(this).apply {
+            text = "Deteksi kenaikan kill point"; textSize = 11f; setTextColor(Color.WHITE)
+            buttonTintList = android.content.res.ColorStateList.valueOf(green)
+            isChecked = actionCutUsePointOcr
+            setOnCheckedChangeListener { _, checked -> actionCutUsePointOcr = checked }
+        })
+        val pointThresholdInput = EditText(this).apply {
+            hint = "Poin minimum (contoh 200)"; setText(actionCutMinimumPoints.toString())
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            textSize = 11f; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
+        }
+        root.addView(pointThresholdInput, LinearLayout.LayoutParams(-1, dp(40)))
+        root.addView(android.widget.CheckBox(this).apply {
+            text = "Deteksi nama pemain"; textSize = 11f; setTextColor(Color.WHITE)
+            buttonTintList = android.content.res.ColorStateList.valueOf(green)
+            isChecked = actionCutUsePlayerNameOcr
+            setOnCheckedChangeListener { _, checked -> actionCutUsePlayerNameOcr = checked }
+        })
+        val playerNameInput = EditText(this).apply {
+            hint = "Masukkan nama persis seperti di game"
+            setText(actionCutPlayerName); singleLine = true; textSize = 11f
+            setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
+        }
+        root.addView(playerNameInput, LinearLayout.LayoutParams(-1, dp(40)))
+        pointThresholdInput.setOnFocusChangeListener { _, focused ->
+            if (!focused) actionCutMinimumPoints = pointThresholdInput.text.toString().toIntOrNull()?.coerceIn(1, 999999) ?: 200
+        }
+        playerNameInput.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { actionCutPlayerName = s?.toString().orEmpty() }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
         section("GAMBAR REFERENSI")
         val refs = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         if (actionCutReferences.isEmpty()) {
