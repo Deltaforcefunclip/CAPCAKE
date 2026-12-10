@@ -483,14 +483,20 @@ object ActionCutTemplateScanner {
             Utils.bitmapToMat(source.bitmap, rgba)
             Imgproc.cvtColor(rgba, gray, Imgproc.COLOR_RGBA2GRAY)
             val smallHud = isSmallHudTarget(source)
-            val iconBounds = if (smallHud || source.name.contains("kill", true) ||
-                source.name.contains("skull", true) || source.name.contains("tengkorak", true)) {
-                findBrightSkullBounds(gray)
-            } else null
-            // Referensi sering ikut memuat angka point yang berubah setiap frame.
-            // Isolasi komponen tengkorak terbesar agar angka tidak ikut dicocokkan.
-            val preparedGray = if (iconBounds != null) gray.submat(iconBounds).clone() else gray.clone()
             val fullColorMask = bitmapToColorMask(source.bitmap)
+            val isSkullReference = source.name.contains("kill", true) ||
+                source.name.contains("skull", true) || source.name.contains("tengkorak", true)
+            val iconBounds = if (smallHud || isSkullReference) findBrightSkullBounds(fullColorMask) else null
+            if (isSkullReference && iconBounds == null) {
+                fullColorMask.release()
+                throw IllegalArgumentException(
+                    "Referensi ${source.name} tidak memuat ikon tengkorak putih/kuning yang bisa dipisahkan. " +
+                        "Ambil frame saat ikon tengkorak terlihat; angka point boleh ikut di dalam kotak."
+                )
+            }
+            // Referensi sering ikut memuat angka point yang berubah setiap frame.
+            // Isolasi komponen tengkorak dari mask putih/kuning, bukan dari angka.
+            val preparedGray = if (iconBounds != null) gray.submat(iconBounds).clone() else gray.clone()
             val colorMask = if (iconBounds != null) fullColorMask.submat(iconBounds).clone()
                 else fullColorMask.clone()
             fullColorMask.release()
@@ -521,14 +527,14 @@ object ActionCutTemplateScanner {
      * berbentuk terang, relatif membulat, dan berada di atas angka point.
      * Komponen angka/teks di bawahnya sengaja tidak ikut menjadi template.
      */
-    private fun findBrightSkullBounds(gray: Mat): Rect? {
-        if (gray.empty() || gray.cols() < 12 || gray.rows() < 12) return null
-        val binary = Mat()
+    private fun findBrightSkullBounds(colorMask: Mat): Rect? {
+        if (colorMask.empty() || colorMask.cols() < 12 || colorMask.rows() < 12) return null
+        val binary = colorMask.clone()
         val labels = Mat()
         val stats = Mat()
         val centroids = Mat()
         try {
-            Imgproc.threshold(gray, binary, 175.0, 255.0, Imgproc.THRESH_BINARY)
+            // Color mask sudah mencakup ikon putih dan kuning #DEA959.
             val count = Imgproc.connectedComponentsWithStats(
                 binary, labels, stats, centroids, 8, org.opencv.core.CvType.CV_32S
             )
