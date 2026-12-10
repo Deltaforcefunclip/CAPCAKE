@@ -557,6 +557,7 @@ object ActionCutTemplateScanner {
                 val grayResult = Mat()
                 val resizedEdges = Mat()
                 val resizedMask = Mat()
+                val resizedColorMask = Mat()
                 val edgeResult = Mat()
                 val normalizedGray = Mat()
                 val combinedResult = Mat()
@@ -591,7 +592,12 @@ object ActionCutTemplateScanner {
                             Core.multiply(normalizedGray, Scalar(0.5), normalizedGray)
                         }
                         if (!template.colorMask.empty() && Core.countNonZero(template.colorMask) >= 4) {
-                            Imgproc.matchTemplate(frameColorMask, template.colorMask, colorResult,
+                            // Mask warna harus mengikuti skala template grayscale/edge.
+                            // Tanpa resize ini, ukuran peta hasil matchTemplate berbeda
+                            // pada skala selain 1.0 dan addWeighted melempar cv::Exception.
+                            Imgproc.resize(template.colorMask, resizedColorMask, targetSize, 0.0, 0.0,
+                                if (scale < 1f) Imgproc.INTER_AREA else Imgproc.INTER_NEAREST)
+                            Imgproc.matchTemplate(frameColorMask, resizedColorMask, colorResult,
                                 Imgproc.TM_CCORR_NORMED)
                             // Warna hanya petunjuk tambahan; bentuk dan tepi tetap dominan.
                             Core.addWeighted(normalizedGray, 0.45, edgeResult, 0.35, 0.0, combinedResult)
@@ -617,6 +623,7 @@ object ActionCutTemplateScanner {
                     grayResult.release()
                     resizedEdges.release()
                     resizedMask.release()
+                    resizedColorMask.release()
                     edgeResult.release()
                     normalizedGray.release()
                     combinedResult.release()
