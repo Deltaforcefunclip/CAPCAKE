@@ -6938,6 +6938,21 @@ class MainActivity : AppCompatActivity() {
         return target
     }
 
+    private fun captureActionCutOcrRegion(forPoints: Boolean) {
+        if (!::playerView.isInitialized) { showMessage("Preview belum siap."); return }
+        val texture = playerView.videoSurfaceView as? android.view.TextureView
+        val bitmap = runCatching { texture?.bitmap }.getOrNull()
+            ?: (scrubPreviewImageView?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            ?: (mainStillImageView?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+        if (bitmap == null) { showMessage("Frame preview belum tersedia. Geser playhead ke frame yang menampilkan poin/nama, lalu coba lagi."); return }
+        val label = if (forPoints) "KILL POINT" else "NAMA PEMAIN"
+        showActionCutCropDialog(bitmap.copy(Bitmap.Config.ARGB_8888, false), null, true) { roi ->
+            if (forPoints) actionCutPointsRoi = roi else actionCutNameRoi = roi
+            showMessage("Area OCR " + label + " berhasil disimpan.")
+            showActionCutPopup()
+        }
+    }
+
     private fun captureActionCutPreviewFrame() {
         if (!::playerView.isInitialized) { showMessage("Preview belum siap."); return }
         val texture = playerView.videoSurfaceView as? android.view.TextureView
@@ -6952,7 +6967,7 @@ class MainActivity : AppCompatActivity() {
         showActionCutCropDialog(bitmap.copy(Bitmap.Config.ARGB_8888, false), time, useSelectionAsRoi = true)
     }
 
-    private fun showActionCutCropDialog(source: Bitmap, sourceTimeMs: Long?, useSelectionAsRoi: Boolean) {
+    private fun showActionCutCropDialog(source: Bitmap, sourceTimeMs: Long?, useSelectionAsRoi: Boolean, onRoiSelected: ((RectF) -> Unit)? = null) {
         class CropSelector(context: Context, private val image: Bitmap) : View(context) {
             val selected = RectF()
             private val imageRect = RectF()
@@ -7031,7 +7046,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(4)); setBackgroundColor(Color.rgb(18, 18, 18))
             addView(selector, LinearLayout.LayoutParams(-1, 0, 1f))
             addView(TextView(this@MainActivity).apply {
-                text = if (useSelectionAsRoi) "Pada frame preview, pilih kotak lokasi objek. Kotak ini menjadi ROI sekaligus gambar referensi target." else "Pilih bagian penting pada gambar referensi. Karena lokasi target belum ditentukan dari preview, pencarian memakai seluruh frame."
+                text = if (onRoiSelected != null) "Pilih area layar khusus untuk OCR. Area ini disimpan terpisah dari parameter lainnya." else if (useSelectionAsRoi) "Pada frame preview, pilih kotak lokasi objek. Kotak ini menjadi ROI sekaligus gambar referensi target." else "Pilih bagian penting pada gambar referensi. Karena lokasi target belum ditentukan dari preview, pencarian memakai seluruh frame."
                 textSize = 10f; setTextColor(Color.LTGRAY); setPadding(dp(4), dp(8), dp(4), dp(6))
             })
         }
@@ -7044,7 +7059,8 @@ class MainActivity : AppCompatActivity() {
                     val cropped = selector.croppedBitmap()
                     val roi = selector.normalizedSelection()
                     cropDialog.dismiss()
-                    showActionCutReferenceNameDialog(cropped, sourceTimeMs, roi)
+                    if (onRoiSelected != null) onRoiSelected(roi)
+                    else showActionCutReferenceNameDialog(cropped, sourceTimeMs, roi)
                 }
             }
             cropDialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEGATIVE)?.setTextColor(Color.LTGRAY)
