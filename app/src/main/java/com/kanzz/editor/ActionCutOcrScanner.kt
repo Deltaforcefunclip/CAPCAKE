@@ -51,10 +51,14 @@ object ActionCutOcrScanner {
                     val nameText = regionText(result, frame, settings.nameLeft, settings.nameTop, settings.nameRight, settings.nameBottom)
                     if (settings.playerName.isNotBlank() && nameText.contains(settings.playerName.trim(), true)) nameHits.add(time)
                     val values = Regex("\\d{2,6}").findAll(pointText.replace(",", "").replace(".", ""))
-                        .mapNotNull { it.value.toIntOrNull() }.filter { it >= settings.minimumPoints }
+                        .mapNotNull { it.value.toIntOrNull() }
                     val points = values.maxOrNull()
-                    if (points != null && (previousPoints == null || points > previousPoints!!)) pointHits.add(time)
-                    if (points != null) previousPoints = points
+                    if (points != null) {
+                        if (points >= settings.minimumPoints &&
+                            (previousPoints == null || points > previousPoints!!)) pointHits.add(time)
+                        // A falling counter indicates a HUD reset before the next streak.
+                        previousPoints = points
+                    }
                 } finally { frame.recycle() }
                 index++; progress(((index * 100L) / total).toInt().coerceIn(0, 100)); time += interval
             }
