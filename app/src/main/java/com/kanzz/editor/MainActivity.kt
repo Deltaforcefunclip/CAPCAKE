@@ -6511,17 +6511,14 @@ class MainActivity : AppCompatActivity() {
         root.addView(refs)
         var dialog: androidx.appcompat.app.AlertDialog? = null
         val refButtons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        refButtons.addView(button("＋ AMBIL FRAME PREVIEW") {
-            dialog?.dismiss(); captureActionCutPreviewFrame()
-        }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(4) })
-        refButtons.addView(button("＋ PILIH GAMBAR") {
+        refButtons.addView(button("＋ PILIH REFERENSI TENGKORAK") {
             dialog?.dismiss(); pickActionCutImage.launch(arrayOf("image/*"))
-        }, LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginStart = dp(4) })
+        }, LinearLayout.LayoutParams(-1, dp(40)))
         root.addView(refButtons)
 
         section("AREA PENCARIAN")
         root.addView(TextView(this).apply {
-            text = "Setiap target dari preview memakai ROI sesuai kotak yang dipilih. Target dari galeri memakai seluruh frame karena posisi objek tidak diketahui."
+            text = "Untuk rekaman gameplay 1:1, area tengkorak sudah ditetapkan otomatis di HUD tengah-bawah. Scanner hanya mencari di area kecil itu; impor satu gambar referensi tengkorak, tanpa memilih kotak area dari preview."
             textSize = 10f; setTextColor(Color.LTGRAY)
         })
         section("JARAK POTONG DI SEKITAR KEJADIAN")
@@ -6638,9 +6635,6 @@ class MainActivity : AppCompatActivity() {
             showMessage("Kosongkan layer audio, text, effect, dan overlay sebelum ACTION CUT agar sinkronisasi aman.")
             return
         }
-        if (actionCutUsePointOcr && actionCutReferences.none { it.sourceTimeMs != null }) {
-            showMessage("Untuk memakai OCR point, ambil referensi tengkorak dari preview agar area point dapat memakai kotak yang sama."); return
-        }
         if (actionCutUsePlayerNameOcr && !actionCutNameRoiConfigured) { showMessage("Pilih area layar NAMA PEMAIN terlebih dahulu."); return }
         val clips = videoClipManager.clips.map { it.copy() }.filter { !it.isImage }
         if (clips.isEmpty()) { showMessage("Tidak ada video di timeline utama."); return }
@@ -6728,10 +6722,10 @@ class MainActivity : AppCompatActivity() {
                         val settings = ActionCutOcrSettings(
                             playerName = if (actionCutUsePlayerNameOcr) actionCutPlayerName.trim() else "",
                             minimumPoints = 1,
-                            pointsLeft = sharedSkullPointRoi?.roiLeft ?: 0f,
-                            pointsTop = sharedSkullPointRoi?.roiTop ?: 0f,
-                            pointsRight = sharedSkullPointRoi?.roiRight ?: 1f,
-                            pointsBottom = sharedSkullPointRoi?.roiBottom ?: 1f,
+                            pointsLeft = ActionCutTemplateScanner.POINT_ROI_LEFT,
+                            pointsTop = ActionCutTemplateScanner.POINT_ROI_TOP,
+                            pointsRight = ActionCutTemplateScanner.POINT_ROI_RIGHT,
+                            pointsBottom = ActionCutTemplateScanner.POINT_ROI_BOTTOM,
                             nameLeft = actionCutNameRoi.left, nameTop = actionCutNameRoi.top,
                             nameRight = actionCutNameRoi.right, nameBottom = actionCutNameRoi.bottom
                         )
