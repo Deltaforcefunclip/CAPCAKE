@@ -141,7 +141,7 @@ internal object AudioEffectReferenceMatcher {
             if (pattern.size >= RATE / 5 && source.size >= pattern.size) {
                 val sampleStride = 8       // 2 kHz sparse fingerprint
                 val searchStep = 80        // 5 ms coarse position step
-                val coarseIndices = (0 until pattern.size step sampleStride).toIntArray()
+                val coarseIndices = IntArray((pattern.size + sampleStride - 1) / sampleStride) { it * sampleStride }
                 val coarseValues = FloatArray(coarseIndices.size) { pattern[coarseIndices[it]] }
                 val coarseMean = coarseValues.average().toFloat()
                 var coarseEnergy = 0.0
