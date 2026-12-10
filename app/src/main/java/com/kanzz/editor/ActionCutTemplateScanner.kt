@@ -546,7 +546,7 @@ object ActionCutTemplateScanner {
                 val boxAreaRatio = (w.toDouble() * h) / (gray.cols().toDouble() * gray.rows())
                 if (boxAreaRatio > 0.78) continue
                 val shapePenalty = 1.0 - (abs(aspect - 0.84f) * 0.35)
-                val score = area * shapePenalty * (1.0 - centerY * 0.12)
+                val score = area * shapePenalty * (1.0 - centerY.toDouble() * 0.12)
                 if (score > bestScore) {
                     bestScore = score
                     best = Rect(x, y, w, h)
