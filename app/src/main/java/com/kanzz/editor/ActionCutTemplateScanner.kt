@@ -535,7 +535,7 @@ object ActionCutTemplateScanner {
             ))
             val scales = if (smallHud) floatArrayOf(0.65f, 0.85f, 1.0f, 1.25f, 1.55f)
                 else floatArrayOf(0.35f, 0.48f, 0.62f, 0.78f, 0.95f, 1.15f, 1.4f, 1.7f, 2.0f)
-            val variants = scales.mapNotNull { scale ->
+            val variants = scales.toList().map { scale ->
                 val width = (preparedGray.cols() * scale).toInt().coerceAtLeast(if (smallHud) 4 else 6)
                 val height = (preparedGray.rows() * scale).toInt().coerceAtLeast(if (smallHud) 4 else 6)
                 val targetSize = Size(width.toDouble(), height.toDouble())
