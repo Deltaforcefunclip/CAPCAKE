@@ -440,6 +440,8 @@ class MainActivity : AppCompatActivity() {
     private var actionCutUsePlayerNameOcr = false
     private var actionCutPlayerName = ""
     private var actionCutMinimumPoints = 200
+    private var actionCutPointsRoi = RectF(0f, 0f, 1f, 1f)
+    private var actionCutNameRoi = RectF(0f, 0f, 1f, 1f)
     private var actionCutRunning = false
     private var actionCutCancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null
 
@@ -6462,6 +6464,10 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
         }
         root.addView(playerNameInput, LinearLayout.LayoutParams(-1, dp(40)))
+        root.addView(button("ATUR AREA KILL POINT") { captureActionCutOcrRegion(true) },
+            LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(4) })
+        root.addView(button("ATUR AREA NAMA PEMAIN") { captureActionCutOcrRegion(false) },
+            LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(4) })
         pointThresholdInput.setOnFocusChangeListener { _, focused ->
             if (!focused) actionCutMinimumPoints = pointThresholdInput.text.toString().toIntOrNull()?.coerceIn(1, 999999) ?: 200
         }
@@ -6713,7 +6719,11 @@ class MainActivity : AppCompatActivity() {
                     if (actionCutUsePointOcr || (actionCutUsePlayerNameOcr && actionCutPlayerName.isNotBlank())) {
                         val settings = ActionCutOcrSettings(
                             playerName = if (actionCutUsePlayerNameOcr) actionCutPlayerName.trim() else "",
-                            minimumPoints = actionCutMinimumPoints
+                            minimumPoints = actionCutMinimumPoints,
+                            pointsLeft = actionCutPointsRoi.left, pointsTop = actionCutPointsRoi.top,
+                            pointsRight = actionCutPointsRoi.right, pointsBottom = actionCutPointsRoi.bottom,
+                            nameLeft = actionCutNameRoi.left, nameTop = actionCutNameRoi.top,
+                            nameRight = actionCutNameRoi.right, nameBottom = actionCutNameRoi.bottom
                         )
                         val ocrEvents = ActionCutOcrScanner.scanClip(
                             this, clip, settings, actionCutScanIntervalMs, cancelled
