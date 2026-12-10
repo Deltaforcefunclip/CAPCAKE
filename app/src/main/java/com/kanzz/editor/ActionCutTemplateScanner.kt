@@ -498,7 +498,6 @@ object ActionCutTemplateScanner {
         var best = Candidate(-1f)
         if (template.gray.empty() || frameGray.empty()) return best
 
-        // Edge map dipakai sebagai jalur tambahan saat warna/brightness berubah.
         val frameEdges = Mat()
         Imgproc.Canny(frameGray, frameEdges, 45.0, 130.0)
         val scales = if (template.isSmallTarget) {
@@ -507,70 +506,62 @@ object ActionCutTemplateScanner {
             floatArrayOf(0.35f, 0.48f, 0.62f, 0.78f, 0.95f, 1.15f, 1.4f, 1.7f, 2.0f)
         }
         val minDim = if (template.isSmallTarget) 4 else 6
-        scales.forEach { scale ->
-            val width = (template.gray.cols() * scale).toInt().coerceAtLeast(minDim)
-            val height = (template.gray.rows() * scale).toInt().coerceAtLeast(minDim)
-            if (width > frameGray.cols() || height > frameGray.rows()) return@forEach
+        try {
+            scales.forEach { scale ->
+                val width = (template.gray.cols() * scale).toInt().coerceAtLeast(minDim)
+                val height = (template.gray.rows() * scale).toInt().coerceAtLeast(minDim)
+                if (width > frameGray.cols() || height > frameGray.rows()) return@forEach
 
-            val resized = Mat()
-            val grayResult = Mat()
-            val resizedEdges = Mat()
-            val resizedMask = Mat()
-            val edgeResult = Mat()
-            try {
-                val targetSize = Size(width.toDouble(), height.toDouble())
-                Imgproc.resize(
-                    template.gray, resized, targetSize, 0.0, 0.0,
-                    if (scale < 1f) Imgproc.INTER_AREA else Imgproc.INTER_CUBIC
-                )
-                Imgproc.matchTemplate(frameGray, resized, grayResult, Imgproc.TM_CCOEFF_NORMED)
-                var grayExtrema = Core.minMaxLoc(grayResult)
-                var grayScore = (grayExtrema.maxVal * 100.0).toFloat().coerceIn(-100f, 100f)
-                if (grayScore < 0f || grayScore.isNaN()) {
-                    Imgproc.matchTemplate(frameGray, resized, grayResult, Imgproc.TM_CCORR_NORMED)
-                    grayExtrema = Core.minMaxLoc(grayResult)
-                    grayScore = (grayExtrema.maxVal * 100.0).toFloat().coerceIn(-100f, 100f)
-                }
-
-                var selectedScore = grayScore
-                var selectedLoc = grayExtrema.maxLoc
-                if (!template.edge.empty() && Core.countNonZero(template.edge) >= 4) {
-                    Imgproc.resize(template.edge, resizedEdges, targetSize, 0.0, 0.0, Imgproc.INTER_NEAREST)
-                    Imgproc.resize(template.edgeMask, resizedMask, targetSize, 0.0, 0.0, Imgproc.INTER_NEAREST)
-                    Imgproc.matchTemplate(
-                        frameEdges, resizedEdges, edgeResult,
-                        Imgproc.TM_CCORR_NORMED, resizedMask
-                    )
-                    val edgeExtrema = Core.minMaxLoc(edgeResult)
-                    val edgeScore = (edgeExtrema.maxVal * 100.0).toFloat().coerceIn(0f, 100f)
-                    // Gabungkan tekstur grayscale dengan bentuk/tepi; edge membantu saat
-                    // warna berubah atau sebagian garis tertutup teks kecil.
-                    val combinedGray = grayScore.coerceAtLeast(0f)
-                    val combined = combinedGray * 0.55f + edgeScore * 0.45f
-                    if (combined > selectedScore) {
-                        selectedScore = combined
-                        selectedLoc = edgeExtrema.maxLoc
+                val resized = Mat()
+                val grayResult = Mat()
+                val resizedEdges = Mat()
+                val resizedMask = Mat()
+                val edgeResult = Mat()
+                try {
+                    val targetSize = Size(width.toDouble(), height.toDouble())
+                    Imgproc.resize(template.gray, resized, targetSize, 0.0, 0.0,
+                        if (scale < 1f) Imgproc.INTER_AREA else Imgproc.INTER_CUBIC)
+                    Imgproc.matchTemplate(frameGray, resized, grayResult, Imgproc.TM_CCOEFF_NORMED)
+                    var grayExtrema = Core.minMaxLoc(grayResult)
+                    if (grayExtrema.maxVal < 0.0 || grayExtrema.maxVal.isNaN()) {
+                        Imgproc.matchTemplate(frameGray, resized, grayResult, Imgproc.TM_CCORR_NORMED)
+                        grayExtrema = Core.minMaxLoc(grayResult)
                     }
-                }
 
-                if (selectedScore > best.score) {
-                    best = Candidate(
-                        selectedScore,
-                        selectedLoc.x.toInt(),
-                        selectedLoc.y.toInt(),
-                        width,
-                        height
-                    )
+                    val hasEdges = !template.edge.empty() && Core.countNonZero(template.edge) >= 4
+                    if (hasEdges) {
+                        Imgproc.resize(template.edge, resizedEdges, targetSize, 0.0, 0.0, Imgproc.INTER_NEAREST)
+                        Imgproc.resize(template.edgeMask, resizedMask, targetSize, 0.0, 0.0, Imgproc.INTER_NEAREST)
+                        Imgproc.matchTemplate(frameEdges, resizedEdges, edgeResult,
+                            Imgproc.TM_CCORR_NORMED, resizedMask)
+                        val edgeExtrema = Core.minMaxLoc(edgeResult)
+
+                        // Kedua skor wajib berasal dari koordinat yang sama. Sebelumnya
+                        // skor grayscale dan edge dari dua lokasi berbeda dijumlahkan,
+                        // sehingga dua pola acak dapat tampak seperti satu objek valid.
+                        listOf(grayExtrema.maxLoc, edgeExtrema.maxLoc).forEach { location ->
+                            val x = location.x.toInt()
+                            val y = location.y.toInt()
+                            val grayAt = grayResult.get(y, x)?.firstOrNull()?.coerceIn(0.0, 1.0) ?: 0.0
+                            val edgeAt = edgeResult.get(y, x)?.firstOrNull()?.coerceIn(0.0, 1.0) ?: 0.0
+                            val combined = ((grayAt * 0.55 + edgeAt * 0.45) * 100.0).toFloat()
+                            if (combined > best.score) best = Candidate(combined, x, y, width, height)
+                        }
+                    } else {
+                        val score = (grayExtrema.maxVal * 100.0).toFloat().coerceIn(0f, 100f)
+                        if (score > best.score) best = Candidate(score,
+                            grayExtrema.maxLoc.x.toInt(), grayExtrema.maxLoc.y.toInt(), width, height)
+                    }
+                } finally {
+                    resized.release()
+                    grayResult.release()
+                    resizedEdges.release()
+                    resizedMask.release()
+                    edgeResult.release()
                 }
-            } finally {
-                resized.release()
-                grayResult.release()
-                resizedEdges.release()
-                resizedMask.release()
-                edgeResult.release()
             }
+        } finally {
+            frameEdges.release()
         }
-        frameEdges.release()
         return best
-    }
-}
+    }}
