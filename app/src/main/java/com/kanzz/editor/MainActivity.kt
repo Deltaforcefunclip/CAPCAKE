@@ -429,7 +429,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var toolsContainer: LinearLayout
     private lateinit var playButton: TextView
 
-    private val actionCutReferences = mutableListOf<ActionCutReference>()
+    private val actionCutReferences = mutableListOf(
+        ActionCutReference(
+            "builtin_skull", "TENGKORAK BAWAAN", ActionCutSkullTemplate.create(), null
+        )
+    )
     private val actionCutDetections = mutableListOf<ActionCutMatch>()
     private val actionCutSelectedMatchKeys = linkedSetOf<String>()
     private var actionCutBeforeMs = 2000
@@ -6498,7 +6502,7 @@ class MainActivity : AppCompatActivity() {
                 text = ref.name + (if (ref.sourceTimeMs != null) " • Preview " + formatActionCutTime(ref.sourceTimeMs) + " • ROI khusus" else " • Impor • seluruh frame")
                 textSize = 11f; setTextColor(Color.WHITE)
             }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
-            row.addView(TextView(this).apply {
+            if (ref.id != "builtin_skull") row.addView(TextView(this).apply {
                 text = "✕"; textSize = 17f; setTextColor(Color.RED); setPadding(dp(10), dp(5), dp(5), dp(5))
                 setOnClickListener {
                     actionCutReferences.removeAll { it.id == ref.id }
