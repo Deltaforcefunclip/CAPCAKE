@@ -436,6 +436,10 @@ class MainActivity : AppCompatActivity() {
     private var actionCutAfterMs = 1500
     private var actionCutSensitivity = 85
     private var actionCutScanIntervalMs = 750
+    private var actionCutUsePointOcr = false
+    private var actionCutUsePlayerNameOcr = false
+    private var actionCutPlayerName = ""
+    private var actionCutMinimumPoints = 200
     private var actionCutRunning = false
     private var actionCutCancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null
 
@@ -6591,7 +6595,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun startActionCutScan() {
         if (actionCutRunning || autoCutRunning) return
-        if (actionCutReferences.isEmpty()) { showMessage("Tambahkan gambar referensi sebelum scan."); return }
+        if (actionCutReferences.isEmpty() && !actionCutUsePointOcr && !(actionCutUsePlayerNameOcr && actionCutPlayerName.isNotBlank())) { showMessage("Aktifkan minimal satu metode: objek, poin, atau nama pemain."); return }
         if (autoCutLayerClipCount() > 0) {
             showMessage("Kosongkan layer audio, text, effect, dan overlay sebelum ACTION CUT agar sinkronisasi aman.")
             return
@@ -6782,7 +6786,8 @@ class MainActivity : AppCompatActivity() {
                 val ranges = selected[clip.id].orEmpty().mapNotNull { match ->
                     val a = (match.sourceTimeMs - sourcePaddingBeforeMs)
                         .coerceAtLeast(clip.sourceStartMs)
-                    val b = (match.sourceTimeMs + sourcePaddingAfterMs)
+                    val eventEnd = match.eventEndMs ?: match.sourceTimeMs
+                    val b = (eventEnd + sourcePaddingAfterMs)
                         .coerceAtMost(clip.sourceStartMs + clip.durationMs)
                     if (b - a >= 250L) a..b else null
                 }.sortedBy { it.first }
