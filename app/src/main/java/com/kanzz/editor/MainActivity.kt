@@ -6774,7 +6774,20 @@ class MainActivity : AppCompatActivity() {
                         }
                     // Satukan bukti objek, poin, dan nama yang muncul dalam satu rentang kill.
                     // Ini juga membuat satu kill streak menjadi satu kejadian potong.
-                    val fusedMatches = bestMatches.groupBy { it.clipId }.values.flatMap { clipMatches ->
+                    val ocrConfirmationEnabled = actionCutUsePointOcr ||
+                        (actionCutUsePlayerNameOcr && actionCutPlayerName.isNotBlank())
+                    val evidenceMatches = if (!ocrConfirmationEnabled) bestMatches else {
+                        bestMatches.filter { candidate ->
+                            val isOcr = candidate.targetId.startsWith("ocr_")
+                            val isHighConfidenceObject = !isOcr && candidate.score >= 85
+                            isOcr || isHighConfidenceObject || bestMatches.any { evidence ->
+                                evidence.clipId == candidate.clipId &&
+                                    evidence.targetId.startsWith("ocr_") &&
+                                    kotlin.math.abs(evidence.sourceTimeMs - candidate.sourceTimeMs) <= 2500L
+                            }
+                        }
+                    }
+                    val fusedMatches = evidenceMatches.groupBy { it.clipId }.values.flatMap { clipMatches ->
                         val ordered = clipMatches.sortedBy { it.sourceTimeMs }
                         val groups = mutableListOf<MutableList<ActionCutMatch>>()
                         ordered.forEach { item ->
