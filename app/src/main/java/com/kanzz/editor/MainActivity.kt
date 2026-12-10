@@ -6448,12 +6448,10 @@ class MainActivity : AppCompatActivity() {
             isChecked = actionCutUsePointOcr
             setOnCheckedChangeListener { _, checked -> actionCutUsePointOcr = checked }
         })
-        val pointThresholdInput = EditText(this).apply {
-            hint = "Poin minimum (contoh 200)"; setText(actionCutMinimumPoints.toString())
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            textSize = 11f; setTextColor(Color.WHITE); setHintTextColor(Color.GRAY)
-        }
-        root.addView(pointThresholdInput, LinearLayout.LayoutParams(-1, dp(40)))
+        root.addView(TextView(this).apply {
+            text = "Angka point bebas: nilai berapa pun dapat menjadi konfirmasi. Tengkorak tetap wajib terdeteksi."
+            textSize = 10f; setTextColor(Color.LTGRAY)
+        })
         root.addView(android.widget.CheckBox(this).apply {
             text = "Deteksi nama pemain"; textSize = 11f; setTextColor(Color.WHITE)
             buttonTintList = android.content.res.ColorStateList.valueOf(green)
@@ -6472,9 +6470,6 @@ class MainActivity : AppCompatActivity() {
         })
         root.addView(button("ATUR AREA NAMA PEMAIN") { captureActionCutOcrRegion(false) },
             LinearLayout.LayoutParams(-1, dp(36)).apply { topMargin = dp(4) })
-        pointThresholdInput.setOnFocusChangeListener { _, focused ->
-            if (!focused) actionCutMinimumPoints = pointThresholdInput.text.toString().toIntOrNull()?.coerceIn(1, 999999) ?: 200
-        }
         playerNameInput.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { actionCutPlayerName = s?.toString().orEmpty() }
@@ -6728,7 +6723,7 @@ class MainActivity : AppCompatActivity() {
                         val sharedSkullPointRoi = actionCutReferences.firstOrNull { it.sourceTimeMs != null }
                         val settings = ActionCutOcrSettings(
                             playerName = if (actionCutUsePlayerNameOcr) actionCutPlayerName.trim() else "",
-                            minimumPoints = actionCutMinimumPoints,
+                            minimumPoints = 1,
                             pointsLeft = sharedSkullPointRoi?.roiLeft ?: 0f,
                             pointsTop = sharedSkullPointRoi?.roiTop ?: 0f,
                             pointsRight = sharedSkullPointRoi?.roiRight ?: 1f,
@@ -6782,7 +6777,7 @@ class MainActivity : AppCompatActivity() {
                     // TENGKORAK/OBJEK adalah pemicu wajib. OCR tidak pernah membuat event
                     // sendiri; point dan nama hanya menguatkan objek yang sudah ditemukan.
                     val objectMatches = bestMatches.filterNot { it.targetId.startsWith("ocr_") }
-                    val pointEvidence = bestMatches.filter { it.targetId == "ocr_point" || it.targetId == "ocr_point".replace("point", "point") }
+                    val pointEvidence = bestMatches.filter { it.targetId == "ocr_point" }
                     val nameEvidence = bestMatches.filter { it.targetId == "ocr_player_name" }
                     val confirmedObjects = objectMatches.map { skull ->
                         val nearbyPoint = if (actionCutUsePointOcr) pointEvidence.firstOrNull { evidence ->
