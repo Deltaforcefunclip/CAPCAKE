@@ -250,9 +250,26 @@ class EffectTrackView(
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                if (!longPressTriggered && mode == 1 &&
-                    abs(event.x - downX) > 8f * density
-                ) handler.removeCallbacks(longPressRunnable)
+                // Samakan gesture dengan TextTrackView: clip effect tidak boleh
+                // bergeser hanya karena jari sedikit bergerak saat mengetuk.
+                // Pemindahan clip hanya dimulai setelah long-press 500 ms.
+                if (!longPressTriggered && mode != 2 && mode != 3) {
+                    if (mode == 1 && abs(event.x - downX) > 8f * density) {
+                        handler.removeCallbacks(longPressRunnable)
+                    }
+                    if (touched == null && abs(event.x - downX) > 8f * density) {
+                        val dx = event.x - lastX
+                        controller.offsetPx -= dx
+                        controller.clampOffset()
+                        val position = controller.xToTime(width / 2f)
+                        controller.positionMs = position
+                        onTimelineScrolled(position)
+                        moved = true
+                        invalidate()
+                    }
+                    lastX = event.x
+                    return true
+                }
                 val clip = touched
                 if (longPressTriggered && clip != null && controller.pixelsPerMs > 0f) {
                     dragAutoScroller.update(event.x, event.y, event.downTime)
@@ -357,15 +374,17 @@ class EffectTrackView(
                     touched?.let { onClipDropped(it, event.rawY) }
                     controller.endLayerClipDrag()
                 }
-                if (moved && editStarted) {
-                    if (mode == 2 || mode == 3) {
-                        touched?.let { clip ->
-                            val target = if (mode == 2) clip.startTimeMs else clip.endTimeMs
-                            controller.positionMs = target
-                            controller.centerPlayhead()
-                            onTimelineScrolled(target)
-                        }
+                if (!longPressTriggered && touched != null && (mode == 2 || mode == 3)) {
+                    // Sama seperti TextTrackView: setelah trim, playhead mengikuti
+                    // batas clip yang baru dan viewport memusatkan batas tersebut.
+                    touched?.let { clip ->
+                        val target = if (mode == 2) clip.startTimeMs else clip.endTimeMs
+                        controller.positionMs = target
+                        controller.centerPlayhead()
+                        onTimelineScrolled(target)
                     }
+                    onChanged()
+                } else if (moved && editStarted) {
                     onChanged()
                 }
                 val tappedClip = touched
