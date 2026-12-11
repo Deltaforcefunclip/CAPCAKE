@@ -5552,23 +5552,20 @@ class MainActivity : AppCompatActivity() {
             )
         }
         // Setelah handoff, refresh selalu membatalkan seluruh callback scrub lama.
-        val normalRefresh = true
-        if (normalRefresh) {
-            handler.removeCallbacks(scrubFinishRunnable)
-            handler.removeCallbacks(scrubSeekRunnable)
-            handler.removeCallbacks(scrubSettleRunnable)
-            handler.removeCallbacks(scrubSeekWatchdogRunnable)
-            scrubSeekScheduled = false
-            scrubSeekInFlight = false
-            scrubFinishing = false
-            isTimelineScrubbing = false
-            normalScrubExpectedFramePositionMs = -1L
-            if (player.isScrubbingModeEnabled) {
-                player.setScrubbingModeEnabled(false)
-                recordPlaybackDiagnostic("SCRUB_SEEK_MODE mode=MEDIA3 enabled=false reason=edit-refresh")
-            }
-            player.setSeekParameters(SeekParameters.EXACT)
+        handler.removeCallbacks(scrubFinishRunnable)
+        handler.removeCallbacks(scrubSeekRunnable)
+        handler.removeCallbacks(scrubSettleRunnable)
+        handler.removeCallbacks(scrubSeekWatchdogRunnable)
+        scrubSeekScheduled = false
+        scrubSeekInFlight = false
+        scrubFinishing = false
+        isTimelineScrubbing = false
+        normalScrubExpectedFramePositionMs = -1L
+        if (player.isScrubbingModeEnabled) {
+            player.setScrubbingModeEnabled(false)
+            recordPlaybackDiagnostic("SCRUB_SEEK_MODE mode=MEDIA3 enabled=false reason=edit-refresh")
         }
+        player.setSeekParameters(SeekParameters.EXACT)
 
         if (videoClipManager.clips.isEmpty()) {
             isRefreshingEditedPreview = false
