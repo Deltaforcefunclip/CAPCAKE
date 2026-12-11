@@ -8951,8 +8951,10 @@ class MainActivity : AppCompatActivity() {
         clip.effectName == "Custom Filter" || clip.effectName == "Sesuaikan"
 
     private fun createCustomFilterLayer() {
-        // Keputusan berdasarkan playhead, bukan status seleksi clip.
-        val playhead = if (::timelineController.isInitialized) timelineController.positionMs else layerInsertionPositionMs()
+        // Gunakan satu sumber posisi yang sama untuk keputusan dan penyisipan.
+        // Saat proxy/scrub aktif, posisi controller bisa tertinggal dari target scrub.
+        val position = layerInsertionPositionMs()
+        val playhead = position
         val customClips = effectClipManager.clips.filter(::isCustomFilterClip)
         val underPlayhead = customClips.firstOrNull { playhead >= it.startTimeMs && playhead < it.endTimeMs }
         if (underPlayhead == null && customClips.isNotEmpty()) {
@@ -8970,7 +8972,6 @@ class MainActivity : AppCompatActivity() {
         var stage = "posisi"
         var createdClip: EffectClip? = null
         try {
-            val position = layerInsertionPositionMs()
             stage = "undo"
             pushUndoSnapshot()
 
