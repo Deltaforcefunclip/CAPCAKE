@@ -8934,7 +8934,7 @@ class MainActivity : AppCompatActivity() {
             val clip = EffectClip(
                 effectName = chosen,
                 startTimeMs = layerInsertionPositionMs(),
-                durationMs = 2000L,
+                durationMs = 5000L,
                 intensity = if (chosen == "Black & White") 1f else if (chosen == "Jantung Bergetar") 0.95f else 0.65f,
                 glowSpread = if (chosen == "Jantung Bergetar") 0.35f else 0.35f,
                 warmth = if (chosen == "Jantung Bergetar") 0.45f else 0.5f,
@@ -11708,7 +11708,7 @@ class MainActivity : AppCompatActivity() {
                         val clip = TextClip(
                             text = presetText,
                             startTimeMs = layerInsertionPositionMs(),
-                            durationMs = 2000L
+                            durationMs = 5000L
                         ).apply {
                             color = preset.optInt("color", Color.WHITE)
                             fontName = presetFont
@@ -11778,7 +11778,7 @@ class MainActivity : AppCompatActivity() {
             val value = input.text.toString().trim()
             if (value.isNotEmpty()) {
                 pushUndoSnapshot()
-                val clip = TextClip(text = value, startTimeMs = layerInsertionPositionMs(), durationMs = 2000L)
+                val clip = TextClip(text = value, startTimeMs = layerInsertionPositionMs(), durationMs = 5000L)
                 textClipManager.add(clip)
                 selectedTextClipId = null
                 activeLayerGroup = "TEXT"
@@ -13313,7 +13313,7 @@ class MainActivity : AppCompatActivity() {
                 val item = array.getJSONObject(i)
                 effectClipManager.clips.add(EffectClip(
                     id = item.optString("id"), effectName = item.optString("effectName", "Dreamy"),
-                    startTimeMs = item.optLong("startTimeMs"), durationMs = item.optLong("durationMs", 2000L),
+                    startTimeMs = item.optLong("startTimeMs"), durationMs = item.optLong("durationMs", 5000L),
                     trackIndex = item.optInt("trackIndex", 0), opacity = item.optDouble("opacity", 1.0).toFloat(),
                     intensity = item.optDouble("intensity", 0.45).toFloat(),
                     glowSpread = item.optDouble("glowSpread", 0.35).toFloat(),
@@ -13377,7 +13377,7 @@ class MainActivity : AppCompatActivity() {
                 val clip = TextClip(
                     id = item.optString("id"), text = item.optString("text"),
                     startTimeMs = item.optLong("startTimeMs"),
-                    durationMs = item.optLong("durationMs", 2000L),
+                    durationMs = item.optLong("durationMs", 5000L),
                     fontName = item.optString("fontName", "Default"),
                     trackIndex = item.optInt("trackIndex", 0),
                     positionX = item.optDouble("positionX", 0.0).toFloat(),
