@@ -20,7 +20,7 @@ data class TextClip(
     val id: String = java.util.UUID.randomUUID().toString(),
     var text: String,
     var startTimeMs: Long,
-    var durationMs: Long = 2000L,
+    var durationMs: Long = 5000L,
     var fontName: String = "Default",
     var trackIndex: Int = 0,
     var positionX: Float = 0f,
