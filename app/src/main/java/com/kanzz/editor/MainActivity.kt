@@ -4602,6 +4602,8 @@ class MainActivity : AppCompatActivity() {
                 )
                 .build()
             val editedItem = EditedMediaItem.Builder(sourceMediaItem)
+                // Proxy hanya untuk gambar saat scrubbing; audio sumber tidak diperlukan.
+                .setRemoveAudio(true)
                 .setEffects(
                     Effects(
                         emptyList(),
@@ -4661,6 +4663,9 @@ class MainActivity : AppCompatActivity() {
             // Seek EXACT kini hanya perlu mendekode sedikit frame setelah keyframe,
             // sehingga scrubbing proxy lebih responsif. Hanya berlaku untuk proxy.
             val proxyVideoEncoderSettings = VideoEncoderSettings.Builder()
+                // Bitrate rendah untuk file proxy scrubbing 540p/30 FPS.
+                // 2 Mbps menjaga detail UI/game tetap terbaca tanpa file terlalu besar.
+                .setBitrate(2_000_000)
                 .setiFrameIntervalSeconds(0.1f)
                 .build()
             val proxyEncoderFactory = DefaultEncoderFactory.Builder(this)
