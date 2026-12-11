@@ -15,7 +15,7 @@ data class EffectClip(
     val id: String = java.util.UUID.randomUUID().toString(),
     var effectName: String,
     var startTimeMs: Long,
-    var durationMs: Long = 2000L,
+    var durationMs: Long = 5000L,
     var trackIndex: Int = 0,
     var opacity: Float = 1f,
     var intensity: Float = 0.45f,
