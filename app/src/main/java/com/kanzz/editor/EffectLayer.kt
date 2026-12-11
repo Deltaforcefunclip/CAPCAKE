@@ -101,7 +101,7 @@ class EffectTrackView(
     private val density = resources.displayMetrics.density
     private val handler = Handler(Looper.getMainLooper())
     private val clips get() = allClips().filter { it.trackIndex == laneIndex }
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF8E63D9.toInt() }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 2f * density
     }
@@ -200,6 +200,8 @@ class EffectTrackView(
             if (right < 0f || left > width) return@forEach
             val rect = RectF(left, 3f * density, right.coerceAtLeast(left + 8f), height - 3f * density)
             if (verticalFloatingActive && touched?.id == clip.id) return@forEach
+            // Custom Filter memakai warna teal agar berbeda dari Effect ungu.
+            fill.color = if (clip.colorGrading != null || clip.effectName == "Sesuaikan") 0xFF218F83.toInt() else 0xFF8E63D9.toInt()
             canvas.drawRoundRect(rect, 4f * density, 4f * density, fill)
             if (clip.id == selectedId) {
                 canvas.drawRoundRect(rect, 4f * density, 4f * density, border)
@@ -271,7 +273,8 @@ class EffectTrackView(
                             (clip.durationMs * controller.pixelsPerMs).coerceAtLeast(24f * density),
                             (height - 6f * density).coerceAtLeast(18f * density),
                             (downX - controller.timeToX(clip.startTimeMs)).coerceAtLeast(0f),
-                            0xFF8E63D9.toInt(), clip.effectName
+                            if (clip.colorGrading != null || clip.effectName == "Sesuaikan") 0xFF218F83.toInt() else 0xFF8E63D9.toInt(),
+                            if (clip.colorGrading != null || clip.effectName == "Sesuaikan") "Custom Filter" else clip.effectName
                         )
                     }
                     val rawStart = clipDragController.proposedStartMs(event.x, controller.offsetPx, controller.pixelsPerMs)
