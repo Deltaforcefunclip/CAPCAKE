@@ -8961,8 +8961,8 @@ class MainActivity : AppCompatActivity() {
             refreshEffectTracks()
             updateLayerGroupVisibility()
             updateToolMenu()
-            val target = customClips.minByOrNull { it.startTimeMs } ?: return
-            navigateToLayerClipBoundary(target.startTimeMs, target.endTimeMs)
+            // Cukup tampilkan kelompok Effect. Jangan menggeser playhead
+            // atau memilih/mengarahkan timeline ke clip yang sudah ada.
             return
         }
         // Jika playhead sedang berada di dalam Custom Filter, buat clip baru.
