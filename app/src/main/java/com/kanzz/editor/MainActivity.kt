@@ -8025,7 +8025,10 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        (names + ("✂" to "AUTO CUT")).forEach { pair ->
+        // Tombol AUTO CUT hanya milik Menu Utama, bukan menu clip apa pun.
+        val menuItems = if (menuSignature == "main") names + ("✂" to "AUTO CUT") else names
+
+        menuItems.forEach { pair ->
 
             val item = createToolItem(pair.first, pair.second)
             if (pair.second == "Normalisasi") item.tag = "tool:Normalisasi"
@@ -8493,14 +8496,16 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Tombol sementara untuk menyalin data diagnostik setelah pengujian.
-        val diagnosticsItem = createToolItem("⌁", "Diagnostik").apply {
-            setOnClickListener { showPlaybackDiagnosticsDialog() }
+        // Diagnostik playback hanya tersedia dari Menu Utama.
+        if (menuSignature == "main") {
+            val diagnosticsItem = createToolItem("⌁", "Diagnostik").apply {
+                setOnClickListener { showPlaybackDiagnosticsDialog() }
+            }
+            row.addView(
+                diagnosticsItem,
+                LinearLayout.LayoutParams(dp(78), dp(82))
+            )
         }
-        row.addView(
-            diagnosticsItem,
-            LinearLayout.LayoutParams(dp(78), dp(82))
-        )
 
         scroll.addView(row)
         scroll.post { scroll.scrollTo(mainToolMenuScrollX.coerceAtLeast(0), 0) }
