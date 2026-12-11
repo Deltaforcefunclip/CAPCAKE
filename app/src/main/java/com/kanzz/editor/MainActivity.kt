@@ -8921,30 +8921,53 @@ class MainActivity : AppCompatActivity() {
         if (amount > 0.001f) listOf(buildDreamyColorMatrix(amount)) else emptyList()
 
     private fun createCustomFilterLayer() {
-        // Buat clip saja. Pengguna memilihnya secara manual sebelum membuka Atur.
-        pushUndoSnapshot()
-        val clip = EffectClip(
-            effectName = "Custom Filter",
-            startTimeMs = layerInsertionPositionMs(),
-            durationMs = 5000L,
-            colorGrading = ColorGrading()
-        )
-        effectClipManager.add(clip)
+        // Buat clip saja. Panel grading baru dibuka setelah pengguna memilih
+        // clip secara manual lalu menekan Atur.
+        var stage = "posisi"
+        var createdClip: EffectClip? = null
+        try {
+            val position = layerInsertionPositionMs()
+            stage = "undo"
+            pushUndoSnapshot()
 
-        // Pastikan tidak ada clip yang otomatis terpilih setelah pembuatan.
-        selectedEffectClipId = null
-        selectedTextClipId = null
-        selectedAudioClipId = null
-        selectedOverlayVideoClipId = null
-        selectedVideoClipId = null
-        videoSelected = false
-        clearAudioTrackSelection()
-        activeLayerGroup = "EFFECT"
-        timeline.selectClip(null)
-        timeline.updateSelection(false)
-        refreshEffectTracks()
-        saveCurrentProject()
-        updateToolMenu()
+            stage = "buat clip"
+            val clip = EffectClip(
+                effectName = "Custom Filter",
+                startTimeMs = position,
+                durationMs = 5000L,
+                colorGrading = ColorGrading()
+            )
+            effectClipManager.add(clip)
+            createdClip = clip
+
+            stage = "atur seleksi"
+            selectedEffectClipId = null
+            selectedTextClipId = null
+            selectedAudioClipId = null
+            selectedOverlayVideoClipId = null
+            selectedVideoClipId = null
+            videoSelected = false
+            clearAudioTrackSelection()
+            activeLayerGroup = "EFFECT"
+
+            // Jangan menyentuh seleksi TimelineView video di sini. Layer Effect
+            // memiliki seleksi sendiri dan clip baru memang harus belum terpilih.
+            stage = "refresh layer"
+            refreshEffectTracks()
+
+            stage = "simpan project"
+            saveCurrentProject()
+
+            stage = "perbarui menu"
+            updateToolMenu()
+        } catch (error: Throwable) {
+            // Jangan biarkan satu kegagalan UI saat menambah layer menutup editor.
+            createdClip?.let { effectClipManager.remove(it.id) }
+            runCatching { refreshEffectTracks() }
+            runCatching { updateToolMenu() }
+            Log.e("CUPCAKE_CUSTOM_FILTER", "Gagal membuat layer pada tahap: $stage", error)
+            showMessage("Custom Filter gagal pada tahap $stage: ${error.javaClass.simpleName}")
+        }
     }
 
     private fun showAdjustmentLayerGrading(existing: EffectClip? = null) {
