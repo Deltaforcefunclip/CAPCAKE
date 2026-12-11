@@ -114,17 +114,34 @@ vec3 gradingLinearToSrgb(vec3 c) {
 }
 
 vec3 applyColorGrading(vec3 color) {
-    // Exposure uses real EV stops: +1 EV doubles linear light.
+    // Work in linear light for white balance and tonal controls.
     vec3 c = gradingSrgbToLinear(clamp(color, 0.0, 1.0));
+
+    // 1. Temperature & Tint white balance.
+    // Balanced channel gains are followed by luminance compensation so
+    // neutral exposure does not drift as the white balance is adjusted.
+    float initialLuma = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.00001);
+    float temp = clamp(uTemperature / 100.0, -1.0, 1.0);
+    float tint = clamp(uTint / 100.0, -1.0, 1.0);
+    vec3 wbGain = vec3(
+        1.0 + temp * 0.32 + tint * 0.10,
+        1.0 - tint * 0.24,
+        1.0 - temp * 0.36 + tint * 0.10
+    );
+    c *= max(wbGain, vec3(0.1));
+    float wbLuma = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.00001);
+    c *= mix(1.0, initialLuma / wbLuma, 0.85);
+
+    // 2. Exposure is measured in EV stops: +1 EV doubles linear light.
     c *= exp2(clamp(uExposure, -2.0, 2.0));
 
+    // 3. Independent tonal masks for Shadows, Highlights, Whites and Blacks.
     float luma = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.00001);
     float shadowMask = 1.0 - smoothstep(0.025, 0.48, luma);
     float highlightMask = smoothstep(0.32, 0.92, luma);
     float whiteMask = smoothstep(0.58, 1.12, luma);
     float blackMask = 1.0 - smoothstep(0.015, 0.34, luma);
 
-    // Lift/darken tonal regions proportionally instead of adding gray RGB.
     float targetLuma = luma;
     float shadowAmount = clamp(uShadows / 100.0, -1.0, 1.0);
     float highlightAmount = clamp(uHighlights / 100.0, -1.0, 1.0);
@@ -141,7 +158,7 @@ vec3 applyColorGrading(vec3 color) {
         (blackAmount >= 0.0 ? (1.0 - targetLuma) : targetLuma);
     targetLuma = max(targetLuma, 0.0);
 
-    // Contrast pivots around middle gray in linear-light space.
+    // 4. Contrast pivots around middle gray in linear-light space.
     float contrastAmount = clamp(uContrast / 100.0, -1.0, 1.0);
     float contrastFactor = contrastAmount >= 0.0
         ? 1.0 + contrastAmount * 1.45
@@ -151,21 +168,54 @@ vec3 applyColorGrading(vec3 color) {
     float ratio = clamp(targetLuma / luma, 0.0, 8.0);
     c *= ratio;
 
-    // Soft shoulder only compresses values above display white.
+    // Soft highlight shoulder; preserve headroom for the later gamut stage.
     c = max(c, vec3(0.0));
     c = c / (1.0 + max(c - vec3(1.0), vec3(0.0)) * 0.65);
     c = gradingLinearToSrgb(c);
 
-    // Keep all existing non-light grading controls and their behavior intact.
-    c.r *= 1.0 + uTemperature * 0.0015;
-    c.b *= 1.0 - uTemperature * 0.0015;
-    c.r += uTint * 0.00045;
-    c.b -= uTint * 0.00045;
+    // 5. Vibrance: favor muted colors and gently protect warm skin-like hues.
+    float maxC = max(c.r, max(c.g, c.b));
+    float minC = min(c.r, min(c.g, c.b));
+    float currentSat = maxC > 0.0001 ? (maxC - minC) / maxC : 0.0;
+    vec3 hsv = rgbToHsv(c);
+    float hueDistance = abs(fract(hsv.x - 0.075 + 0.5) - 0.5);
+    float warmHueMask = 1.0 - smoothstep(0.035, 0.105, hueDistance);
+    float skinSatMask = smoothstep(0.12, 0.28, hsv.y) *
+        (1.0 - smoothstep(0.72, 0.90, hsv.y));
+    float skinLumaMask = smoothstep(0.08, 0.22, luminanceOf(c)) *
+        (1.0 - smoothstep(0.88, 0.99, luminanceOf(c)));
+    float skinProtect = warmHueMask * skinSatMask * skinLumaMask;
+    float vibrance = clamp(uVibrance / 100.0, -1.0, 1.0);
+    float vibranceMask = (1.0 - clamp(currentSat, 0.0, 1.0)) *
+        (1.0 - skinProtect * 0.55);
+    float vibranceMultiplier = vibrance >= 0.0
+        ? 1.0 + vibrance * 1.15 * vibranceMask
+        : 1.0 + vibrance * 0.75;
+    float colorLuma = luminanceOf(c);
+    c = mix(vec3(colorLuma), c, max(vibranceMultiplier, 0.0));
 
-    float gray = luminanceOf(c);
-    float chroma = max(max(c.r, c.g), c.b) - min(min(c.r, c.g), c.b);
-    float vibranceBoost = uVibrance * 0.01 * (1.0 - clamp(chroma, 0.0, 1.0));
-    c = mix(vec3(gray), c, max(0.0, 1.0 + uSaturation * 0.01 + vibranceBoost));
+    // 6. Global saturation: restrained boost, full desaturation at -100.
+    float saturation = clamp(uSaturation / 100.0, -1.0, 1.0);
+    float saturationLuma = luminanceOf(c);
+    float saturationMultiplier = saturation >= 0.0
+        ? 1.0 + saturation * 0.85
+        : 1.0 + saturation;
+    c = mix(vec3(saturationLuma), c, max(saturationMultiplier, 0.0));
+
+    // 7. Chroma compression: bring out-of-gamut colors back toward their
+    // luminance instead of independently clipping RGB channels.
+    float gamutLuma = luminanceOf(c);
+    vec3 chroma = c - vec3(gamutLuma);
+    float gamutScale = 1.0;
+    if (chroma.r > 0.00001) gamutScale = min(gamutScale, (1.0 - gamutLuma) / chroma.r);
+    else if (chroma.r < -0.00001) gamutScale = min(gamutScale, (0.0 - gamutLuma) / chroma.r);
+    if (chroma.g > 0.00001) gamutScale = min(gamutScale, (1.0 - gamutLuma) / chroma.g);
+    else if (chroma.g < -0.00001) gamutScale = min(gamutScale, (0.0 - gamutLuma) / chroma.g);
+    if (chroma.b > 0.00001) gamutScale = min(gamutScale, (1.0 - gamutLuma) / chroma.b);
+    else if (chroma.b < -0.00001) gamutScale = min(gamutScale, (0.0 - gamutLuma) / chroma.b);
+    c = vec3(gamutLuma) + chroma * clamp(gamutScale, 0.0, 1.0);
+
+    // Existing dehaze behavior remains after the color controls.
     c = (c - vec3(0.5)) * (1.0 + uDehaze * 0.005) + vec3(0.5);
     return clamp(c, 0.0, 1.0);
 }
