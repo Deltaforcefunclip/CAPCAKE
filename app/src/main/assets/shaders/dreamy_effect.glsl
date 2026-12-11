@@ -101,12 +101,16 @@ vec3 applyColorCorrection(vec3 color) {
 vec3 gradingSrgbToLinear(vec3 c) {
     vec3 low = c / 12.92;
     vec3 high = pow((c + 0.055) / 1.055, vec3(2.4));
-    return mix(high, low, lessThanEqual(c, vec3(0.04045)));
+    // GLSL ES 1.00 compatibility: mix() requires a float selector,
+    // so build an explicit per-channel mask instead of passing bvec3.
+    vec3 lowMask = 1.0 - step(vec3(0.04045), c);
+    return mix(high, low, lowMask);
 }
 vec3 gradingLinearToSrgb(vec3 c) {
     vec3 low = c * 12.92;
     vec3 high = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
-    return mix(high, low, lessThanEqual(c, vec3(0.0031308)));
+    vec3 lowMask = 1.0 - step(vec3(0.0031308), c);
+    return mix(high, low, lowMask);
 }
 
 vec3 applyColorGrading(vec3 color) {
