@@ -569,6 +569,8 @@ class MainActivity : AppCompatActivity() {
     private var autoCutRunning = false
     private var autoCutLastSelectedTab = 0
     private var mainToolMenuScrollX = 0
+    // Hindari membongkar menu jika jenis menu yang tampil tidak berubah.
+    private var renderedToolMenuSignature: String? = null
     private var autoCutCancelFlag: java.util.concurrent.atomic.AtomicBoolean? = null
     @Volatile private var autoCutWorker: java.util.concurrent.Future<*>? = null
 
@@ -7887,6 +7889,20 @@ class MainActivity : AppCompatActivity() {
 
         if (::videoSelectionOverlay.isInitialized) videoSelectionOverlay.invalidate()
         if (!::toolsContainer.isInitialized) return
+
+        // Menu hanya perlu dibangun ulang saat kelompok tombol benar-benar berubah.
+        // Ketukan berulang pada klip/area kosong dan Play/Pause tidak boleh
+        // menghapus lalu membuat ulang tombol yang sama.
+        val menuSignature = when {
+            selectedEffectClipId != null -> "effect"
+            selectedTextClipId != null -> "text"
+            selectedOverlayVideoClipId != null -> "overlay:" + overlayCropModeEnabled
+            selectedAudioClipId != null -> "audio"
+            videoSelected -> "video"
+            else -> "main"
+        }
+        if (menuSignature == renderedToolMenuSignature) return
+        renderedToolMenuSignature = menuSignature
 
         // Simpan posisi horizontal sebelum menu dibangun ulang. Mengetuk area
         // kosong di atas menu dapat memicu refresh UI, tetapi tidak boleh
