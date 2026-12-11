@@ -16,6 +16,7 @@ data class EffectClip(
     var effectName: String,
     var startTimeMs: Long,
     var durationMs: Long = 5000L,
+    var colorGrading: ColorGrading? = null,
     var trackIndex: Int = 0,
     var opacity: Float = 1f,
     var intensity: Float = 0.45f,
