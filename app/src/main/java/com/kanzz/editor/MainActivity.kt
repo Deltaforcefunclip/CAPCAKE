@@ -5462,6 +5462,16 @@ class MainActivity : AppCompatActivity() {
         }
 
         val target = positionMs.coerceIn(0L, projectDurationMs())
+        // Keluar dari mode tail SEBELUM jalur Proxy. Jalur Proxy dapat return lebih
+        // awal; jika cleanup dilakukan setelahnya, PlayerView tetap INVISIBLE dan
+        // preview terlihat hitam meskipun frame proxy sudah berhasil di-seek.
+        if (target < videoClipManager.durationMs) {
+            isLayerTailPlaying = false
+            isLayerTailPositionActive = false
+            handler.removeCallbacks(layerTailPlaybackRunnable)
+            setLayerTailPreview(false)
+        }
+
         // Semua perpindahan posisi saat jeda diarahkan ke decoder Proxy yang
         // sedang menempel di PlayerView. Player utama tidak disentuh.
         if (dedicatedScrubProxyActive && target < videoClipManager.durationMs) {
@@ -14665,7 +14675,10 @@ class MainActivity : AppCompatActivity() {
         timelineController.setDuration(projectDurationMs())
         // Ketika player utama sedang playback, clock playback harus selalu menjadi
         // sumber posisi. Flag drag/trim yang tertinggal tidak boleh membekukan playhead.
-        val playbackActive = player.isPlaying || player.playWhenReady
+        // STATE_ENDED dapat mempertahankan playWhenReady=true. Setelah akhir,
+        // jangan biarkan clock playback terus memusatkan playhead dan melawan gesture pan.
+        val playbackActive = player.isPlaying ||
+            (player.playWhenReady && player.playbackState != Player.STATE_ENDED)
         val position = if (playbackActive) {
             currentTimelinePosition().coerceIn(0L, projectDurationMs())
         } else if (timelineController.shouldHoldPlayheadForLayerDrag()) {
