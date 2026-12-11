@@ -8911,6 +8911,7 @@ class MainActivity : AppCompatActivity() {
         if (amount > 0.001f) listOf(buildDreamyColorMatrix(amount)) else emptyList()
 
     private fun showAdjustmentLayerGrading(existing: EffectClip? = null) {
+        val isNewLayer = existing == null
         val position = existing?.startTimeMs ?: layerInsertionPositionMs()
         val target = existing ?: EffectClip(
             effectName = "Sesuaikan",
@@ -8918,6 +8919,16 @@ class MainActivity : AppCompatActivity() {
             durationMs = 5000L,
             colorGrading = ColorGrading()
         )
+        // Pastikan layer sudah benar-benar terdaftar di timeline sebelum panel
+        // grading dibuka. Saat CONFIRM, panel hanya memperbarui datanya.
+        if (isNewLayer) {
+            effectClipManager.add(target)
+            selectedEffectClipId = target.id
+            selectedVideoClipId = null
+            videoSelected = false
+            activeLayerGroup = "EFFECT"
+            refreshEffectTracks()
+        }
         val previewClip = VideoClip(
             sourceUri = "adjustment://layer",
             sourceStartMs = 0L,
@@ -8925,7 +8936,7 @@ class MainActivity : AppCompatActivity() {
             sourceDurationMs = target.durationMs.coerceAtLeast(1L),
             timelineStartMs = target.startTimeMs
         )
-        showVideoColorGrading(previewClip, target)
+        showVideoColorGrading(previewClip, target, removeAdjustmentOnCancel = isNewLayer)
     }
 
     private fun showEffectPicker() {
@@ -8992,7 +9003,11 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Batal") { _, _ -> clip.opacity = originalOpacity; refreshEffectTracks() }
             .setPositiveButton("Simpan") { _, _ -> saveCurrentProject(); refreshEffectTracks() }.show()
     }
-    private fun showVideoColorGrading(clip: VideoClip, adjustmentTarget: EffectClip? = null) {
+    private fun showVideoColorGrading(
+        clip: VideoClip,
+        adjustmentTarget: EffectClip? = null,
+        removeAdjustmentOnCancel: Boolean = false
+    ) {
         var working = adjustmentTarget?.colorGrading ?: clip.colorGrading
         var applyToAll = false
         var confirmed = false
@@ -9437,6 +9452,13 @@ class MainActivity : AppCompatActivity() {
             if (!confirmed) {
                 liveColorGradingPreview = null
                 updateDreamyPreviewOverlay()
+                // Layer baru hanya dipertahankan setelah pengguna menekan CONFIRM.
+                if (removeAdjustmentOnCancel && adjustmentTarget != null) {
+                    effectClipManager.remove(adjustmentTarget.id)
+                    if (selectedEffectClipId == adjustmentTarget.id) selectedEffectClipId = null
+                    refreshEffectTracks()
+                    updateToolMenu()
+                }
             }
         }
         dialog.show()
