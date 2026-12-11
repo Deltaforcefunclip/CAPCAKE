@@ -5605,7 +5605,7 @@ class MainActivity : AppCompatActivity() {
                 player.removeListener(this)
                 if (generation != previewRefreshGeneration) return
 
-                if (normalRefresh && ::playerView.isInitialized) {
+                if (::playerView.isInitialized) {
                     // Setelah beberapa kali split, Media3 kadang mempertahankan
                     // output Surface lama walau playlist sudah READY. Pasang ulang
                     // output utama sebelum seek final agar frame playlist baru tampil.
