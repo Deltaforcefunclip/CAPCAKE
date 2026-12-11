@@ -96,20 +96,63 @@ vec3 applyColorCorrection(vec3 color) {
     return hsvToRgb(hsv);
 }
 
+// sRGB transfer functions: light controls are calculated in linear light,
+ // while the rest of the existing color pipeline continues to use sRGB.
+vec3 gradingSrgbToLinear(vec3 c) {
+    vec3 low = c / 12.92;
+    vec3 high = pow((c + 0.055) / 1.055, vec3(2.4));
+    return mix(high, low, lessThanEqual(c, vec3(0.04045)));
+}
+vec3 gradingLinearToSrgb(vec3 c) {
+    vec3 low = c * 12.92;
+    vec3 high = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+    return mix(high, low, lessThanEqual(c, vec3(0.0031308)));
+}
+
 vec3 applyColorGrading(vec3 color) {
-    vec3 c = color * exp2(uExposure);
-    c = (c - vec3(0.5)) * (1.0 + uContrast * 0.01) + vec3(0.5);
+    // Exposure uses real EV stops: +1 EV doubles linear light.
+    vec3 c = gradingSrgbToLinear(clamp(color, 0.0, 1.0));
+    c *= exp2(clamp(uExposure, -2.0, 2.0));
 
-    float luma = luminanceOf(c);
-    float shadowMask = 1.0 - smoothstep(0.02, 0.62, luma);
-    float highlightMask = smoothstep(0.38, 0.98, luma);
-    float whiteMask = smoothstep(0.68, 1.0, luma);
-    float blackMask = 1.0 - smoothstep(0.0, 0.30, luma);
-    c += vec3(uShadows * 0.0032 * shadowMask);
-    c += vec3(uHighlights * 0.0032 * highlightMask);
-    c += vec3(uWhites * 0.0022 * whiteMask);
-    c += vec3(uBlacks * 0.0022 * blackMask);
+    float luma = max(dot(c, vec3(0.2126, 0.7152, 0.0722)), 0.00001);
+    float shadowMask = 1.0 - smoothstep(0.025, 0.48, luma);
+    float highlightMask = smoothstep(0.32, 0.92, luma);
+    float whiteMask = smoothstep(0.58, 1.12, luma);
+    float blackMask = 1.0 - smoothstep(0.015, 0.34, luma);
 
+    // Lift/darken tonal regions proportionally instead of adding gray RGB.
+    float targetLuma = luma;
+    float shadowAmount = clamp(uShadows / 100.0, -1.0, 1.0);
+    float highlightAmount = clamp(uHighlights / 100.0, -1.0, 1.0);
+    float whiteAmount = clamp(uWhites / 100.0, -1.0, 1.0);
+    float blackAmount = clamp(uBlacks / 100.0, -1.0, 1.0);
+
+    targetLuma += shadowAmount * 0.62 * shadowMask *
+        (shadowAmount >= 0.0 ? (1.0 - luma) : luma);
+    targetLuma += highlightAmount * 0.48 * highlightMask *
+        (highlightAmount >= 0.0 ? (1.0 - luma) : luma);
+    targetLuma += whiteAmount * 0.38 * whiteMask *
+        (whiteAmount >= 0.0 ? (1.0 - targetLuma) : targetLuma);
+    targetLuma += blackAmount * 0.32 * blackMask *
+        (blackAmount >= 0.0 ? (1.0 - targetLuma) : targetLuma);
+    targetLuma = max(targetLuma, 0.0);
+
+    // Contrast pivots around middle gray in linear-light space.
+    float contrastAmount = clamp(uContrast / 100.0, -1.0, 1.0);
+    float contrastFactor = contrastAmount >= 0.0
+        ? 1.0 + contrastAmount * 1.45
+        : 1.0 / (1.0 + abs(contrastAmount) * 1.45);
+    targetLuma = max((targetLuma - 0.18) * contrastFactor + 0.18, 0.0);
+
+    float ratio = clamp(targetLuma / luma, 0.0, 8.0);
+    c *= ratio;
+
+    // Soft shoulder only compresses values above display white.
+    c = max(c, vec3(0.0));
+    c = c / (1.0 + max(c - vec3(1.0), vec3(0.0)) * 0.65);
+    c = gradingLinearToSrgb(c);
+
+    // Keep all existing non-light grading controls and their behavior intact.
     c.r *= 1.0 + uTemperature * 0.0015;
     c.b *= 1.0 - uTemperature * 0.0015;
     c.r += uTint * 0.00045;
