@@ -8877,9 +8877,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         // Perubahan struktur pass hanya dilakukan saat player siap dan tidak sedang scrub.
-        // Jangan mengganti daftar SurfaceProcessor saat decoder sedang memutar.
-        // Update struktur dijalankan saat player READY dan dalam keadaan pause.
-        if (isTimelineScrubbing || player.isPlaying || player.playbackState != Player.STATE_READY) {
+        if (isTimelineScrubbing || player.playbackState != Player.STATE_READY) {
             previewVisualPipelineUpdatePending = true
             return
         }
