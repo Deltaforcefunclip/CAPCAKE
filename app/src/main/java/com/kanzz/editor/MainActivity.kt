@@ -8951,22 +8951,21 @@ class MainActivity : AppCompatActivity() {
         clip.effectName == "Custom Filter" || clip.effectName == "Sesuaikan"
 
     private fun createCustomFilterLayer() {
-        // Gunakan satu sumber posisi yang sama untuk keputusan dan penyisipan.
-        // Saat proxy/scrub aktif, posisi controller bisa tertinggal dari target scrub.
-        val position = layerInsertionPositionMs()
-        val playhead = position
+        // Ikuti perilaku tombol Text: jika sudah ada Custom Filter,
+        // tombol hanya membuka kelompok Effect. Keputusan ini tidak bergantung
+        // pada posisi playhead maupun clip yang sedang tampil.
         val customClips = effectClipManager.clips.filter(::isCustomFilterClip)
-        val underPlayhead = customClips.firstOrNull { playhead >= it.startTimeMs && playhead < it.endTimeMs }
-        if (underPlayhead == null && customClips.isNotEmpty()) {
+        if (customClips.isNotEmpty()) {
             selectedEffectClipId = null
             activeLayerGroup = "EFFECT"
             refreshEffectTracks()
             updateLayerGroupVisibility()
             updateToolMenu()
-            // Cukup tampilkan kelompok Effect. Jangan menggeser playhead
-            // atau memilih/mengarahkan timeline ke clip yang sudah ada.
+            // Jangan membuat clip, menggeser playhead, atau memilih clip lama.
             return
         }
+        // Hanya buat clip pertama ketika belum ada Custom Filter sama sekali.
+        val position = layerInsertionPositionMs()
         // Jika playhead sedang berada di dalam Custom Filter, buat clip baru.
         // Panel grading baru dibuka setelah pengguna memilih clip manual lalu menekan Atur.
         var stage = "posisi"
