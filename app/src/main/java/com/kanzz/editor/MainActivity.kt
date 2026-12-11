@@ -146,6 +146,7 @@ class MainActivity : AppCompatActivity() {
     private var dedicatedScrubProxyActive = false
     private var dedicatedScrubProxyClipId: String? = null
     private var dedicatedScrubProxyUri: String? = null
+    private var dedicatedScrubVisualPipelineSignature: String? = null
     private lateinit var playerView: PlayerView
     // Preview gambar timeline memakai ImageView mandiri, bukan ImageRenderer Media3.
     private var mainStillImageView: ImageView? = null
@@ -5106,6 +5107,18 @@ class MainActivity : AppCompatActivity() {
                 }
             })
         }
+        // Samakan efek pada decoder proxy dengan pipeline preview utama. State shader
+        // dibagi agar grading/effect mengikuti posisi timeline pada setiap seek.
+        updatePreviewVisualPipeline()
+        val proxyEffects = effectClipManager.clips.filter { clip ->
+            clip.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") ||
+                clip.colorGrading != null || clip.effectName == "Sesuaikan"
+        }
+        val proxySignature = "base=true;effects=" + proxyEffects.joinToString(",") { it.id }
+        if (dedicatedScrubVisualPipelineSignature != proxySignature) {
+            scrubPlayer.setVideoEffects(buildLivePreviewVideoEffects(true, proxyEffects))
+            dedicatedScrubVisualPipelineSignature = proxySignature
+        }
         val changedClip = dedicatedScrubProxyClipId != clip.id || dedicatedScrubProxyUri != proxy.absolutePath
         dedicatedScrubProxyActive = true
         dedicatedScrubProxyClipId = clip.id
@@ -5154,6 +5167,8 @@ class MainActivity : AppCompatActivity() {
                 return false
             }
         val scrubPlayer = dedicatedScrubPlayer ?: return false
+        // State uniform diperbarui untuk target playhead sebelum frame proxy dirender.
+        updatePreviewVisualPipeline()
         // Gesture preview may use the nearest sync frame; the final seek on
         // finger release remains EXACT so the settled position does not drift.
         scrubPlayer.setSeekParameters(
@@ -8882,6 +8897,19 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val effects = buildLivePreviewVideoEffects(includeBasePass, supportedEffects)
+        player.setVideoEffects(effects)
+        previewVisualPipelineSignature = signature
+        recordPlaybackDiagnostic(
+            "VISUAL_PIPELINE signature=" + signature + " effects=" + effects.size +
+                " grade=" + gradeActive + " effectLayers=" + supportedEffects.size +
+                " transition=" + transitionActive
+        )
+    }
+    private fun buildLivePreviewVideoEffects(
+        includeBasePass: Boolean,
+        supportedEffects: List<EffectClip>
+    ): List<androidx.media3.common.Effect> {
         val effects = ArrayList<androidx.media3.common.Effect>(supportedEffects.size + 1)
         if (includeBasePass) {
             effects.add(DreamyGlEffect(
@@ -8892,21 +8920,17 @@ class MainActivity : AppCompatActivity() {
             ))
         }
         supportedEffects.forEach { clip ->
+            val state = effectPreviewStates.getOrPut(clip.id) { DreamyPreviewState() }
             effects.add(DreamyGlEffect(
                 intensity = 1f,
                 glowSpread = 0.35f,
                 warmth = 0.5f,
-                previewState = effectPreviewStates.getValue(clip.id)
+                previewState = state
             ))
         }
-        player.setVideoEffects(effects)
-        previewVisualPipelineSignature = signature
-        recordPlaybackDiagnostic(
-            "VISUAL_PIPELINE signature=" + signature + " effects=" + effects.size +
-                " grade=" + gradeActive + " effectLayers=" + supportedEffects.size +
-                " transition=" + transitionActive
-        )
+        return effects
     }
+
     private fun buildDreamyColorMatrix(amount: Float): RgbMatrix {
         val strength = amount.coerceIn(0f, 1f)
         val scale = 1f - 0.12f * strength
@@ -8923,9 +8947,26 @@ class MainActivity : AppCompatActivity() {
     private fun buildDreamyVideoEffects(amount: Float): List<androidx.media3.common.Effect> =
         if (amount > 0.001f) listOf(buildDreamyColorMatrix(amount)) else emptyList()
 
+    private fun isCustomFilterClip(clip: EffectClip): Boolean =
+        clip.effectName == "Custom Filter" || clip.effectName == "Sesuaikan"
+
     private fun createCustomFilterLayer() {
-        // Buat clip saja. Panel grading baru dibuka setelah pengguna memilih
-        // clip secara manual lalu menekan Atur.
+        // Keputusan berdasarkan playhead, bukan status seleksi clip.
+        val playhead = if (::timelineController.isInitialized) timelineController.positionMs else layerInsertionPositionMs()
+        val customClips = effectClipManager.clips.filter(::isCustomFilterClip)
+        val underPlayhead = customClips.firstOrNull { playhead >= it.startTimeMs && playhead < it.endTimeMs }
+        if (underPlayhead == null && customClips.isNotEmpty()) {
+            selectedEffectClipId = null
+            activeLayerGroup = "EFFECT"
+            refreshEffectTracks()
+            updateLayerGroupVisibility()
+            updateToolMenu()
+            val target = customClips.minByOrNull { it.startTimeMs } ?: return
+            navigateToLayerClipBoundary(target.startTimeMs, target.endTimeMs)
+            return
+        }
+        // Jika playhead sedang berada di dalam Custom Filter, buat clip baru.
+        // Panel grading baru dibuka setelah pengguna memilih clip manual lalu menekan Atur.
         var stage = "posisi"
         var createdClip: EffectClip? = null
         try {
