@@ -13409,8 +13409,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun encodeColorGrading(grading: ColorGrading): JSONObject = JSONObject().apply {
         ColorGrading::class.java.declaredFields
-            .filter { it.type == java.lang.Float.TYPE }
-            .forEach { field -> put(field.name, field.getFloat(grading).toDouble()) }
+            .filter { it.type == java.lang.Float.TYPE && !it.isSynthetic }
+            .forEach { field ->
+                // Field ColorGrading dapat bersifat private pada bytecode Kotlin.
+                // Buka akses secara eksplisit sebelum membaca nilainya.
+                field.isAccessible = true
+                put(field.name, field.getFloat(grading).toDouble())
+            }
     }
 
     private fun decodeColorGrading(json: JSONObject): ColorGrading = ColorGrading().also { grading ->
