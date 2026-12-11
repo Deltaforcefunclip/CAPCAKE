@@ -8094,8 +8094,12 @@ class MainActivity : AppCompatActivity() {
                         }
                         if (selectedEffectClipId != null) {
                             val effect = effectClipManager.find(selectedEffectClipId) ?: return@setOnClickListener
+                            // Gunakan sumber posisi timeline yang sama dengan operasi
+                            // layer saat scrubbing/proxy agar pemotongan mengikuti playhead
+                            // yang terlihat, bukan posisi player utama yang mungkin tertinggal.
+                            val splitPositionMs = layerInsertionPositionMs()
                             pushUndoSnapshot()
-                            val secondEffect = effectClipManager.split(effect.id, currentTimelinePosition())
+                            val secondEffect = effectClipManager.split(effect.id, splitPositionMs)
                             if (secondEffect != null) { selectedEffectClipId = secondEffect.id; refreshEffectTracks(); saveCurrentProject(); updateToolMenu() }
                             else { undoStack.removeLastOrNull(); Toast.makeText(this, "Geser playhead ke dalam clip Effect untuk memotong.", Toast.LENGTH_SHORT).show() }
                             return@setOnClickListener
