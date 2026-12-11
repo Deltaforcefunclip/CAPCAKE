@@ -8836,9 +8836,12 @@ class MainActivity : AppCompatActivity() {
         // hanya mengubah uniform shader (intensity/mode), bukan daftar SurfaceProcessor.
         // Dengan begitu melewati awal/akhir Effect tidak memanggil setVideoEffects()
         // saat playback dan tidak mereset/menahan decoder.
-        val supportedEffects = effectClipManager.clips.filter {
-            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") ||
-                ((it.colorGrading != null || it.effectName == "Sesuaikan") && it.colorGrading?.isDefault == false)
+        // Daftarkan pass Custom Filter sejak clip dibuat, meskipun grading masih
+        // default. Dengan begitu CONFIRM hanya mengubah uniform/state shader dan
+        // tidak menambah/membangun ulang SurfaceProcessor ketika playback berjalan.
+        val supportedEffects = effectClipManager.clips.filter { clip ->
+            clip.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") ||
+                clip.colorGrading != null || clip.effectName == "Sesuaikan"
         }
         val supportedIds = supportedEffects.map { it.id }.toSet()
         effectPreviewStates.keys.retainAll(supportedIds)
@@ -8874,7 +8877,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
         // Perubahan struktur pass hanya dilakukan saat player siap dan tidak sedang scrub.
-        if (isTimelineScrubbing || player.playbackState != Player.STATE_READY) {
+        // Jangan mengganti daftar SurfaceProcessor saat decoder sedang memutar.
+        // Update struktur dijalankan saat player READY dan dalam keadaan pause.
+        if (isTimelineScrubbing || player.isPlaying || player.playbackState != Player.STATE_READY) {
             previewVisualPipelineUpdatePending = true
             return
         }
