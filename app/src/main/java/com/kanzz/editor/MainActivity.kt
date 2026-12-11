@@ -13407,15 +13407,49 @@ class MainActivity : AppCompatActivity() {
         return array.toString()
     }
 
+    // Serialisasi eksplisit: hindari reflection agar penyimpanan aman di Android.
     private fun encodeColorGrading(grading: ColorGrading): JSONObject = JSONObject().apply {
-        ColorGrading::class.java.declaredFields
-            .filter { it.type == java.lang.Float.TYPE && !it.isSynthetic }
-            .forEach { field ->
-                // Field ColorGrading dapat bersifat private pada bytecode Kotlin.
-                // Buka akses secara eksplisit sebelum membaca nilainya.
-                field.isAccessible = true
-                put(field.name, field.getFloat(grading).toDouble())
-            }
+        put("exposure", grading.exposure.toDouble())
+        put("contrast", grading.contrast.toDouble())
+        put("highlights", grading.highlights.toDouble())
+        put("shadows", grading.shadows.toDouble())
+        put("whites", grading.whites.toDouble())
+        put("blacks", grading.blacks.toDouble())
+        put("temperature", grading.temperature.toDouble())
+        put("tint", grading.tint.toDouble())
+        put("vibrance", grading.vibrance.toDouble())
+        put("saturation", grading.saturation.toDouble())
+        put("texture", grading.texture.toDouble())
+        put("clarity", grading.clarity.toDouble())
+        put("dehaze", grading.dehaze.toDouble())
+        put("vignette", grading.vignette.toDouble())
+        put("grain", grading.grain.toDouble())
+        put("sharpening", grading.sharpening.toDouble())
+        put("noiseReduction", grading.noiseReduction.toDouble())
+        put("redHue", grading.redHue.toDouble())
+        put("redSaturation", grading.redSaturation.toDouble())
+        put("redLuminance", grading.redLuminance.toDouble())
+        put("orangeHue", grading.orangeHue.toDouble())
+        put("orangeSaturation", grading.orangeSaturation.toDouble())
+        put("orangeLuminance", grading.orangeLuminance.toDouble())
+        put("yellowHue", grading.yellowHue.toDouble())
+        put("yellowSaturation", grading.yellowSaturation.toDouble())
+        put("yellowLuminance", grading.yellowLuminance.toDouble())
+        put("greenHue", grading.greenHue.toDouble())
+        put("greenSaturation", grading.greenSaturation.toDouble())
+        put("greenLuminance", grading.greenLuminance.toDouble())
+        put("aquaHue", grading.aquaHue.toDouble())
+        put("aquaSaturation", grading.aquaSaturation.toDouble())
+        put("aquaLuminance", grading.aquaLuminance.toDouble())
+        put("blueHue", grading.blueHue.toDouble())
+        put("blueSaturation", grading.blueSaturation.toDouble())
+        put("blueLuminance", grading.blueLuminance.toDouble())
+        put("purpleHue", grading.purpleHue.toDouble())
+        put("purpleSaturation", grading.purpleSaturation.toDouble())
+        put("purpleLuminance", grading.purpleLuminance.toDouble())
+        put("magentaHue", grading.magentaHue.toDouble())
+        put("magentaSaturation", grading.magentaSaturation.toDouble())
+        put("magentaLuminance", grading.magentaLuminance.toDouble())
     }
 
     private fun decodeColorGrading(json: JSONObject): ColorGrading = ColorGrading().also { grading ->
