@@ -5540,10 +5540,19 @@ class MainActivity : AppCompatActivity() {
         // menggeser seluruh timeline sebelum seek ke titik edit selesai.
         isRefreshingEditedPreview = true
 
-        // Refresh hasil potong pada mode normal harus membatalkan seek scrub lama.
-        // Jika tidak, callback seek/settle dari playlist sebelumnya dapat datang
-        // setelah playlist baru siap dan membuat preview tertahan pada frame lama.
-        val normalRefresh = !dedicatedScrubProxyActive
+        // Refresh hasil edit selalu menjadi tanggung jawab Player utama.
+        // Jika Proxy sedang memegang PlayerView, lepaskan lebih dahulu sebelum
+        // playlist utama diganti. Jika tidak, Player utama bisa READY dan PLAY
+        // sementara PlayerView masih menampilkan output Scrub Player yang sudah pause.
+        val proxyWasActive = dedicatedScrubProxyActive
+        if (proxyWasActive) {
+            stopDedicatedScrubProxy()
+            recordPlaybackDiagnostic(
+                "EDIT_REFRESH_PROXY_HANDOFF generation=$generation restoredMainPlayer=true"
+            )
+        }
+        // Setelah handoff, refresh selalu membatalkan seluruh callback scrub lama.
+        val normalRefresh = true
         if (normalRefresh) {
             handler.removeCallbacks(scrubFinishRunnable)
             handler.removeCallbacks(scrubSeekRunnable)
