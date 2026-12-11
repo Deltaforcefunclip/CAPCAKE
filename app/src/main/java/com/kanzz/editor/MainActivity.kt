@@ -8114,7 +8114,7 @@ class MainActivity : AppCompatActivity() {
                     // Jangan memeriksa selectedVideoClipId di sini: ID video bisa masih tersimpan
                     // walaupun tidak ada clip yang sedang dipilih, sehingga sebelumnya panel
                     // grading video terbuka dan tidak pernah membuat layer.
-                    "Custom Filter" -> showAdjustmentLayerGrading()
+                    "Custom Filter" -> createCustomFilterLayer()
 
                     // Sesuaikan tetap dipakai oleh menu saat sebuah clip video benar-benar dipilih.
                     "Sesuaikan" -> {
@@ -8919,6 +8919,33 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildDreamyVideoEffects(amount: Float): List<androidx.media3.common.Effect> =
         if (amount > 0.001f) listOf(buildDreamyColorMatrix(amount)) else emptyList()
+
+    private fun createCustomFilterLayer() {
+        // Buat clip saja. Pengguna memilihnya secara manual sebelum membuka Atur.
+        pushUndoSnapshot()
+        val clip = EffectClip(
+            effectName = "Custom Filter",
+            startTimeMs = layerInsertionPositionMs(),
+            durationMs = 5000L,
+            colorGrading = ColorGrading()
+        )
+        effectClipManager.add(clip)
+
+        // Pastikan tidak ada clip yang otomatis terpilih setelah pembuatan.
+        selectedEffectClipId = null
+        selectedTextClipId = null
+        selectedAudioClipId = null
+        selectedOverlayVideoClipId = null
+        selectedVideoClipId = null
+        videoSelected = false
+        clearAudioTrackSelection()
+        activeLayerGroup = "EFFECT"
+        timeline.selectClip(null)
+        timeline.updateSelection(false)
+        refreshEffectTracks()
+        saveCurrentProject()
+        updateToolMenu()
+    }
 
     private fun showAdjustmentLayerGrading(existing: EffectClip? = null) {
         val isNewLayer = existing == null
