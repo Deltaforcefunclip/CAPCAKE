@@ -8109,12 +8109,15 @@ class MainActivity : AppCompatActivity() {
                     "MOVE" -> showMoveVideoToOverlayPopup()
 
                     "Sesuaikan" -> {
-                        videoClipManager.find(selectedVideoClipId)?.let { showVideoColorGrading(it) }
+                        val videoClip = videoClipManager.find(selectedVideoClipId)
+                        if (videoClip != null) showVideoColorGrading(videoClip)
+                        else showAdjustmentLayerGrading()
                     }
 
                     "Atur" -> {
                         effectClipManager.find(selectedEffectClipId)?.let { clip ->
-                            if (clip.effectName in setOf("Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar")) showEffectPanel()
+                            if (clip.effectName == "Sesuaikan") showAdjustmentLayerGrading(clip)
+                            else if (clip.effectName in setOf("Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar")) showEffectPanel()
                             else showMessage("Pengaturan ${clip.effectName} belum tersedia.")
                         }
                     }
@@ -8825,7 +8828,8 @@ class MainActivity : AppCompatActivity() {
         // Dengan begitu melewati awal/akhir Effect tidak memanggil setVideoEffects()
         // saat playback dan tidak mereset/menahan decoder.
         val supportedEffects = effectClipManager.clips.filter {
-            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar")
+            it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") ||
+                (it.effectName == "Sesuaikan" && it.colorGrading?.isDefault == false)
         }
         val supportedIds = supportedEffects.map { it.id }.toSet()
         effectPreviewStates.keys.retainAll(supportedIds)
@@ -8833,13 +8837,14 @@ class MainActivity : AppCompatActivity() {
         supportedEffects.forEach { clip ->
             val state = effectPreviewStates.getOrPut(clip.id) { DreamyPreviewState() }
             val isActive = position >= clip.startTimeMs && position < clip.endTimeMs &&
-                clip.intensity * clip.opacity > 0.001f
-            state.intensity = if (isActive) (clip.intensity * clip.opacity).coerceIn(0f, 1f) else 0f
+                (clip.effectName == "Sesuaikan" || clip.intensity * clip.opacity > 0.001f)
+            state.colorGrading = if (clip.effectName == "Sesuaikan" && isActive) clip.colorGrading ?: ColorGrading() else ColorGrading()
+            state.intensity = if (isActive && clip.effectName != "Sesuaikan") (clip.intensity * clip.opacity).coerceIn(0f, 1f) else 0f
             state.glowSpread = clip.glowSpread.coerceIn(0f, 1f)
             state.warmth = clip.warmth.coerceIn(0f, 1f)
             state.softFocus = clip.softFocus.coerceIn(0f, 1f)
             state.effectTimeSeconds = ((position - clip.startTimeMs).coerceAtLeast(0L) / 1000f)
-            state.effectMode = if (isActive) when (clip.effectName) {
+            state.effectMode = if (isActive && clip.effectName != "Sesuaikan") when (clip.effectName) {
                 "Black & White" -> 1f
                 "Cahaya Lembut" -> 2f
                 "Guncang" -> 3f
@@ -8905,6 +8910,24 @@ class MainActivity : AppCompatActivity() {
     private fun buildDreamyVideoEffects(amount: Float): List<androidx.media3.common.Effect> =
         if (amount > 0.001f) listOf(buildDreamyColorMatrix(amount)) else emptyList()
 
+    private fun showAdjustmentLayerGrading(existing: EffectClip? = null) {
+        val position = existing?.startTimeMs ?: layerInsertionPositionMs()
+        val target = existing ?: EffectClip(
+            effectName = "Sesuaikan",
+            startTimeMs = position,
+            durationMs = 5000L,
+            colorGrading = ColorGrading()
+        )
+        val previewClip = VideoClip(
+            sourceUri = "adjustment://layer",
+            sourceStartMs = 0L,
+            durationMs = target.durationMs.coerceAtLeast(1L),
+            sourceDurationMs = target.durationMs.coerceAtLeast(1L),
+            timelineStartMs = target.startTimeMs
+        )
+        showVideoColorGrading(previewClip, target)
+    }
+
     private fun showEffectPicker() {
         val options = listOf("Guncang", "Chrome Blur", "Jantung Bergetar", "Cahaya Lembut", "Black & White")
         var chosen = options.first()
@@ -8969,8 +8992,8 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Batal") { _, _ -> clip.opacity = originalOpacity; refreshEffectTracks() }
             .setPositiveButton("Simpan") { _, _ -> saveCurrentProject(); refreshEffectTracks() }.show()
     }
-    private fun showVideoColorGrading(clip: VideoClip) {
-        var working = clip.colorGrading
+    private fun showVideoColorGrading(clip: VideoClip, adjustmentTarget: EffectClip? = null) {
+        var working = adjustmentTarget?.colorGrading ?: clip.colorGrading
         var applyToAll = false
         var confirmed = false
         var activeCategory = "CAHAYA"
@@ -9370,18 +9393,27 @@ class MainActivity : AppCompatActivity() {
             renderCategory()
             refreshPreview()
         }
-        actionButton("FOR ALL", Color.LTGRAY, 0.9f) {
+        if (adjustmentTarget == null) actionButton("FOR ALL", Color.LTGRAY, 0.9f) {
             applyToAll = !applyToAll
             status.text = if (applyToAll) "Akan diterapkan ke semua klip saat CONFIRM." else ""
         }
         actionButton("CONFIRM", green, 1.2f) {
             pushUndoSnapshot()
-            if (applyToAll) videoClipManager.clips.forEach { it.colorGrading = working }
+            if (adjustmentTarget != null) {
+                adjustmentTarget.colorGrading = working
+                if (effectClipManager.clips.none { it.id == adjustmentTarget.id }) effectClipManager.add(adjustmentTarget)
+                selectedEffectClipId = adjustmentTarget.id
+                selectedVideoClipId = null
+                videoSelected = false
+                activeLayerGroup = "EFFECT"
+                refreshEffectTracks()
+            } else if (applyToAll) videoClipManager.clips.forEach { it.colorGrading = working }
             else clip.colorGrading = working
             liveColorGradingPreview = null
             confirmed = true
             saveCurrentProject()
             updateDreamyPreviewOverlay()
+            updateToolMenu()
             dialog.dismiss()
         }
         root.addView(actions)
@@ -13285,6 +13317,23 @@ class MainActivity : AppCompatActivity() {
         return array.toString()
     }
 
+    private fun encodeColorGrading(grading: ColorGrading): JSONObject = JSONObject().apply {
+        ColorGrading::class.java.declaredFields
+            .filter { it.type == java.lang.Float.TYPE }
+            .forEach { field -> put(field.name, field.getFloat(grading).toDouble()) }
+    }
+
+    private fun decodeColorGrading(json: JSONObject): ColorGrading = ColorGrading().also { grading ->
+        ColorGrading::class.java.declaredFields
+            .filter { it.type == java.lang.Float.TYPE }
+            .forEach { field ->
+                runCatching {
+                    field.isAccessible = true
+                    field.setFloat(grading, json.optDouble(field.name, 0.0).toFloat())
+                }
+            }
+    }
+
     private fun encodeEffectClips(): String {
         val array = JSONArray()
         effectClipManager.clips.forEach { clip ->
@@ -13294,6 +13343,7 @@ class MainActivity : AppCompatActivity() {
                 put("trackIndex", clip.trackIndex); put("opacity", clip.opacity.toDouble())
                 put("intensity", clip.intensity.toDouble()); put("glowSpread", clip.glowSpread.toDouble())
                 put("warmth", clip.warmth.toDouble()); put("softFocus", clip.softFocus.toDouble())
+                clip.colorGrading?.let { put("colorGrading", encodeColorGrading(it)) }
             })
         }
         return array.toString()
@@ -13318,7 +13368,8 @@ class MainActivity : AppCompatActivity() {
                     intensity = item.optDouble("intensity", 0.45).toFloat(),
                     glowSpread = item.optDouble("glowSpread", 0.35).toFloat(),
                     warmth = item.optDouble("warmth", 0.5).toFloat(),
-                    softFocus = item.optDouble("softFocus", 0.35).toFloat()
+                    softFocus = item.optDouble("softFocus", 0.35).toFloat(),
+                    colorGrading = item.optJSONObject("colorGrading")?.let { decodeColorGrading(it) }
                 ))
             }
             effectClipManager.compactLanes()
@@ -15523,6 +15574,19 @@ class MainActivity : AppCompatActivity() {
                                         )
                                     )
                                 }
+
+                                // Adjustment Layer memakai clock timeline global, sehingga tetap aktif
+                                // hanya pada rentang layer walau video utama terdiri dari banyak klip.
+                                effectClipManager.clips.filter { it.effectName == "Sesuaikan" }
+                                    .forEach { adjustment ->
+                                        val grade = adjustment.colorGrading ?: return@forEach
+                                        if (!grade.isDefault) add(DreamyGlEffect(
+                                            intensity = 0f, glowSpread = 0.35f, warmth = 0.5f,
+                                            colorGrading = grade,
+                                            startTimeUs = adjustment.startTimeMs * 1000L,
+                                            endTimeUs = adjustment.endTimeMs * 1000L
+                                        ))
+                                    }
 
                                 // Untuk GL-spliced source segment gunakan hasil pemetaan
                                 // planner. Timestamp lokal sudah dihitung terhadap source
