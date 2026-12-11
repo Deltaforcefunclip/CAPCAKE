@@ -7946,25 +7946,31 @@ class MainActivity : AppCompatActivity() {
         )
 
         val names = if (selectedEffectClipId != null) {
-            listOf("⚙" to "Atur", "◐" to "Opasitas", "✂" to "Potong", "▣" to "Duplikat", "⌫" to "Hapus")
+            listOf("⚙" to "Atur", "✂" to "Potong", "▣" to "Duplikat", "⌫" to "Hapus", "◐" to "Opasitas")
         } else if (selectedTextClipId != null) {
             listOf(
                 "✎" to "Edit Text", "Aa" to "Font", "▣" to "Salin",
-                "●" to "Warna", "▤" to "Gaya", "✂" to "Potong",
-                "✧" to "Animasi", "◐" to "Opasitas", "<A>" to "POSISI", "⌫" to "Hapus",
-                "P̲T̲" to "Preset Text"
+                "⌫" to "Hapus", "✂" to "Potong", "●" to "Warna",
+                "◐" to "Opasitas", "▤" to "Gaya", "✧" to "Animasi",
+                "<A>" to "POSISI", "P̲T̲" to "Preset Text"
             )
         } else if (selectedOverlayVideoClipId != null) {
-            listOf("♫" to "Volume", "◐" to "Opasitas", "◉" to "Warna", "🟩" to "Chroma Key", "▱" to if (overlayCropModeEnabled) "Selesai Crop" else "Crop", "✂" to "Potong", "✧" to "Animasi", "▣" to "Salin", "⌫" to "Hapus", "GS" to "GS")
+            listOf(
+                "♫" to "Volume", "✂" to "Potong",
+                "▱" to if (overlayCropModeEnabled) "Selesai Crop" else "Crop",
+                "⌫" to "Hapus", "◉" to "Warna", "✧" to "Animasi",
+                "▣" to "Salin", "◐" to "Opasitas",
+                "🟩" to "Chroma Key", "GS" to "GS"
+            )
         } else if (selectedAudioClipId != null) {
 
             listOf(
                 "♫" to "Volume",
-                "◷" to "Kecepatan",
                 "◒" to "PUDAR",
                 "▤" to "Duplikat",
+                "⌫" to "Hapus",
                 "✂" to "Pisah",
-                "⌫" to "Hapus"
+                "◷" to "Kecepatan"
             )
 
         } else if (videoSelected) {
@@ -7996,7 +8002,6 @@ class MainActivity : AppCompatActivity() {
                 "▧" to "Overlay",
                 "✧" to "Effect",
                 "▣" to "Rasio",
-                "CC" to "Subtitles",
                 "CC+" to "AUTO CAPTION",
                 "♫" to "Normalisasi",
                 "☆" to "Filter",
