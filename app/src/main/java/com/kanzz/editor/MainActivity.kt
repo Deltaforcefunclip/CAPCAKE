@@ -8005,7 +8005,7 @@ class MainActivity : AppCompatActivity() {
                 "CC+" to "AUTO CAPTION",
                 "♫" to "Normalisasi",
                 "☆" to "Filter",
-                "◉" to "Sesuaikan",
+                "◉" to "Custom Filter",
                 "☺" to "Sticker",
                 "▤" to "LAPISAN",
                 "🎞" to "Proxy FPS",
@@ -8108,9 +8108,16 @@ class MainActivity : AppCompatActivity() {
 
                     "MOVE" -> showMoveVideoToOverlayPopup()
 
+                    // Custom Filter pada main menu selalu membuat adjustment layer mandiri.
+                    // Jangan memeriksa selectedVideoClipId di sini: ID video bisa masih tersimpan
+                    // walaupun tidak ada clip yang sedang dipilih, sehingga sebelumnya panel
+                    // grading video terbuka dan tidak pernah membuat layer.
+                    "Custom Filter" -> showAdjustmentLayerGrading()
+
+                    // Sesuaikan tetap dipakai oleh menu saat sebuah clip video benar-benar dipilih.
                     "Sesuaikan" -> {
                         val videoClip = videoClipManager.find(selectedVideoClipId)
-                        if (videoClip != null) showVideoColorGrading(videoClip)
+                        if (videoSelected && videoClip != null) showVideoColorGrading(videoClip)
                         else showAdjustmentLayerGrading()
                     }
 
