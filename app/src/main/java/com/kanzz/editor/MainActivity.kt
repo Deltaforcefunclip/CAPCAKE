@@ -7914,8 +7914,9 @@ class MainActivity : AppCompatActivity() {
         // Menu hanya perlu dibangun ulang saat kelompok tombol benar-benar berubah.
         // Ketukan berulang pada klip/area kosong dan Play/Pause tidak boleh
         // menghapus lalu membuat ulang tombol yang sama.
+        val selectedEffectClip = effectClipManager.find(selectedEffectClipId)
         val menuSignature = when {
-            selectedEffectClipId != null -> "effect"
+            selectedEffectClip != null -> if (selectedEffectClip.colorGrading != null) "custom_filter" else "effect"
             selectedTextClipId != null -> "text"
             selectedOverlayVideoClipId != null -> "overlay:" + overlayCropModeEnabled
             selectedAudioClipId != null -> "audio"
@@ -7945,7 +7946,8 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(-1, dp(1))
         )
 
-        val names = if (selectedEffectClipId != null) {
+        val names = if (selectedEffectClip != null) {
+            // Custom Filter memakai kontrol clip layer yang sama dengan Effect.
             listOf("⚙" to "Atur", "✂" to "Potong", "▣" to "Duplikat", "⌫" to "Hapus", "◐" to "Opasitas")
         } else if (selectedTextClipId != null) {
             listOf(
@@ -8123,7 +8125,7 @@ class MainActivity : AppCompatActivity() {
 
                     "Atur" -> {
                         effectClipManager.find(selectedEffectClipId)?.let { clip ->
-                            if (clip.effectName == "Sesuaikan") showAdjustmentLayerGrading(clip)
+                            if (clip.colorGrading != null || clip.effectName == "Sesuaikan") showAdjustmentLayerGrading(clip)
                             else if (clip.effectName in setOf("Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar")) showEffectPanel()
                             else showMessage("Pengaturan ${clip.effectName} belum tersedia.")
                         }
@@ -8836,7 +8838,7 @@ class MainActivity : AppCompatActivity() {
         // saat playback dan tidak mereset/menahan decoder.
         val supportedEffects = effectClipManager.clips.filter {
             it.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") ||
-                (it.effectName == "Sesuaikan" && it.colorGrading?.isDefault == false)
+                ((it.colorGrading != null || it.effectName == "Sesuaikan") && it.colorGrading?.isDefault == false)
         }
         val supportedIds = supportedEffects.map { it.id }.toSet()
         effectPreviewStates.keys.retainAll(supportedIds)
@@ -8844,14 +8846,15 @@ class MainActivity : AppCompatActivity() {
         supportedEffects.forEach { clip ->
             val state = effectPreviewStates.getOrPut(clip.id) { DreamyPreviewState() }
             val isActive = position >= clip.startTimeMs && position < clip.endTimeMs &&
-                (clip.effectName == "Sesuaikan" || clip.intensity * clip.opacity > 0.001f)
-            state.colorGrading = if (clip.effectName == "Sesuaikan" && isActive) clip.colorGrading ?: ColorGrading() else ColorGrading()
-            state.intensity = if (isActive && clip.effectName != "Sesuaikan") (clip.intensity * clip.opacity).coerceIn(0f, 1f) else 0f
+                (clip.colorGrading != null || clip.effectName == "Sesuaikan" || clip.intensity * clip.opacity > 0.001f)
+            val isCustomFilter = clip.colorGrading != null || clip.effectName == "Sesuaikan"
+            state.colorGrading = if (isCustomFilter && isActive) clip.colorGrading ?: ColorGrading() else ColorGrading()
+            state.intensity = if (isActive && !isCustomFilter) (clip.intensity * clip.opacity).coerceIn(0f, 1f) else 0f
             state.glowSpread = clip.glowSpread.coerceIn(0f, 1f)
             state.warmth = clip.warmth.coerceIn(0f, 1f)
             state.softFocus = clip.softFocus.coerceIn(0f, 1f)
             state.effectTimeSeconds = ((position - clip.startTimeMs).coerceAtLeast(0L) / 1000f)
-            state.effectMode = if (isActive && clip.effectName != "Sesuaikan") when (clip.effectName) {
+            state.effectMode = if (isActive && !isCustomFilter) when (clip.effectName) {
                 "Black & White" -> 1f
                 "Cahaya Lembut" -> 2f
                 "Guncang" -> 3f
@@ -8921,21 +8924,25 @@ class MainActivity : AppCompatActivity() {
         val isNewLayer = existing == null
         val position = existing?.startTimeMs ?: layerInsertionPositionMs()
         val target = existing ?: EffectClip(
-            effectName = "Sesuaikan",
+            effectName = "Custom Filter",
             startTimeMs = position,
             durationMs = 5000L,
             colorGrading = ColorGrading()
         )
         // Pastikan layer sudah benar-benar terdaftar di timeline sebelum panel
         // grading dibuka. Saat CONFIRM, panel hanya memperbarui datanya.
-        if (isNewLayer) {
-            effectClipManager.add(target)
-            selectedEffectClipId = target.id
-            selectedVideoClipId = null
-            videoSelected = false
-            activeLayerGroup = "EFFECT"
-            refreshEffectTracks()
-        }
+        if (isNewLayer) effectClipManager.add(target)
+        // Pilih layer secara eksplisit sebelum membuka panel grading.
+        selectedEffectClipId = target.id
+        selectedTextClipId = null
+        selectedAudioClipId = null
+        selectedOverlayVideoClipId = null
+        selectedVideoClipId = null
+        videoSelected = false
+        clearAudioTrackSelection()
+        activeLayerGroup = "EFFECT"
+        refreshEffectTracks()
+        updateToolMenu()
         val previewClip = VideoClip(
             sourceUri = "adjustment://layer",
             sourceStartMs = 0L,
@@ -9425,8 +9432,12 @@ class MainActivity : AppCompatActivity() {
                 adjustmentTarget.colorGrading = working
                 if (effectClipManager.clips.none { it.id == adjustmentTarget.id }) effectClipManager.add(adjustmentTarget)
                 selectedEffectClipId = adjustmentTarget.id
+                selectedTextClipId = null
+                selectedAudioClipId = null
+                selectedOverlayVideoClipId = null
                 selectedVideoClipId = null
                 videoSelected = false
+                clearAudioTrackSelection()
                 activeLayerGroup = "EFFECT"
                 refreshEffectTracks()
             } else if (applyToAll) videoClipManager.clips.forEach { it.colorGrading = working }
@@ -14563,7 +14574,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(3), dp(3), dp(3), dp(3))
         }
 
-        val iconView: View = if (label == "Volume" || (label == "Sesuaikan" && videoSelected)) {
+        val iconView: View = if (label == "Volume" || ((label == "Sesuaikan" || label == "Custom Filter") && videoSelected)) {
             ImageView(this).apply {
                 setImageResource(
                     if (label == "Volume") R.drawable.ic_volume_speaker
@@ -15606,7 +15617,7 @@ class MainActivity : AppCompatActivity() {
 
                                 // Adjustment Layer memakai clock timeline global, sehingga tetap aktif
                                 // hanya pada rentang layer walau video utama terdiri dari banyak klip.
-                                effectClipManager.clips.filter { it.effectName == "Sesuaikan" }
+                                effectClipManager.clips.filter { it.colorGrading != null || it.effectName == "Sesuaikan" }
                                     .forEach { adjustment ->
                                         val grade = adjustment.colorGrading ?: return@forEach
                                         if (!grade.isDefault) add(DreamyGlEffect(
