@@ -187,7 +187,10 @@ class DreamyShaderProgram(
                 liveMode = effectMode.coerceIn(0f, 5f)
                 liveEffectTime = ((presentationTimeUs - startTimeUs).coerceAtLeast(0L) / 1_000_000f)
                 liveSoftFocus = softFocus.coerceIn(0f, 1f)
-                grade = colorGrading
+                // Color grading adjustment layer harus mengikuti rentang waktunya,
+                // sama seperti intensity/mode effect. Sebelumnya grade tetap dikirim
+                // ke shader walau active=false, sehingga filter bocor ke seluruh video.
+                grade = if (active) colorGrading else ColorGrading()
                 if (pullInEndUs > pullInStartUs && presentationTimeUs >= pullInStartUs && presentationTimeUs < pullInEndUs) {
                     val progress = ((presentationTimeUs - pullInStartUs).toFloat() / (pullInEndUs - pullInStartUs).toFloat()).coerceIn(0f, 1f)
                     val eased = progress * progress * (3f - 2f * progress)
