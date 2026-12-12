@@ -5114,7 +5114,10 @@ class MainActivity : AppCompatActivity() {
             clip.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") ||
                 clip.colorGrading != null || clip.effectName == "Sesuaikan"
         }
-        val proxySignature = "base=true;effects=" + proxyEffects.joinToString(",") { it.id }
+        val proxyRegularEffects = proxyEffects.filterNot(::isCustomFilterClip)
+        val proxyCustomSlots = customFilterPipelineSlotCount(proxyEffects)
+        val proxySignature = "base=true;effects=" +
+            proxyRegularEffects.joinToString(",") { it.id } + ";customSlots=" + proxyCustomSlots
         if (dedicatedScrubVisualPipelineSignature != proxySignature) {
             scrubPlayer.setVideoEffects(buildLivePreviewVideoEffects(true, proxyEffects))
             dedicatedScrubVisualPipelineSignature = proxySignature
@@ -8820,6 +8823,21 @@ class MainActivity : AppCompatActivity() {
     // mengganggu proses seek dan membuat decoder tertahan di BUFFERING.
     private var previewVisualPipelineUpdatePending = false
     private val effectPreviewStates = linkedMapOf<String, DreamyPreviewState>()
+    // Custom Filter yang tidak saling tumpang tindih berbagi satu GPU pass.
+    // Slot tambahan hanya diperlukan bila beberapa filter benar-benar overlap.
+    private val customFilterPreviewStates = mutableListOf<DreamyPreviewState>()
+
+    private fun customFilterPipelineSlotCount(clips: List<EffectClip>): Int {
+        val slotEnds = mutableListOf<Long>()
+        clips.filter(::isCustomFilterClip)
+            .sortedWith(compareBy<EffectClip> { it.startTimeMs }.thenBy { it.trackIndex })
+            .forEach { clip ->
+                val reusableSlot = slotEnds.indexOfFirst { it <= clip.startTimeMs }
+                if (reusableSlot >= 0) slotEnds[reusableSlot] = clip.endTimeMs
+                else slotEnds.add(clip.endTimeMs)
+            }
+        return slotEnds.size
+    }
 
     /**
      * Satu sumber waktu untuk semua efek visual preview.
@@ -8862,21 +8880,22 @@ class MainActivity : AppCompatActivity() {
             clip.effectName in setOf("Black & White", "Cahaya Lembut", "Guncang", "Chrome Blur", "Jantung Bergetar") ||
                 clip.colorGrading != null || clip.effectName == "Sesuaikan"
         }
-        val supportedIds = supportedEffects.map { it.id }.toSet()
+        val customFilters = supportedEffects.filter(::isCustomFilterClip)
+        val regularEffects = supportedEffects.filterNot(::isCustomFilterClip)
+        val supportedIds = regularEffects.map { it.id }.toSet()
         effectPreviewStates.keys.retainAll(supportedIds)
 
-        supportedEffects.forEach { clip ->
+        regularEffects.forEach { clip ->
             val state = effectPreviewStates.getOrPut(clip.id) { DreamyPreviewState() }
             val isActive = position >= clip.startTimeMs && position < clip.endTimeMs &&
-                (clip.colorGrading != null || clip.effectName == "Sesuaikan" || clip.intensity * clip.opacity > 0.001f)
-            val isCustomFilter = clip.colorGrading != null || clip.effectName == "Sesuaikan"
-            state.colorGrading = if (isCustomFilter && isActive) clip.colorGrading ?: ColorGrading() else ColorGrading()
-            state.intensity = if (isActive && !isCustomFilter) (clip.intensity * clip.opacity).coerceIn(0f, 1f) else 0f
+                clip.intensity * clip.opacity > 0.001f
+            state.colorGrading = ColorGrading()
+            state.intensity = if (isActive) (clip.intensity * clip.opacity).coerceIn(0f, 1f) else 0f
             state.glowSpread = clip.glowSpread.coerceIn(0f, 1f)
             state.warmth = clip.warmth.coerceIn(0f, 1f)
             state.softFocus = clip.softFocus.coerceIn(0f, 1f)
             state.effectTimeSeconds = ((position - clip.startTimeMs).coerceAtLeast(0L) / 1000f)
-            state.effectMode = if (isActive && !isCustomFilter) when (clip.effectName) {
+            state.effectMode = if (isActive) when (clip.effectName) {
                 "Black & White" -> 1f
                 "Cahaya Lembut" -> 2f
                 "Guncang" -> 3f
@@ -8886,11 +8905,31 @@ class MainActivity : AppCompatActivity() {
             } else 0f
         }
 
+        val customSlotCount = customFilterPipelineSlotCount(customFilters)
+        while (customFilterPreviewStates.size < customSlotCount) {
+            customFilterPreviewStates.add(DreamyPreviewState())
+        }
+        while (customFilterPreviewStates.size > customSlotCount) {
+            customFilterPreviewStates.removeAt(customFilterPreviewStates.lastIndex)
+        }
+        // Satu pass melayani semua filter berurutan. Filter yang overlap memakai
+        // slot berurutan sendiri agar hasil grading bertumpuk tetap dipertahankan.
+        val activeCustomFilters = customFilters.filter {
+            position >= it.startTimeMs && position < it.endTimeMs
+        }
+        customFilterPreviewStates.forEachIndexed { index, state ->
+            val activeClip = activeCustomFilters.getOrNull(index)
+            state.colorGrading = activeClip?.colorGrading ?: ColorGrading()
+            state.intensity = 0f
+            state.effectMode = 0f
+        }
+
         val baseShaderActive = gradeActive || transitionActive || zoomActive
-        // Base pass tetap tersedia selama ada klip Effect, sehingga perubahan
-        // grade/transition tidak mengubah susunan pass di tengah playback.
+        // Split pada filter berurutan tidak mengubah jumlah pass GPU.
         val includeBasePass = baseShaderActive || supportedEffects.isNotEmpty()
-        val signature = "base=" + includeBasePass + ";effects=" + supportedEffects.joinToString(",") { it.id }
+        val signature = "base=" + includeBasePass +
+            ";effects=" + regularEffects.joinToString(",") { it.id } +
+            ";customSlots=" + customSlotCount
         if (signature == previewVisualPipelineSignature) {
             previewVisualPipelineUpdatePending = false
             return
@@ -8914,7 +8953,13 @@ class MainActivity : AppCompatActivity() {
         includeBasePass: Boolean,
         supportedEffects: List<EffectClip>
     ): List<androidx.media3.common.Effect> {
-        val effects = ArrayList<androidx.media3.common.Effect>(supportedEffects.size + 1)
+        val customSlotCount = customFilterPipelineSlotCount(supportedEffects)
+        while (customFilterPreviewStates.size < customSlotCount) {
+            customFilterPreviewStates.add(DreamyPreviewState())
+        }
+        val effects = ArrayList<androidx.media3.common.Effect>(
+            supportedEffects.size + customSlotCount + 1
+        )
         if (includeBasePass) {
             effects.add(DreamyGlEffect(
                 intensity = 0f,
@@ -8923,14 +8968,29 @@ class MainActivity : AppCompatActivity() {
                 previewState = dreamyPreviewState
             ))
         }
+        var customPassesAdded = false
         supportedEffects.forEach { clip ->
-            val state = effectPreviewStates.getOrPut(clip.id) { DreamyPreviewState() }
-            effects.add(DreamyGlEffect(
-                intensity = 1f,
-                glowSpread = 0.35f,
-                warmth = 0.5f,
-                previewState = state
-            ))
+            if (isCustomFilterClip(clip)) {
+                if (!customPassesAdded) {
+                    customFilterPreviewStates.take(customSlotCount).forEach { state ->
+                        effects.add(DreamyGlEffect(
+                            intensity = 1f,
+                            glowSpread = 0.35f,
+                            warmth = 0.5f,
+                            previewState = state
+                        ))
+                    }
+                    customPassesAdded = true
+                }
+            } else {
+                val state = effectPreviewStates.getOrPut(clip.id) { DreamyPreviewState() }
+                effects.add(DreamyGlEffect(
+                    intensity = 1f,
+                    glowSpread = 0.35f,
+                    warmth = 0.5f,
+                    previewState = state
+                ))
+            }
         }
         return effects
     }
@@ -8952,7 +9012,7 @@ class MainActivity : AppCompatActivity() {
         if (amount > 0.001f) listOf(buildDreamyColorMatrix(amount)) else emptyList()
 
     private fun isCustomFilterClip(clip: EffectClip): Boolean =
-        clip.effectName == "Custom Filter" || clip.effectName == "Sesuaikan"
+        clip.effectName == "Custom Filter" || clip.effectName == "Sesuaikan" || clip.colorGrading != null
 
     private fun createCustomFilterLayer() {
         // Ikuti perilaku tombol Text: jika sudah ada Custom Filter,
@@ -13527,10 +13587,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun restoreEffectClips(json: String?) {
-        // Preview state hanya berlaku untuk project yang sedang dibuka.
-        // Paksa pipeline disusun ulang sekali setelah data project dipulihkan.
-        effectPreviewStates.clear()
-        previewVisualPipelineSignature = "PROJECT_RESET"
+        // Jangan paksa rebuild SurfaceProcessor saat undo/redo effect-only.
+        // updatePreviewVisualPipeline akan memperbarui uniform dan membandingkan
+        // struktur pass aktual setelah snapshot dipulihkan.
         previewVisualPipelineUpdatePending = false
         effectClipManager.clips.clear()
         if (json.isNullOrBlank()) return
@@ -14769,9 +14828,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun restoreTimelineSnapshot(snapshot: Triple<String, String, String>) {
+        // Undo/redo effect-only tidak boleh mengganti playlist video atau
+        // menyiapkan ulang decoder. Bandingkan state video/audio sebelum restore.
+        val previousVideoState = TimelineStateCodec.encodeVideo(videoClipManager)
+        val previousAudioState = TimelineStateCodec.encodeAudio(audioClipManager)
         TimelineStateCodec.restoreVideo(snapshot.first, videoClipManager)
         TimelineStateCodec.restoreAudio(snapshot.second, audioClipManager)
         restoreTextAndEffects(snapshot.third)
+        val videoChanged = previousVideoState != snapshot.first
+        val audioChanged = previousAudioState != snapshot.second
+
         selectedVideoClipId = videoClipManager.clips.firstOrNull()?.id
         selectedAudioClipId = null
         videoSelected = false
@@ -14779,12 +14845,25 @@ class MainActivity : AppCompatActivity() {
         refreshTextTracks()
         refreshEffectTracks()
         refreshOverlayVideoTracks()
+
+        val safePosition = timelineController.positionMs.coerceIn(0L, projectDurationMs())
+        timelineController.setDuration(projectDurationMs())
+        timelineController.setPosition(safePosition)
         if (::timeline.isInitialized) {
             timeline.selectClip(selectedVideoClipId)
             // setDuration mempertahankan tingkat zoom yang sedang dipakai.
-            timeline.setDuration(projectDurationMs(), timelineController.positionMs)
+            timeline.setDuration(projectDurationMs(), safePosition)
         }
-        refreshEditedPreview(timelineController.positionMs.coerceAtMost(projectDurationMs()))
+
+        if (videoChanged) {
+            refreshEditedPreview(safePosition)
+        } else {
+            // Filter/text/overlay/audio tidak mengubah sumber video utama.
+            // Hindari setMediaItems()+prepare() yang sebelumnya membuat preview
+            // berhenti sementara setiap kali undo/redo perubahan layer.
+            if (audioChanged) syncAudioPlayback()
+            updateTime()
+        }
         saveCurrentProject()
         updateToolMenu()
     }
