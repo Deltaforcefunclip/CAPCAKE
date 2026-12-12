@@ -8828,7 +8828,9 @@ class MainActivity : AppCompatActivity() {
     // Perubahan SurfaceProcessor ditunda saat scrub/BUFFERING agar tidak
     // mengganggu proses seek dan membuat decoder tertahan di BUFFERING.
     private var previewVisualPipelineUpdatePending = false
-    private val effectPreviewStates = linkedMapOf<String, DreamyPreviewState>()
+    // Satu state/pass untuk setiap lane Effect reguler. Clip berurutan dalam
+    // lane yang sama hanya mengganti uniform, bukan menambah SurfaceProcessor.
+    private val effectLanePreviewStates = linkedMapOf<Int, DreamyPreviewState>()
     // Custom Filter yang tidak saling tumpang tindih berbagi satu GPU pass.
     // Slot tambahan hanya diperlukan bila beberapa filter benar-benar overlap.
     private val customFilterPreviewStates = mutableListOf<DreamyPreviewState>()
@@ -8888,20 +8890,26 @@ class MainActivity : AppCompatActivity() {
         }
         val customFilters = supportedEffects.filter(::isCustomFilterClip)
         val regularEffects = supportedEffects.filterNot(::isCustomFilterClip)
-        val supportedIds = regularEffects.map { it.id }.toSet()
-        effectPreviewStates.keys.retainAll(supportedIds)
+        val regularLanes = regularEffects.map { it.trackIndex }.distinct().sorted()
+        effectLanePreviewStates.keys.retainAll(regularLanes.toSet())
 
-        regularEffects.forEach { clip ->
-            val state = effectPreviewStates.getOrPut(clip.id) { DreamyPreviewState() }
-            val isActive = position >= clip.startTimeMs && position < clip.endTimeMs &&
-                clip.intensity * clip.opacity > 0.001f
+        regularLanes.forEach { lane ->
+            val state = effectLanePreviewStates.getOrPut(lane) { DreamyPreviewState() }
+            // Dalam satu lane, clip tidak boleh overlap. Ambil satu clip aktif;
+            // saat playhead berada di jeda, pass tetap ada tetapi intensity nol.
+            val clip = regularEffects.lastOrNull {
+                it.trackIndex == lane && position >= it.startTimeMs && position < it.endTimeMs
+            }
+            val isActive = clip != null && clip.intensity * clip.opacity > 0.001f
             state.colorGrading = ColorGrading()
-            state.intensity = if (isActive) (clip.intensity * clip.opacity).coerceIn(0f, 1f) else 0f
-            state.glowSpread = clip.glowSpread.coerceIn(0f, 1f)
-            state.warmth = clip.warmth.coerceIn(0f, 1f)
-            state.softFocus = clip.softFocus.coerceIn(0f, 1f)
-            state.effectTimeSeconds = ((position - clip.startTimeMs).coerceAtLeast(0L) / 1000f)
-            state.effectMode = if (isActive) when (clip.effectName) {
+            state.intensity = if (isActive) (clip!!.intensity * clip.opacity).coerceIn(0f, 1f) else 0f
+            state.glowSpread = clip?.glowSpread?.coerceIn(0f, 1f) ?: 0.35f
+            state.warmth = clip?.warmth?.coerceIn(0f, 1f) ?: 0.5f
+            state.softFocus = clip?.softFocus?.coerceIn(0f, 1f) ?: 0.35f
+            state.effectTimeSeconds = if (clip != null) {
+                ((position - clip.startTimeMs).coerceAtLeast(0L) / 1000f)
+            } else 0f
+            state.effectMode = if (isActive) when (clip!!.effectName) {
                 "Black & White" -> 1f
                 "Cahaya Lembut" -> 2f
                 "Guncang" -> 3f
@@ -8933,8 +8941,10 @@ class MainActivity : AppCompatActivity() {
         val baseShaderActive = gradeActive || transitionActive || zoomActive
         // Split pada filter berurutan tidak mengubah jumlah pass GPU.
         val includeBasePass = baseShaderActive || supportedEffects.isNotEmpty()
+        // Signature hanya merepresentasikan topologi GPU. ID clip sengaja
+        // tidak dipakai: split/undo dalam lane yang sama tidak mengubah jumlah pass.
         val signature = "base=" + includeBasePass +
-            ";effects=" + regularEffects.joinToString(",") { it.id } +
+            ";effectLanes=" + regularLanes.joinToString(",") +
             ";customSlots=" + customSlotCount
         if (signature == previewVisualPipelineSignature) {
             previewVisualPipelineUpdatePending = false
@@ -8967,12 +8977,15 @@ class MainActivity : AppCompatActivity() {
         includeBasePass: Boolean,
         supportedEffects: List<EffectClip>
     ): List<androidx.media3.common.Effect> {
-        val customSlotCount = customFilterPipelineSlotCount(supportedEffects)
+        val customFilters = supportedEffects.filter(::isCustomFilterClip)
+        val regularEffects = supportedEffects.filterNot(::isCustomFilterClip)
+        val customSlotCount = customFilterPipelineSlotCount(customFilters)
+        val regularLanes = regularEffects.map { it.trackIndex }.distinct().sorted()
         while (customFilterPreviewStates.size < customSlotCount) {
             customFilterPreviewStates.add(DreamyPreviewState())
         }
         val effects = ArrayList<androidx.media3.common.Effect>(
-            supportedEffects.size + customSlotCount + 1
+            regularLanes.size + customSlotCount + 1
         )
         if (includeBasePass) {
             effects.add(DreamyGlEffect(
@@ -8982,22 +8995,21 @@ class MainActivity : AppCompatActivity() {
                 previewState = dreamyPreviewState
             ))
         }
-        var customPassesAdded = false
-        supportedEffects.forEach { clip ->
-            if (isCustomFilterClip(clip)) {
-                if (!customPassesAdded) {
-                    customFilterPreviewStates.take(customSlotCount).forEach { state ->
-                        effects.add(DreamyGlEffect(
-                            intensity = 1f,
-                            glowSpread = 0.35f,
-                            warmth = 0.5f,
-                            previewState = state
-                        ))
-                    }
-                    customPassesAdded = true
-                }
-            } else {
-                val state = effectPreviewStates.getOrPut(clip.id) { DreamyPreviewState() }
+        // Satu GPU pass per lane reguler, bukan per clip. Urutan lane
+        // dipertahankan agar susunan layer tetap konsisten.
+        regularLanes.forEach { lane ->
+            val state = effectLanePreviewStates.getOrPut(lane) { DreamyPreviewState() }
+            effects.add(DreamyGlEffect(
+                intensity = 1f,
+                glowSpread = 0.35f,
+                warmth = 0.5f,
+                previewState = state
+            ))
+        }
+        // Custom Filter tetap memakai slot interval tersendiri agar grading
+        // yang overlap tetap diproses berlapis seperti sebelumnya.
+        if (customSlotCount > 0) {
+            customFilterPreviewStates.take(customSlotCount).forEach { state ->
                 effects.add(DreamyGlEffect(
                     intensity = 1f,
                     glowSpread = 0.35f,
