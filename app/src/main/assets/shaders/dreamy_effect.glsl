@@ -76,24 +76,131 @@ vec3 hsvToRgb(vec3 c) {
     vec3 p = abs(fract(c.xxx + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
     return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);
 }
-void correctHueRange(inout vec3 hsv, float center, float hueShift, float satShift, float lumShift) {
-    float d = abs(fract(hsv.x - center + 0.5) - 0.5);
-    float mask = 1.0 - smoothstep(0.045, 0.115, d);
-    hsv.x = fract(hsv.x + hueShift * 0.005 * mask);
-    hsv.y = clamp(hsv.y + satShift * 0.01 * mask, 0.0, 1.0);
-    hsv.z = clamp(hsv.z + lumShift * 0.003 * mask, 0.0, 1.0);
+
+vec3 rgbToHsl(vec3 c) {
+    float maxC = max(c.r, max(c.g, c.b));
+    float minC = min(c.r, min(c.g, c.b));
+    float l = (maxC + minC) * 0.5;
+    float d = maxC - minC;
+    if (d < 0.00001) return vec3(0.0, 0.0, l);
+
+    float sum = maxC + minC;
+    float sat = l > 0.5 ? d / max(2.0 - sum, 0.00001)
+                        : d / max(sum, 0.00001);
+    float h;
+    if (maxC == c.r) {
+        h = (c.g - c.b) / d + (c.g < c.b ? 6.0 : 0.0);
+    } else if (maxC == c.g) {
+        h = (c.b - c.r) / d + 2.0;
+    } else {
+        h = (c.r - c.g) / d + 4.0;
+    }
+    return vec3(h / 6.0, sat, l);
 }
+
+float hslHueToRgb(float p, float q, float t) {
+    if (t < 0.0) t += 1.0;
+    if (t > 1.0) t -= 1.0;
+    if (t < 1.0 / 6.0) return p + (q - p) * 6.0 * t;
+    if (t < 1.0 / 2.0) return q;
+    if (t < 2.0 / 3.0) return p + (q - p) * (2.0 / 3.0 - t) * 6.0;
+    return p;
+}
+
+vec3 hslToRgb(vec3 hsl) {
+    float h = fract(hsl.x + 1.0);
+    float sat = clamp(hsl.y, 0.0, 1.0);
+    float light = clamp(hsl.z, 0.0, 1.0);
+    if (sat < 0.00001) return vec3(light);
+    float q = light < 0.5 ? light * (1.0 + sat)
+                          : light + sat - light * sat;
+    float p = 2.0 * light - q;
+    return vec3(
+        hslHueToRgb(p, q, h + 1.0 / 3.0),
+        hslHueToRgb(p, q, h),
+        hslHueToRgb(p, q, h - 1.0 / 3.0)
+    );
+}
+
+float circularHueDistance(float a, float b) {
+    float d = abs(a - b);
+    return min(d, 1.0 - d);
+}
+
+float selectiveHueWeight(float hue, float center, float radius) {
+    float d = circularHueDistance(hue, center);
+    if (d >= radius) return 0.0;
+    float t = clamp(d / radius, 0.0, 1.0);
+    // Raised-cosine feather: smooth edge with no hard transition between bands.
+    return 0.5 * (1.0 + cos(t * 3.14159265));
+}
+
 vec3 applyColorCorrection(vec3 color) {
-    vec3 hsv = rgbToHsv(color);
-    correctHueRange(hsv, 0.0000, uRedHue, uRedSaturation, uRedLuminance);
-    correctHueRange(hsv, 0.0833, uOrangeHue, uOrangeSaturation, uOrangeLuminance);
-    correctHueRange(hsv, 0.1667, uYellowHue, uYellowSaturation, uYellowLuminance);
-    correctHueRange(hsv, 0.3333, uGreenHue, uGreenSaturation, uGreenLuminance);
-    correctHueRange(hsv, 0.5000, uAquaHue, uAquaSaturation, uAquaLuminance);
-    correctHueRange(hsv, 0.6667, uBlueHue, uBlueSaturation, uBlueLuminance);
-    correctHueRange(hsv, 0.7778, uPurpleHue, uPurpleSaturation, uPurpleLuminance);
-    correctHueRange(hsv, 0.9167, uMagentaHue, uMagentaSaturation, uMagentaLuminance);
-    return hsvToRgb(hsv);
+    vec3 hsl = rgbToHsl(clamp(color, 0.0, 1.0));
+
+    // Protect near-neutral pixels from codec chroma noise and color speckles.
+    float satGate = smoothstep(0.03, 0.16, hsl.y);
+    if (satGate <= 0.001) return color;
+
+    float hueDelta = 0.0;
+    float satDelta = 0.0;
+    float lumDelta = 0.0;
+
+    // All masks are evaluated from the ORIGINAL hue. This avoids the old
+    // sequential in-place hue edits changing which later channel is selected.
+    float w;
+    w = selectiveHueWeight(hsl.x, 0.0000, 0.095);
+    hueDelta += uRedHue * 0.001667 * w;
+    satDelta += uRedSaturation * 0.01 * w;
+    lumDelta += uRedLuminance * 0.01 * w;
+
+    w = selectiveHueWeight(hsl.x, 0.0833, 0.085);
+    hueDelta += uOrangeHue * 0.001667 * w;
+    satDelta += uOrangeSaturation * 0.01 * w;
+    lumDelta += uOrangeLuminance * 0.01 * w;
+
+    w = selectiveHueWeight(hsl.x, 0.1667, 0.100);
+    hueDelta += uYellowHue * 0.001667 * w;
+    satDelta += uYellowSaturation * 0.01 * w;
+    lumDelta += uYellowLuminance * 0.01 * w;
+
+    w = selectiveHueWeight(hsl.x, 0.3333, 0.165);
+    hueDelta += uGreenHue * 0.001667 * w;
+    satDelta += uGreenSaturation * 0.01 * w;
+    lumDelta += uGreenLuminance * 0.01 * w;
+
+    w = selectiveHueWeight(hsl.x, 0.5000, 0.165);
+    hueDelta += uAquaHue * 0.001667 * w;
+    satDelta += uAquaSaturation * 0.01 * w;
+    lumDelta += uAquaLuminance * 0.01 * w;
+
+    w = selectiveHueWeight(hsl.x, 0.6667, 0.140);
+    hueDelta += uBlueHue * 0.001667 * w;
+    satDelta += uBlueSaturation * 0.01 * w;
+    lumDelta += uBlueLuminance * 0.01 * w;
+
+    w = selectiveHueWeight(hsl.x, 0.7778, 0.115);
+    hueDelta += uPurpleHue * 0.001667 * w;
+    satDelta += uPurpleSaturation * 0.01 * w;
+    lumDelta += uPurpleLuminance * 0.01 * w;
+
+    w = selectiveHueWeight(hsl.x, 0.9028, 0.110);
+    hueDelta += uMagentaHue * 0.001667 * w;
+    satDelta += uMagentaSaturation * 0.01 * w;
+    lumDelta += uMagentaLuminance * 0.01 * w;
+
+    hsl.x = fract(hsl.x + hueDelta * satGate + 1.0);
+    hsl.y = clamp(hsl.y * (1.0 + satDelta * satGate), 0.0, 1.0);
+
+    float lumFactor = lumDelta * 0.45 * satGate;
+    if (lumFactor >= 0.0) {
+        hsl.z += (1.0 - hsl.z) * lumFactor * hsl.z * 2.0;
+    } else {
+        hsl.z *= (1.0 + lumFactor);
+    }
+    hsl.z = clamp(hsl.z, 0.0, 1.0);
+
+    return clamp(hslToRgb(hsl), 0.0, 1.0);
 }
 
 // sRGB transfer functions: light controls are calculated in linear light,
