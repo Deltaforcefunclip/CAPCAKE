@@ -1635,6 +1635,12 @@ class MainActivity : AppCompatActivity() {
                         "IS_PLAYING value=$isPlaying playWhenReady=$playWhenReady state=$playbackState " +
                             "item=$currentMediaItemIndex position=${currentPosition}ms"
                     )
+                    // Terapkan perubahan pipeline yang tertunda hanya setelah
+                    // playback benar-benar berhenti dan decoder kembali READY.
+                    if (!isPlaying && !playWhenReady && playbackState == Player.STATE_READY &&
+                        previewVisualPipelineUpdatePending && !isTimelineScrubbing) {
+                        handler.post { updatePreviewVisualPipeline() }
+                    }
                 }
 
                 override fun onPositionDiscontinuity(
@@ -8934,9 +8940,17 @@ class MainActivity : AppCompatActivity() {
             previewVisualPipelineUpdatePending = false
             return
         }
-        // Perubahan struktur pass hanya dilakukan saat player siap dan tidak sedang scrub.
-        if (isTimelineScrubbing || player.playbackState != Player.STATE_READY) {
+        // Jangan mengganti SurfaceProcessor ketika decoder sedang berjalan atau
+        // sudah diberi perintah play. setVideoEffects dapat mereset jalur frame
+        // Media3 dan menyebabkan preview macet setelah split/undo.
+        // Simpan perubahan struktur; listener playback akan menerapkannya setelah pause.
+        if (isTimelineScrubbing || player.playbackState != Player.STATE_READY ||
+            player.isPlaying || player.playWhenReady) {
             previewVisualPipelineUpdatePending = true
+            recordPlaybackDiagnostic(
+                "VISUAL_PIPELINE_DEFERRED playing=${player.isPlaying} " +
+                    "playWhenReady=${player.playWhenReady} state=${player.playbackState}"
+            )
             return
         }
 
