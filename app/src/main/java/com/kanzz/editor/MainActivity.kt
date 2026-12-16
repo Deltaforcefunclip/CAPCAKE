@@ -80,6 +80,7 @@ import java.io.File
 import java.util.Locale
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import kotlin.math.roundToLong
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -768,6 +769,8 @@ class MainActivity : AppCompatActivity() {
     private var proxyAutoResumeRunnable: Runnable? = null
     private var proxyAutoPaused = false
     private val proxyAutoIdleDelayMs = 600L
+    // FPS sumber dibaca sekali per URI; frame-step tidak boleh menebak 30 FPS untuk semua video.
+    private val frameStepFpsCache = HashMap<String, Double>()
 
     private fun scheduleAutomaticScrubProxyResume(reason: String) {
         if (!proxyGenerationIsAutomatic && !proxyAutoPaused) return
@@ -854,6 +857,9 @@ class MainActivity : AppCompatActivity() {
     private var dedicatedScrubExpectedFramePositionMs = -1L
     // PTS yang diharapkan dari decoder player utama (koordinat lokal MediaItem).
     private var normalScrubExpectedFramePositionMs = -1L
+    // Frame-step memakai decoder proxy khusus agar seek sumber asli tidak menghambat scrubbing.
+    private var frameStepPreviewActive = false
+    private var frameStepDirection = 1
 
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
     private val scrubSeekWatchdogRunnable: Runnable = Runnable {
@@ -3406,6 +3412,10 @@ class MainActivity : AppCompatActivity() {
             updateTime()
         }
 
+        // Ketuk mempertahankan fungsi seek ±1 menit; tekan-tahan melakukan frame-step.
+        bindMinuteFrameStepButton(backButton, -1)
+        bindMinuteFrameStepButton(forwardButton, 1)
+
         val redoButton = button("↷").apply {
             textSize = 27f
             setPadding(dp(12), dp(5), dp(12), dp(5))
@@ -4943,6 +4953,171 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Klip timeline yang sedang berada di bawah posisi playback aktif. */
+    /**
+     * Ketuk singkat menjalankan listener klik asli. Tekan-tahan memulai frame-step
+     * berulang; semua callback dibatalkan saat jari dilepas atau sentuhan dibatalkan.
+     */
+    private fun bindMinuteFrameStepButton(button: View, direction: Int) {
+        var holding = false
+        var stepPositionMs = 0L
+        val repeatStep = object : Runnable {
+            override fun run() {
+                if (!holding || !frameStepPreviewActive) return
+                stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
+                handler.postDelayed(this, 120L)
+            }
+        }
+        val longPressStart = Runnable {
+            holding = true
+            stepPositionMs = timelineController.positionMs.coerceIn(0L, projectDurationMs())
+            player.pause()
+            pauseAutomaticScrubProxy("frame-step-hold")
+            // Batalkan hanya antrean scrub lama; jangan mengubah seek mode decoder utama.
+            handler.removeCallbacks(scrubFinishRunnable)
+            handler.removeCallbacks(scrubSeekRunnable)
+            handler.removeCallbacks(scrubSettleRunnable)
+            handler.removeCallbacks(scrubSeekWatchdogRunnable)
+            scrubSeekScheduled = false
+            scrubSeekInFlight = false
+            scrubFinishing = false
+            isTimelineScrubbing = false
+            frameStepPreviewActive = true
+            frameStepDirection = direction
+            // Gunakan decoder proxy yang sama dengan scrubbing normal.
+            // Player utama tetap pause dan tidak menerima rentetan seek frame-step.
+            if (!dedicatedScrubProxyActive) startDedicatedScrubProxy(stepPositionMs)
+            if (dedicatedScrubProxyActive) {
+                dedicatedScrubPlayer?.setSeekParameters(SeekParameters(50_000L, 50_000L))
+            }
+            recordPlaybackDiagnostic(
+                "FRAME_STEP_HOLD_START direction=$direction position=${stepPositionMs}ms " +
+                    "proxy=$dedicatedScrubProxyActive mode=LATEST_SEEK_PROXY"
+            )
+            stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
+            handler.postDelayed(repeatStep, 120L)
+        }
+        button.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    holding = false
+                    handler.removeCallbacks(longPressStart)
+                    handler.removeCallbacks(repeatStep)
+                    handler.postDelayed(longPressStart, 350L)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(longPressStart)
+                    if (holding) {
+                        holding = false
+                        handler.removeCallbacks(repeatStep)
+                        frameStepPreviewActive = false
+                        recordPlaybackDiagnostic("FRAME_STEP_HOLD_END direction=$direction")
+                        // Kembalikan tampilan ke player utama pada posisi terakhir, satu kali saja.
+                        val finalPosition = timelineController.positionMs
+                        stopDedicatedScrubProxy()
+                        player.setSeekParameters(SeekParameters.EXACT)
+                        seekTimelinePosition(finalPosition)
+                        scheduleAutomaticScrubProxyResume("frame-step-release")
+                    } else {
+                        view.performClick()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    val wasHolding = holding
+                    holding = false
+                    handler.removeCallbacks(longPressStart)
+                    handler.removeCallbacks(repeatStep)
+                    if (wasHolding) {
+                        frameStepPreviewActive = false
+                        val finalPosition = timelineController.positionMs
+                        stopDedicatedScrubProxy()
+                        player.setSeekParameters(SeekParameters.EXACT)
+                        seekTimelinePosition(finalPosition)
+                        recordPlaybackDiagnostic("FRAME_STEP_HOLD_CANCEL direction=$direction")
+                        scheduleAutomaticScrubProxyResume("frame-step-cancel")
+                    }
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+
+    /** FPS sumber asli, di-cache agar pembacaan metadata hanya terjadi sekali per file. */
+    private fun frameStepSourceFps(clip: VideoClip): Double {
+        if (clip.isImage) return 30.0
+        return frameStepFpsCache.getOrPut(clip.sourceUri) {
+            val fps = runCatching {
+                inspectExportSource(clip.sourceUri)?.frameRate?.toDouble() ?: 0.0
+            }.getOrDefault(0.0)
+            if (fps in 1.0..240.0) fps else 30.0
+        }
+    }
+
+    /**
+     * Melangkah berdasarkan indeks frame sumber, bukan menambah 33ms secara buta.
+     * Source start dan speed diperhitungkan sehingga trim/speed klip tetap akurat.
+     */
+    private fun stepTimelineFrame(positionMs: Long, direction: Int): Long {
+        val clips = videoClipManager.clips
+        if (clips.isEmpty()) {
+            val frameDurationMs = (1000.0 / 30.0).roundToLong().coerceAtLeast(1L)
+            val target = (positionMs + frameDurationMs * direction)
+                .coerceIn(0L, projectDurationMs())
+            seekTimelinePosition(target)
+            updateTime()
+            return target
+        }
+
+        val position = positionMs.coerceIn(0L, videoClipManager.durationMs)
+        val clipIndex = clips.indexOfFirst {
+            position >= it.timelineStartMs && position < it.timelineEndMs
+        }.let { if (it < 0) clips.lastIndex else it }
+        val clip = clips[clipIndex]
+        val fps = frameStepSourceFps(clip)
+        val speed = clip.speed.coerceIn(0.25f, 4f).toDouble()
+        val sourcePositionMs = clip.sourceStartMs +
+            ((position - clip.timelineStartMs).coerceAtLeast(0L) * speed).toLong()
+        val currentFrameIndex = (sourcePositionMs * fps / 1000.0).roundToLong()
+        val nextFrameIndex = (currentFrameIndex + direction).coerceAtLeast(0L)
+        val nextSourcePositionMs = (nextFrameIndex * 1000.0 / fps).roundToLong()
+        var target = clip.timelineStartMs +
+            ((nextSourcePositionMs - clip.sourceStartMs).toDouble() / speed).roundToLong()
+
+        if (direction < 0 && target >= position && position > clip.timelineStartMs) {
+            val frameTimelineMs = (1000.0 / fps / speed).roundToLong().coerceAtLeast(1L)
+            target = (position - frameTimelineMs).coerceAtLeast(clip.timelineStartMs)
+        }
+
+        if (direction < 0 && target < clip.timelineStartMs && clipIndex > 0) {
+            val previous = clips[clipIndex - 1]
+            val previousFps = frameStepSourceFps(previous)
+            val previousSpeed = previous.speed.coerceIn(0.25f, 4f).toDouble()
+            val previousSourceEnd = previous.sourceStartMs + previous.durationMs
+            val previousLastFrame = kotlin.math.floor(previousSourceEnd * previousFps / 1000.0)
+                .toLong().coerceAtLeast(0L)
+            val previousFrameSourceMs = (previousLastFrame * 1000.0 / previousFps).roundToLong()
+            target = previous.timelineStartMs +
+                ((previousFrameSourceMs - previous.sourceStartMs).coerceAtLeast(0L) /
+                    previousSpeed).roundToLong()
+        } else if (direction > 0 && target >= clip.timelineEndMs && clipIndex < clips.lastIndex) {
+            target = clips[clipIndex + 1].timelineStartMs
+        }
+
+        target = target.coerceIn(0L, videoClipManager.durationMs)
+        timelineController.setPosition(target)
+        pendingScrubPositionMs = target
+        if (frameStepPreviewActive) {
+            recordPlaybackDiagnostic(
+                "FRAME_STEP_SEEK target=${target}ms proxy=$dedicatedScrubProxyActive"
+            )
+        }
+        seekTimelinePosition(target)
+        updateTime()
+        return target
+    }
+
     private fun activeVideoClip(): VideoClip? {
         val group = playbackGroups.getOrNull(player.currentMediaItemIndex) ?: return null
         if (group.usesProxy) return group.clips.firstOrNull()
