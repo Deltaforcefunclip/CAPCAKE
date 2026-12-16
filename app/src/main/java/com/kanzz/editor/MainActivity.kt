@@ -861,6 +861,13 @@ class MainActivity : AppCompatActivity() {
     private var frameStepPreviewActive = false
     private var frameStepWaitingForFrame = false
     private var frameStepDirection = 1
+    private val frameStepFrameWatchdog = Runnable {
+        if (frameStepPreviewActive && frameStepWaitingForFrame) {
+            frameStepWaitingForFrame = false
+            recordPlaybackDiagnostic("FRAME_STEP_FRAME_TIMEOUT target=${timelineController.positionMs}ms")
+            stepTimelineFrame(timelineController.positionMs, frameStepDirection)
+        }
+    }
 
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
     private val scrubSeekWatchdogRunnable: Runnable = Runnable {
@@ -914,10 +921,11 @@ class MainActivity : AppCompatActivity() {
             if (frameStepPreviewActive && frameStepWaitingForFrame) {
                 val expectedMs = normalScrubExpectedFramePositionMs
                 val frameMs = presentationTimeUs / 1000L
-                if (expectedMs >= 0L && kotlin.math.abs(frameMs - expectedMs) <= 100L) {
+                if (expectedMs >= 0L && kotlin.math.abs(frameMs - expectedMs) <= 20L) {
                     handler.post {
                         if (frameStepPreviewActive && frameStepWaitingForFrame) {
                             frameStepWaitingForFrame = false
+                            handler.removeCallbacks(frameStepFrameWatchdog)
                             recordPlaybackDiagnostic(
                                 "FRAME_STEP_FRAME_RENDERED pts=${frameMs}ms expected=${expectedMs}ms"
                             )
@@ -5017,14 +5025,7 @@ class MainActivity : AppCompatActivity() {
                     "proxyStopped=true mode=WAIT_RENDERED_FRAME"
             )
             stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
-            // Fallback satu kali bila renderer tidak memberi metadata frame.
-            handler.postDelayed({
-                if (frameStepPreviewActive && frameStepWaitingForFrame) {
-                    frameStepWaitingForFrame = false
-                    recordPlaybackDiagnostic("FRAME_STEP_FRAME_TIMEOUT target=${timelineController.positionMs}ms")
-                    stepPositionMs = stepTimelineFrame(timelineController.positionMs, direction)
-                }
-            }, 650L)
+
         }
 
         button.setOnTouchListener { view, event ->
@@ -5043,6 +5044,7 @@ class MainActivity : AppCompatActivity() {
                         handler.removeCallbacks(repeatStep)
                         frameStepPreviewActive = false
                         frameStepWaitingForFrame = false
+                        handler.removeCallbacks(frameStepFrameWatchdog)
                         normalScrubExpectedFramePositionMs = -1L
                         recordPlaybackDiagnostic("FRAME_STEP_HOLD_END direction=$direction")
                         // Pertahankan frame terakhir; jangan memaksa seek tambahan saat release.
@@ -5060,6 +5062,7 @@ class MainActivity : AppCompatActivity() {
                     if (wasHolding) {
                         frameStepPreviewActive = false
                         frameStepWaitingForFrame = false
+                        handler.removeCallbacks(frameStepFrameWatchdog)
                         normalScrubExpectedFramePositionMs = -1L
                         recordPlaybackDiagnostic("FRAME_STEP_HOLD_CANCEL direction=$direction")
                         scheduleAutomaticScrubProxyResume("frame-step-cancel")
@@ -5140,6 +5143,8 @@ class MainActivity : AppCompatActivity() {
             // baru dijalankan setelah metadata frame ini diterima renderer.
             normalScrubExpectedFramePositionMs = expectedMainPlayerFramePositionMs(target)
             frameStepWaitingForFrame = true
+            handler.removeCallbacks(frameStepFrameWatchdog)
+            handler.postDelayed(frameStepFrameWatchdog, 650L)
             recordPlaybackDiagnostic(
                 "FRAME_STEP_SEEK target=${target}ms expected=${normalScrubExpectedFramePositionMs}ms"
             )
