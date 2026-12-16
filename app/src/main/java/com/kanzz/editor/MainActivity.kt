@@ -769,6 +769,8 @@ class MainActivity : AppCompatActivity() {
     private var proxyAutoResumeRunnable: Runnable? = null
     private var proxyAutoPaused = false
     private val proxyAutoIdleDelayMs = 600L
+    // FPS sumber dibaca sekali per URI; frame-step tidak boleh menebak 30 FPS untuk semua video.
+    private val frameStepFpsCache = HashMap<String, Double>()
 
     private fun scheduleAutomaticScrubProxyResume(reason: String) {
         if (!proxyGenerationIsAutomatic && !proxyAutoPaused) return
@@ -4966,11 +4968,20 @@ class MainActivity : AppCompatActivity() {
 
         val longPressStart = Runnable {
             holding = true
+            // Ambil posisi terakhir sebelum sesi proxy/seek lama dibersihkan.
+            stepPositionMs = currentTimelinePosition().coerceIn(0L, projectDurationMs())
             player.pause()
-            // Jangan encoding proxy bersamaan dengan seek frame berulang.
+            // Frame-step memakai decoder utama dan seek presisi, bukan proxy yang
+            // dapat berpindah chunk/menampilkan frame tertinggal di tengah tahan.
             pauseAutomaticScrubProxy("frame-step-hold")
-            recordPlaybackDiagnostic("FRAME_STEP_HOLD_START direction=$direction")
-            stepPositionMs = currentTimelinePosition()
+            if (isTimelineScrubbing || scrubFinishing || scrubSeekScheduled || scrubSeekInFlight) {
+                cancelPendingScrubSessionForPlayback(stepPositionMs)
+            }
+            stopDedicatedScrubProxy()
+            player.setSeekParameters(SeekParameters.EXACT)
+            recordPlaybackDiagnostic(
+                "FRAME_STEP_HOLD_START direction=$direction position=${stepPositionMs}ms proxyStopped=true"
+            )
             stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
             handler.postDelayed(repeatStep, 140L)
         }
@@ -5013,7 +5024,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Melangkah satu frame pada timeline; fallback 30 FPS bila metadata FPS tak tersedia. */
+    /** FPS sumber asli, di-cache agar pembacaan metadata hanya terjadi sekali per file. */
+    private fun frameStepSourceFps(clip: VideoClip): Double {
+        if (clip.isImage) return 30.0
+        return frameStepFpsCache.getOrPut(clip.sourceUri) {
+            val fps = runCatching {
+                inspectExportSource(clip.sourceUri)?.frameRate?.toDouble() ?: 0.0
+            }.getOrDefault(0.0)
+            if (fps in 1.0..240.0) fps else 30.0
+        }
+    }
+
+    /**
+     * Melangkah berdasarkan indeks frame sumber, bukan menambah 33ms secara buta.
+     * Source start dan speed diperhitungkan sehingga trim/speed klip tetap akurat.
+     */
     private fun stepTimelineFrame(positionMs: Long, direction: Int): Long {
         val clips = videoClipManager.clips
         if (clips.isEmpty()) {
@@ -5026,33 +5051,43 @@ class MainActivity : AppCompatActivity() {
         }
 
         val position = positionMs.coerceIn(0L, videoClipManager.durationMs)
-        val clipIndex = clips.indexOfFirst { position < it.timelineEndMs }
-            .let { if (it < 0) clips.lastIndex else it }
+        val clipIndex = clips.indexOfFirst {
+            position >= it.timelineStartMs && position < it.timelineEndMs
+        }.let { if (it < 0) clips.lastIndex else it }
         val clip = clips[clipIndex]
-        // Metadata FPS dapat berbeda antar sumber; gunakan 30 sebagai fallback stabil.
-        val fps = 30.0
+        val fps = frameStepSourceFps(clip)
         val speed = clip.speed.coerceIn(0.25f, 4f).toDouble()
-        val frameDurationMs = 1000.0 / fps / speed
-        val relativeMs = (position - clip.timelineStartMs).coerceAtLeast(0L)
-        val frameIndex = (relativeMs / frameDurationMs).roundToLong().coerceAtLeast(0L)
-        val nextFrameIndex = (frameIndex + direction).coerceAtLeast(0L)
-        var target = clip.timelineStartMs + (nextFrameIndex * frameDurationMs).roundToLong()
+        val sourcePositionMs = clip.sourceStartMs +
+            ((position - clip.timelineStartMs).coerceAtLeast(0L) * speed).toLong()
+        val currentFrameIndex = (sourcePositionMs * fps / 1000.0).roundToLong()
+        val nextFrameIndex = (currentFrameIndex + direction).coerceAtLeast(0L)
+        val nextSourcePositionMs = (nextFrameIndex * 1000.0 / fps).roundToLong()
+        var target = clip.timelineStartMs +
+            ((nextSourcePositionMs - clip.sourceStartMs).toDouble() / speed).roundToLong()
 
         if (direction < 0 && target >= position && position > clip.timelineStartMs) {
-            target = (position - frameDurationMs.roundToLong()).coerceAtLeast(clip.timelineStartMs)
+            val frameTimelineMs = (1000.0 / fps / speed).roundToLong().coerceAtLeast(1L)
+            target = (position - frameTimelineMs).coerceAtLeast(clip.timelineStartMs)
         }
 
-        if (direction < 0 && target <= clip.timelineStartMs && clipIndex > 0) {
+        if (direction < 0 && target < clip.timelineStartMs && clipIndex > 0) {
             val previous = clips[clipIndex - 1]
-            val previousFrameMs = 1000.0 / fps /
-                previous.speed.coerceIn(0.25f, 4f).toDouble()
-            target = (previous.timelineEndMs - previousFrameMs.roundToLong())
-                .coerceAtLeast(previous.timelineStartMs)
+            val previousFps = frameStepSourceFps(previous)
+            val previousSpeed = previous.speed.coerceIn(0.25f, 4f).toDouble()
+            val previousSourceEnd = previous.sourceStartMs + previous.durationMs
+            val previousLastFrame = kotlin.math.floor(previousSourceEnd * previousFps / 1000.0)
+                .toLong().coerceAtLeast(0L)
+            val previousFrameSourceMs = (previousLastFrame * 1000.0 / previousFps).roundToLong()
+            target = previous.timelineStartMs +
+                ((previousFrameSourceMs - previous.sourceStartMs).coerceAtLeast(0L) /
+                    previousSpeed).roundToLong()
         } else if (direction > 0 && target >= clip.timelineEndMs && clipIndex < clips.lastIndex) {
             target = clips[clipIndex + 1].timelineStartMs
         }
 
         target = target.coerceIn(0L, videoClipManager.durationMs)
+        timelineController.setPosition(target)
+        pendingScrubPositionMs = target
         seekTimelinePosition(target)
         updateTime()
         return target
