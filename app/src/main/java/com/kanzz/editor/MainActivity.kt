@@ -860,6 +860,8 @@ class MainActivity : AppCompatActivity() {
     // Frame-step memakai decoder proxy khusus agar seek sumber asli tidak menghambat scrubbing.
     private var frameStepPreviewActive = false
     private var frameStepDirection = 1
+    // Decoder/cache frame-step berdiri sendiri; jalur scrub normal tidak disentuh.
+    private var frameStepReader: FrameStepReader? = null
 
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
     private val scrubSeekWatchdogRunnable: Runnable = Runnable {
@@ -4983,15 +4985,17 @@ class MainActivity : AppCompatActivity() {
             isTimelineScrubbing = false
             frameStepPreviewActive = true
             frameStepDirection = direction
-            // Gunakan decoder proxy yang sama dengan scrubbing normal.
-            // Player utama tetap pause dan tidak menerima rentetan seek frame-step.
-            if (!dedicatedScrubProxyActive) startDedicatedScrubProxy(stepPositionMs)
-            if (dedicatedScrubProxyActive) {
-                dedicatedScrubPlayer?.setSeekParameters(SeekParameters(50_000L, 50_000L))
+            // Lepaskan decoder scrub dari PlayerView. Frame-step memakai reader
+            // mandiri dan ImageView cache; tidak mengirim seek berulang ke ExoPlayer.
+            if (dedicatedScrubProxyActive) stopDedicatedScrubProxy()
+            frameStepReader = frameStepReader ?: FrameStepReader()
+            scrubPreviewImageView?.apply {
+                setImageDrawable(null)
+                visibility = View.GONE
             }
             recordPlaybackDiagnostic(
                 "FRAME_STEP_HOLD_START direction=$direction position=${stepPositionMs}ms " +
-                    "proxy=$dedicatedScrubProxyActive mode=LATEST_SEEK_PROXY"
+                    "mode=ISOLATED_READER_LATEST_WINS"
             )
             stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
             handler.postDelayed(repeatStep, 120L)
@@ -5113,9 +5117,56 @@ class MainActivity : AppCompatActivity() {
                 "FRAME_STEP_SEEK target=${target}ms proxy=$dedicatedScrubProxyActive"
             )
         }
-        seekTimelinePosition(target)
+        if (frameStepPreviewActive) requestFrameStepPreview(target, direction)
+        else seekTimelinePosition(target)
         updateTime()
         return target
+    }
+
+    /** Render frame-step melalui proxy terpisah dan cache; tidak melakukan seek ExoPlayer. */
+    private fun requestFrameStepPreview(positionMs: Long, direction: Int) {
+        val imageView = scrubPreviewImageView ?: return
+        val clip = videoClipManager.clips.firstOrNull {
+            positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs && !it.isImage
+        } ?: run {
+            frameStepReader?.cancelPending()
+            imageView.setImageDrawable(null)
+            imageView.visibility = View.GONE
+            return
+        }
+        val chunk = scrubProxyChunkAt(clip, positionMs)
+        val proxy = previewProxyFile(chunk, 540, 30)
+        if (!proxy.isFile || proxy.length() < 1024L) {
+            recordPlaybackDiagnostic(
+                "FRAME_STEP_PROXY_MISSING clip=${clip.id.take(8)} fallback=MAIN_SEEK"
+            )
+            seekTimelinePosition(positionMs)
+            return
+        }
+        val localMs = scrubProxyChunkLocalPositionMs(clip, positionMs)
+        val requestId = ++scrubPreviewRequestId
+        frameStepReader = frameStepReader ?: FrameStepReader()
+        frameStepReader?.request(
+            proxyFile = proxy,
+            timeMs = localMs,
+            fps = 30.0,
+            direction = direction
+        ) { bitmap ->
+            if (!frameStepPreviewActive || requestId != scrubPreviewRequestId || isDestroyed) return@request
+            if (bitmap == null) {
+                recordPlaybackDiagnostic(
+                    "FRAME_STEP_DECODE_MISS clip=${clip.id.take(8)} local=${localMs}ms"
+                )
+                return@request
+            }
+            imageView.setImageBitmap(bitmap)
+            imageView.visibility = View.VISIBLE
+            applyPreviewTransform()
+            recordPlaybackDiagnostic(
+                "FRAME_STEP_FRAME clip=${clip.id.take(8)} local=${localMs}ms " +
+                    "size=${bitmap.width}x${bitmap.height}"
+            )
+        }
     }
 
     private fun activeVideoClip(): VideoClip? {
@@ -17346,6 +17397,8 @@ class MainActivity : AppCompatActivity() {
         scrubPreviewImageView?.setImageDrawable(null)
         scrubPreviewImageView = null
         scrubPreviewCacheIfCreated?.close()
+        frameStepReader?.close()
+        frameStepReader = null
         dedicatedScrubPlayer?.release()
         dedicatedScrubPlayer = null
 
