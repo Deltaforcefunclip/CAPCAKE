@@ -4968,8 +4968,12 @@ class MainActivity : AppCompatActivity() {
 
         val longPressStart = Runnable {
             holding = true
-            // Ambil posisi terakhir sebelum sesi proxy/seek lama dibersihkan.
-            stepPositionMs = currentTimelinePosition().coerceIn(0L, projectDurationMs())
+            // Playhead UI adalah acuan saat mulai frame-step. Posisi player bisa
+            // tertinggal dari hasil gesture scrub karena seek decoder belum selesai.
+            // Jangan gunakan currentTimelinePosition() di sini: fungsi itu membaca
+            // player.currentPosition dan dapat mengembalikan posisi sebelum scrub.
+            stepPositionMs = timelineController.positionMs
+                .coerceIn(0L, projectDurationMs())
             player.pause()
             // Frame-step memakai decoder utama dan seek presisi, bukan proxy yang
             // dapat berpindah chunk/menampilkan frame tertinggal di tengah tahan.
