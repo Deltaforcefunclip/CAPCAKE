@@ -80,6 +80,7 @@ import java.io.File
 import java.util.Locale
 import java.security.MessageDigest
 import java.util.concurrent.Executors
+import kotlin.math.roundToLong
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -3406,6 +3407,10 @@ class MainActivity : AppCompatActivity() {
             updateTime()
         }
 
+        // Ketuk mempertahankan fungsi seek ±1 menit; tekan-tahan melakukan frame-step.
+        bindMinuteFrameStepButton(backButton, -1)
+        bindMinuteFrameStepButton(forwardButton, 1)
+
         val redoButton = button("↷").apply {
             textSize = 27f
             setPadding(dp(12), dp(5), dp(12), dp(5))
@@ -4943,6 +4948,105 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Klip timeline yang sedang berada di bawah posisi playback aktif. */
+    /**
+     * Ketuk singkat menjalankan listener klik asli. Tekan-tahan memulai frame-step
+     * berulang; semua callback dibatalkan saat jari dilepas atau sentuhan dibatalkan.
+     */
+    private fun bindMinuteFrameStepButton(button: View, direction: Int) {
+        var holding = false
+        var stepPositionMs = 0L
+
+        val repeatStep = object : Runnable {
+            override fun run() {
+                if (!holding) return
+                stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
+                handler.postDelayed(this, 140L)
+            }
+        }
+
+        val longPressStart = Runnable {
+            holding = true
+            player.pause()
+            stepPositionMs = currentTimelinePosition()
+            stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
+            handler.postDelayed(repeatStep, 140L)
+        }
+
+        button.setOnTouchListener { view, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    holding = false
+                    handler.removeCallbacks(longPressStart)
+                    handler.removeCallbacks(repeatStep)
+                    handler.postDelayed(longPressStart, 350L)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    handler.removeCallbacks(longPressStart)
+                    if (holding) {
+                        holding = false
+                        handler.removeCallbacks(repeatStep)
+                    } else {
+                        view.performClick()
+                    }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    holding = false
+                    handler.removeCallbacks(longPressStart)
+                    handler.removeCallbacks(repeatStep)
+                    true
+                }
+                else -> true
+            }
+        }
+    }
+
+    /** Melangkah satu frame pada timeline; fallback 30 FPS bila metadata FPS tak tersedia. */
+    private fun stepTimelineFrame(positionMs: Long, direction: Int): Long {
+        val clips = videoClipManager.clips
+        if (clips.isEmpty()) {
+            val frameDurationMs = (1000.0 / 30.0).roundToLong().coerceAtLeast(1L)
+            val target = (positionMs + frameDurationMs * direction)
+                .coerceIn(0L, projectDurationMs())
+            seekTimelinePosition(target)
+            updateTime()
+            return target
+        }
+
+        val position = positionMs.coerceIn(0L, videoClipManager.durationMs)
+        val clipIndex = clips.indexOfFirst { position < it.timelineEndMs }
+            .let { if (it < 0) clips.lastIndex else it }
+        val clip = clips[clipIndex]
+        // Metadata FPS dapat berbeda antar sumber; gunakan 30 sebagai fallback stabil.
+        val fps = 30.0
+        val speed = clip.speed.coerceIn(0.25f, 4f).toDouble()
+        val frameDurationMs = 1000.0 / fps / speed
+        val relativeMs = (position - clip.timelineStartMs).coerceAtLeast(0L)
+        val frameIndex = (relativeMs / frameDurationMs).roundToLong().coerceAtLeast(0L)
+        val nextFrameIndex = (frameIndex + direction).coerceAtLeast(0L)
+        var target = clip.timelineStartMs + (nextFrameIndex * frameDurationMs).roundToLong()
+
+        if (direction < 0 && target >= position && position > clip.timelineStartMs) {
+            target = (position - frameDurationMs.roundToLong()).coerceAtLeast(clip.timelineStartMs)
+        }
+
+        if (direction < 0 && target <= clip.timelineStartMs && clipIndex > 0) {
+            val previous = clips[clipIndex - 1]
+            val previousFrameMs = 1000.0 / fps /
+                previous.speed.coerceIn(0.25f, 4f).toDouble()
+            target = (previous.timelineEndMs - previousFrameMs.roundToLong())
+                .coerceAtLeast(previous.timelineStartMs)
+        } else if (direction > 0 && target >= clip.timelineEndMs && clipIndex < clips.lastIndex) {
+            target = clips[clipIndex + 1].timelineStartMs
+        }
+
+        target = target.coerceIn(0L, videoClipManager.durationMs)
+        seekTimelinePosition(target)
+        updateTime()
+        return target
+    }
+
     private fun activeVideoClip(): VideoClip? {
         val group = playbackGroups.getOrNull(player.currentMediaItemIndex) ?: return null
         if (group.usesProxy) return group.clips.firstOrNull()
