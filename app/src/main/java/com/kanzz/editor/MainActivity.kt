@@ -5015,6 +5015,12 @@ class MainActivity : AppCompatActivity() {
                         holding = false
                         handler.removeCallbacks(repeatStep)
                         frameStepPreviewActive = false
+                        frameStepReader?.cancelPending()
+                        scrubPreviewRequestId++
+                        scrubPreviewImageView?.apply {
+                            setImageDrawable(null)
+                            visibility = View.GONE
+                        }
                         recordPlaybackDiagnostic("FRAME_STEP_HOLD_END direction=$direction")
                         // Kembalikan tampilan ke player utama pada posisi terakhir, satu kali saja.
                         val finalPosition = timelineController.positionMs
@@ -5034,6 +5040,12 @@ class MainActivity : AppCompatActivity() {
                     handler.removeCallbacks(repeatStep)
                     if (wasHolding) {
                         frameStepPreviewActive = false
+                        frameStepReader?.cancelPending()
+                        scrubPreviewRequestId++
+                        scrubPreviewImageView?.apply {
+                            setImageDrawable(null)
+                            visibility = View.GONE
+                        }
                         val finalPosition = timelineController.positionMs
                         stopDedicatedScrubProxy()
                         player.setSeekParameters(SeekParameters.EXACT)
