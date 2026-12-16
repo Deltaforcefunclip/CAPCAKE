@@ -4967,6 +4967,9 @@ class MainActivity : AppCompatActivity() {
         val longPressStart = Runnable {
             holding = true
             player.pause()
+            // Jangan encoding proxy bersamaan dengan seek frame berulang.
+            pauseAutomaticScrubProxy("frame-step-hold")
+            recordPlaybackDiagnostic("FRAME_STEP_HOLD_START direction=$direction")
             stepPositionMs = currentTimelinePosition()
             stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
             handler.postDelayed(repeatStep, 140L)
@@ -4986,15 +4989,23 @@ class MainActivity : AppCompatActivity() {
                     if (holding) {
                         holding = false
                         handler.removeCallbacks(repeatStep)
+                        recordPlaybackDiagnostic("FRAME_STEP_HOLD_END direction=$direction")
+                        // Proxy otomatis baru boleh lanjut setelah jeda idle normal.
+                        scheduleAutomaticScrubProxyResume("frame-step-release")
                     } else {
                         view.performClick()
                     }
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
+                    val wasHolding = holding
                     holding = false
                     handler.removeCallbacks(longPressStart)
                     handler.removeCallbacks(repeatStep)
+                    if (wasHolding) {
+                        recordPlaybackDiagnostic("FRAME_STEP_HOLD_CANCEL direction=$direction")
+                        scheduleAutomaticScrubProxyResume("frame-step-cancel")
+                    }
                     true
                 }
                 else -> true
