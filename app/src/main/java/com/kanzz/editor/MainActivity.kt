@@ -857,6 +857,10 @@ class MainActivity : AppCompatActivity() {
     private var dedicatedScrubExpectedFramePositionMs = -1L
     // PTS yang diharapkan dari decoder player utama (koordinat lokal MediaItem).
     private var normalScrubExpectedFramePositionMs = -1L
+    // Frame-step menunggu frame yang benar-benar masuk ke renderer sebelum seek berikutnya.
+    private var frameStepPreviewActive = false
+    private var frameStepWaitingForFrame = false
+    private var frameStepDirection = 1
 
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
     private val scrubSeekWatchdogRunnable: Runnable = Runnable {
@@ -903,7 +907,29 @@ class MainActivity : AppCompatActivity() {
             format: Format,
             mediaFormat: MediaFormat?
         ) {
-            if (!isTimelineScrubbing || dedicatedScrubProxyActive) return
+            if ((!isTimelineScrubbing && !frameStepPreviewActive) || dedicatedScrubProxyActive) return
+
+            // Frame-step tidak boleh mengirim seek berikutnya hanya karena timer
+            // berjalan. Tunggu PTS target benar-benar masuk ke renderer utama.
+            if (frameStepPreviewActive && frameStepWaitingForFrame) {
+                val expectedMs = normalScrubExpectedFramePositionMs
+                val frameMs = presentationTimeUs / 1000L
+                if (expectedMs >= 0L && kotlin.math.abs(frameMs - expectedMs) <= 100L) {
+                    handler.post {
+                        if (frameStepPreviewActive && frameStepWaitingForFrame) {
+                            frameStepWaitingForFrame = false
+                            recordPlaybackDiagnostic(
+                                "FRAME_STEP_FRAME_RENDERED pts=${frameMs}ms expected=${expectedMs}ms"
+                            )
+                            handler.postDelayed({
+                                if (frameStepPreviewActive && !frameStepWaitingForFrame) {
+                                    stepTimelineFrame(timelineController.positionMs, frameStepDirection)
+                                }
+                            }, 24L)
+                        }
+                    }
+                }
+            }
 
             // Samakan mekanisme normal dengan Proxy: hanya frame yang benar-benar
             // mendekati PTS target boleh menyelesaikan seek yang sedang berjalan.
@@ -4983,11 +5009,22 @@ class MainActivity : AppCompatActivity() {
             }
             stopDedicatedScrubProxy()
             player.setSeekParameters(SeekParameters.EXACT)
+            frameStepPreviewActive = true
+            frameStepWaitingForFrame = false
+            frameStepDirection = direction
             recordPlaybackDiagnostic(
-                "FRAME_STEP_HOLD_START direction=$direction position=${stepPositionMs}ms proxyStopped=true"
+                "FRAME_STEP_HOLD_START direction=$direction position=${stepPositionMs}ms " +
+                    "proxyStopped=true mode=WAIT_RENDERED_FRAME"
             )
             stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
-            handler.postDelayed(repeatStep, 140L)
+            // Fallback satu kali bila renderer tidak memberi metadata frame.
+            handler.postDelayed({
+                if (frameStepPreviewActive && frameStepWaitingForFrame) {
+                    frameStepWaitingForFrame = false
+                    recordPlaybackDiagnostic("FRAME_STEP_FRAME_TIMEOUT target=${timelineController.positionMs}ms")
+                    stepPositionMs = stepTimelineFrame(timelineController.positionMs, direction)
+                }
+            }, 650L)
         }
 
         button.setOnTouchListener { view, event ->
@@ -5004,8 +5041,11 @@ class MainActivity : AppCompatActivity() {
                     if (holding) {
                         holding = false
                         handler.removeCallbacks(repeatStep)
+                        frameStepPreviewActive = false
+                        frameStepWaitingForFrame = false
+                        normalScrubExpectedFramePositionMs = -1L
                         recordPlaybackDiagnostic("FRAME_STEP_HOLD_END direction=$direction")
-                        // Proxy otomatis baru boleh lanjut setelah jeda idle normal.
+                        // Pertahankan frame terakhir; jangan memaksa seek tambahan saat release.
                         scheduleAutomaticScrubProxyResume("frame-step-release")
                     } else {
                         view.performClick()
@@ -5018,6 +5058,9 @@ class MainActivity : AppCompatActivity() {
                     handler.removeCallbacks(longPressStart)
                     handler.removeCallbacks(repeatStep)
                     if (wasHolding) {
+                        frameStepPreviewActive = false
+                        frameStepWaitingForFrame = false
+                        normalScrubExpectedFramePositionMs = -1L
                         recordPlaybackDiagnostic("FRAME_STEP_HOLD_CANCEL direction=$direction")
                         scheduleAutomaticScrubProxyResume("frame-step-cancel")
                     }
@@ -5092,6 +5135,15 @@ class MainActivity : AppCompatActivity() {
         target = target.coerceIn(0L, videoClipManager.durationMs)
         timelineController.setPosition(target)
         pendingScrubPositionMs = target
+        if (frameStepPreviewActive && !dedicatedScrubProxyActive) {
+            // Simpan PTS lokal media item yang diharapkan. Langkah berikutnya
+            // baru dijalankan setelah metadata frame ini diterima renderer.
+            normalScrubExpectedFramePositionMs = expectedMainPlayerFramePositionMs(target)
+            frameStepWaitingForFrame = true
+            recordPlaybackDiagnostic(
+                "FRAME_STEP_SEEK target=${target}ms expected=${normalScrubExpectedFramePositionMs}ms"
+            )
+        }
         seekTimelinePosition(target)
         updateTime()
         return target
