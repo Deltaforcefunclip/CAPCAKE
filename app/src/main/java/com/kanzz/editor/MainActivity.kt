@@ -5322,10 +5322,13 @@ class MainActivity : AppCompatActivity() {
         val proxyChunk = scrubProxyChunkAt(clip, positionMs)
         val proxy = previewProxyFile(proxyChunk, 540, 30)
             .takeIf { it.exists() && it.length() >= 1024L } ?: run {
-                if (dedicatedScrubProxyActive) stopDedicatedScrubProxy()
+                // Jangan lepaskan PlayerView dari proxy yang sedang tampil hanya
+                // karena target flick masuk chunk yang belum tersedia. Pertahankan
+                // frame terakhir; proxy baru akan diaktifkan saat chunk siap.
                 recordPlaybackDiagnostic(
-                    "SCRUB_PROXY_CHUNK_UNAVAILABLE clip=${clip.id.take(8)} " +
-                        "chunkStart=${proxyChunk.sourceStartMs - clip.sourceStartMs}ms"
+                    "SCRUB_PROXY_CHUNK_UNAVAILABLE_HOLD clip=${clip.id.take(8)} " +
+                        "chunkStart=${proxyChunk.sourceStartMs - clip.sourceStartMs}ms " +
+                        "holding=${dedicatedScrubProxyActive}"
                 )
                 return
             }
@@ -5435,12 +5438,15 @@ class MainActivity : AppCompatActivity() {
         val proxyChunk = scrubProxyChunkAt(clip, positionMs)
         val proxy = previewProxyFile(proxyChunk, 540, 30)
             .takeIf { it.exists() && it.length() >= 1024L } ?: run {
-                stopDedicatedScrubProxy()
+                // Chunk tujuan belum siap bukan alasan untuk mematikan decoder
+                // proxy yang sudah aktif. Tahan frame terakhir agar preview tidak
+                // berubah menjadi kosong ketika swipe melintasi chunk.
                 recordPlaybackDiagnostic(
-                    "SCRUB_PROXY_CHUNK_MISS clip=${clip.id.take(8)} " +
-                        "chunkStart=${proxyChunk.sourceStartMs - clip.sourceStartMs}ms"
+                    "SCRUB_PROXY_CHUNK_MISS_HOLD clip=${clip.id.take(8)} " +
+                        "chunkStart=${proxyChunk.sourceStartMs - clip.sourceStartMs}ms " +
+                        "holding=${dedicatedScrubProxyActive}"
                 )
-                return false
+                return dedicatedScrubProxyActive
             }
         val scrubPlayer = dedicatedScrubPlayer ?: return false
         // State uniform diperbarui untuk target playhead sebelum frame proxy dirender.
