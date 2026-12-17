@@ -23,9 +23,10 @@ import java.util.ArrayDeque
 /**
  * On-demand proxy dedicated to frame stepping.
  *
- * Unlike the normal scrub proxy, this keeps the source frame cadence and
- * requests an I-frame for every encoded frame (iFrameInterval = 0). Audio is
- * stripped. Each 5-second source chunk is cached independently.
+ * Unlike the normal scrub proxy, this keeps the source frame cadence.
+ * A short 0.1-second GOP keeps random frame reads responsive without forcing
+ * every frame to be an I-frame, which made the first proxy transcode too costly.
+ * Audio is stripped. Each 5-second source chunk is cached independently.
  */
 class FrameStepProxyManager(context: Context) : AutoCloseable {
     private data class Job(
@@ -70,7 +71,7 @@ class FrameStepProxyManager(context: Context) : AutoCloseable {
     }
 
     private fun proxyFile(clip: VideoClip, fps: Double): File {
-        val identity = "${clip.sourceUri}|${clip.sourceStartMs}|${clip.durationMs}|${"%.3f".format(java.util.Locale.US, fps)}|540|intra=1"
+        val identity = "${clip.sourceUri}|${clip.sourceStartMs}|${clip.durationMs}|${"%.3f".format(java.util.Locale.US, fps)}|540|gop=0.1"
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(identity.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
@@ -108,8 +109,8 @@ class FrameStepProxyManager(context: Context) : AutoCloseable {
                 listOf(EditedMediaItemSequence.Builder(listOf(edited)).build())
             ).build()
             val encoderSettings = VideoEncoderSettings.Builder()
-                .setBitrate(3_000_000)
-                .setiFrameIntervalSeconds(0f)
+                .setBitrate(2_000_000)
+                .setiFrameIntervalSeconds(0.1f)
                 .build()
             val encoderFactory = DefaultEncoderFactory.Builder(appContext)
                 .setRequestedVideoEncoderSettings(encoderSettings)
