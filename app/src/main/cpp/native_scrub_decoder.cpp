@@ -238,8 +238,10 @@ Java_com_kanzz_editor_NativeScrubDecoder_nativeSeek(JNIEnv*, jobject, jlong hand
     const jlong gen = d->generation.fetch_add(1, std::memory_order_acq_rel) + 1;
     const jlong safePositionMs = positionMs < 0 ? 0 : positionMs;
     const jlong maxPositionMs = d->durationUs > 0 ? d->durationUs / 1000 : INT64_MAX / 1000;
+    const bool atOrBeyondEnd = d->durationUs > 0 && safePositionMs >= maxPositionMs;
     const jlong clampedPositionMs = safePositionMs > maxPositionMs ? maxPositionMs : safePositionMs;
-    d->targetUs.store(clampedPositionMs * 1000, std::memory_order_release);
+    const jlong targetUs = atOrBeyondEnd ? d->durationUs : clampedPositionMs * 1000;
+    d->targetUs.store(targetUs, std::memory_order_release);
     d->seekPending = true;
     return gen;
 }
