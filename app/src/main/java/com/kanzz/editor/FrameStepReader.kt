@@ -218,7 +218,11 @@ class FrameStepReader(
                         sourceHeight = fmt.getInteger(MediaFormat.KEY_HEIGHT, sourceHeight)
                     }
                 }
-                if (inputEos && outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER && best != null) {
+                if (inputEos && outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER) {
+                    // EOS bisa datang sebagai TRY_AGAIN_LATER pada beberapa codec.
+                    // Tandai sesi selesai supaya request berikutnya tidak menunggu
+                    // decoder yang sudah tidak memiliki input/output lagi.
+                    decoderOutputEos = true
                     reachedTarget = true
                 }
             }
