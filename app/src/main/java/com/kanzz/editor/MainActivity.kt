@@ -920,28 +920,27 @@ class MainActivity : AppCompatActivity() {
         ) {
             if (!isTimelineScrubbing || dedicatedScrubProxyActive) return
 
-            // Samakan mekanisme normal dengan Proxy: hanya frame yang benar-benar
-            // mendekati PTS target boleh menyelesaikan seek yang sedang berjalan.
+            // Metadata callback menandakan decoder benar-benar mengirim frame.
+            // Jangan mensyaratkan PTS absolut sama: sebagian proxy/sumber memiliki offset
+            // timestamp berbeda walau frame baru sudah sampai ke renderer.
             if (scrubSeekInFlight) {
                 val expectedMs = normalScrubExpectedFramePositionMs
                 val frameMs = presentationTimeUs / 1000L
-                if (expectedMs >= 0L && kotlin.math.abs(frameMs - expectedMs) <= 100L) {
-                    handler.post {
-                        if (isTimelineScrubbing && !dedicatedScrubProxyActive && scrubSeekInFlight) {
-                            scrubSeekInFlight = false
-                            handler.removeCallbacks(scrubSeekWatchdogRunnable)
-                            recordPlaybackDiagnostic(
-                                "SCRUB_SEEK_FRAME_MATCH pts=${frameMs}ms expected=${expectedMs}ms " +
-                                    "timelineTarget=${pendingScrubPositionMs}ms finishing=${scrubFinishing}"
-                            )
-                            if (scrubFinishing) {
-                                handler.removeCallbacks(scrubSettleRunnable)
-                                scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
-                                handler.postDelayed(scrubSettleRunnable, 120L)
-                            } else if (!scrubSeekScheduled) {
-                                scrubSeekScheduled = true
-                                handler.postDelayed(scrubSeekRunnable, 24L)
-                            }
+                handler.post {
+                    if (isTimelineScrubbing && !dedicatedScrubProxyActive && scrubSeekInFlight) {
+                        scrubSeekInFlight = false
+                        handler.removeCallbacks(scrubSeekWatchdogRunnable)
+                        recordPlaybackDiagnostic(
+                            "SCRUB_SEEK_FRAME_RECEIVED pts=${frameMs}ms expected=${expectedMs}ms " +
+                                "timelineTarget=${pendingScrubPositionMs}ms finishing=${scrubFinishing}"
+                        )
+                        if (scrubFinishing) {
+                            handler.removeCallbacks(scrubSettleRunnable)
+                            scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
+                            handler.postDelayed(scrubSettleRunnable, 120L)
+                        } else if (!scrubSeekScheduled) {
+                            scrubSeekScheduled = true
+                            handler.postDelayed(scrubSeekRunnable, 24L)
                         }
                     }
                 }
@@ -1098,6 +1097,15 @@ class MainActivity : AppCompatActivity() {
             handler.removeCallbacks(scrubSeekWatchdogRunnable)
             updateTime()
             if (previewVisualPipelineUpdatePending) updatePreviewVisualPipeline()
+
+            // Begitu playhead settle, langsung prioritaskan proxy 5 detik yang
+            // memuat posisi ini; tidak menunggu idle timer 600ms.
+            if (!player.isPlaying && !player.playWhenReady) {
+                proxyAutoResumeRunnable?.let { handler.removeCallbacks(it) }
+                proxyAutoResumeRunnable = null
+                recordPlaybackDiagnostic("SCRUB_PROXY_PRIORITY_REQUEST target=${target}ms reason=playhead-settled")
+                ensureScrubProxiesInBackground("playhead-settled")
+            }
         }
     }
 
@@ -4421,10 +4429,8 @@ class MainActivity : AppCompatActivity() {
         return File(previewProxyDirectory(), "${digest}.mp4")
     }
 
-    // Proxy scrubbing dibuat per potongan sumber 5 detik agar pekerjaan awal ringan.
-    // Chunk lebih panjang mengurangi setMediaItem()+prepare() saat scrub melintasi
-    // batas potongan. 15 detik dipilih sebagai kompromi cache dan frekuensi switch.
-    private val scrubProxyChunkDurationMs = 15_000L
+    // Chunk 5 detik membuat proxy di sekitar playhead lebih cepat diprioritaskan.
+    private val scrubProxyChunkDurationMs = 5_000L
 
     private fun buildScrubProxyChunks(clip: VideoClip): List<VideoClip> {
         if (clip.isImage || clip.durationMs <= 0L) return emptyList()
@@ -4550,11 +4556,12 @@ class MainActivity : AppCompatActivity() {
                     true
                 }
             }
-            .sortedBy { chunk ->
-                kotlin.math.abs(
-                    (chunk.timelineStartMs + chunk.timelineDurationMs / 2L) - playheadMs
+            .sortedWith(
+                compareBy<VideoClip>(
+                    { chunk -> if (playheadMs >= chunk.timelineStartMs && playheadMs < chunk.timelineEndMs) 0 else 1 },
+                    { chunk -> kotlin.math.abs((chunk.timelineStartMs + chunk.timelineDurationMs / 2L) - playheadMs) }
                 )
-            }
+            )
         pendingChunks.forEach { proxyQueue.addLast(it) }
 
         if (proxyQueue.isEmpty()) {
