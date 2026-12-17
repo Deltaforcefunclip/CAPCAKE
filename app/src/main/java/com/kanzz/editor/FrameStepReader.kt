@@ -160,6 +160,7 @@ class FrameStepReader(
                         if (input == null) {
                             codec.queueInputBuffer(inputIndex, 0, 0, 0L, 0)
                         } else {
+                            input.clear()
                             val sampleSize = ex.readSampleData(input, 0)
                             if (sampleSize < 0) {
                                 codec.queueInputBuffer(
