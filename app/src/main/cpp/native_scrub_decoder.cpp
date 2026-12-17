@@ -101,10 +101,21 @@ void decoderLoop(Decoder* d) {
             }
         }
         if (doSeek) {
-            AMediaCodec_flush(d->codec);
-            AMediaExtractor_seekTo(d->extractor, seekUs, AMEDIAEXTRACTOR_SEEK_CLOSEST_SYNC);
-            AMediaCodec_start(d->codec);
+            const media_status_t flushStatus = AMediaCodec_flush(d->codec);
+            if (flushStatus != AMEDIA_OK) {
+                LOGE("codec flush failed: %d", static_cast<int>(flushStatus));
+                break;
+            }
+            const media_status_t seekStatus = AMediaExtractor_seekTo(
+                    d->extractor, seekUs, AMEDIAEXTRACTOR_SEEK_CLOSEST_SYNC);
+            if (seekStatus != AMEDIA_OK) {
+                LOGE("extractor seek failed: %d", static_cast<int>(seekStatus));
+                break;
+            }
+            // This decoder uses synchronous dequeue APIs; after flush it resumes
+            // automatically on the next dequeueInputBuffer call. Do not call start().
             inputEos = false;
+            frameDelivered = false;
             requestedGeneration = d->generation.load(std::memory_order_acquire);
         }
 
