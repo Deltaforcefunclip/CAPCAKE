@@ -4984,7 +4984,7 @@ class MainActivity : AppCompatActivity() {
                 if (!holding || !frameStepPreviewActive) return
                 stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
                 frameStepPositionMs = stepPositionMs
-                handler.postDelayed(this, 120L)
+                handler.postDelayed(this, 67L)
             }
         }
         val longPressStart = Runnable {
@@ -5020,7 +5020,7 @@ class MainActivity : AppCompatActivity() {
             )
             stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
             frameStepPositionMs = stepPositionMs
-            handler.postDelayed(repeatStep, 120L)
+            handler.postDelayed(repeatStep, 67L)
         }
         button.setOnTouchListener { view, event ->
             when (event.actionMasked) {
