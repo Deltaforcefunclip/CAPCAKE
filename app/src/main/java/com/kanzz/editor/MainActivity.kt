@@ -854,6 +854,8 @@ class MainActivity : AppCompatActivity() {
     // Identitas dispatch seek agar callback tertunda dari request lama tidak
     // menyelesaikan request baru setelah watchdog membuka antrean.
     private var scrubSeekRequestSerial = 0L
+    private var scrubConsecutiveSeekTimeouts = 0
+    private var scrubDecoderRecoveryAttempted = false
     private var scrubFinishing = false
     private var lastScrubSeekElapsedMs = 0L
     private var lastScrubInputPositionMs = 0L
@@ -897,11 +899,29 @@ class MainActivity : AppCompatActivity() {
             // menganggapnya sebagai konfirmasi frame; watchdog hanya membuka antrean
             // agar target terbaru dapat dicoba tanpa menumpuk seek lama.
             scrubSeekInFlight = false
+            scrubConsecutiveSeekTimeouts++
             recordPlaybackDiagnostic(
                 "SCRUB_SEEK_WATCHDOG_TIMEOUT state=${proxy?.playbackState ?: player.playbackState} " +
                     "target=${pendingScrubPositionMs}ms proxyPosition=${proxyPosition}ms " +
                     "mainPosition=${player.currentPosition}ms finishing=${scrubFinishing}"
             )
+            if (dedicatedScrubProxyActive && scrubConsecutiveSeekTimeouts >= 2 &&
+                !scrubDecoderRecoveryAttempted
+            ) {
+                scrubDecoderRecoveryAttempted = true
+                val recoveryTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+                recordPlaybackDiagnostic(
+                    "SCRUB_PROXY_DECODER_RECOVERY reason=consecutive-seek-timeouts " +
+                        "target=${recoveryTarget}ms finishing=${scrubFinishing}"
+                )
+                resetDedicatedScrubDecoderForRecovery(recoveryTarget)
+                if (dedicatedScrubProxyActive) {
+                    scrubSeekInFlight = true
+                    scrubSeekRequestSerial++
+                    handler.postDelayed(scrubSeekWatchdogRunnable, 1800L)
+                    return@Runnable
+                }
+            }
             if (scrubFinishing) {
                 // Fallback penutup tetap dibatasi waktu; diagnostik membedakan ini
                 // dari frame yang benar-benar dikonfirmasi metadata decoder.
@@ -2092,6 +2112,8 @@ class MainActivity : AppCompatActivity() {
 
         scrubSeekScheduled = false
         scrubSeekInFlight = false
+        scrubConsecutiveSeekTimeouts = 0
+        scrubDecoderRecoveryAttempted = false
         scrubFinishing = false
         isTimelineScrubbing = false
         scrubSettleStartedAtMs = 0L
@@ -5576,6 +5598,34 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
+    /**
+     * Recovery satu kali per sesi jika decoder proxy berhenti mengirim frame.
+     * Player/listener tetap dipertahankan, tetapi codec dan MediaItem dibangun ulang.
+     */
+    private fun resetDedicatedScrubDecoderForRecovery(targetMs: Long) {
+        val scrubPlayer = dedicatedScrubPlayer ?: return
+        runCatching {
+            scrubPlayer.pause()
+            scrubPlayer.stop()
+            scrubPlayer.clearMediaItems()
+            dedicatedScrubProxyClipId = null
+            dedicatedScrubProxyUri = null
+            dedicatedScrubProxyActive = false
+            startDedicatedScrubProxy(targetMs)
+            recordPlaybackDiagnostic(
+                "SCRUB_PROXY_DECODER_RESET active=$dedicatedScrubProxyActive " +
+                    "state=${scrubPlayer.playbackState} target=${targetMs}ms"
+            )
+        }.onFailure { error ->
+            dedicatedScrubProxyActive = false
+            if (::playerView.isInitialized && ::player.isInitialized) playerView.player = player
+            recordPlaybackDiagnostic(
+                "SCRUB_PROXY_DECODER_RESET_FAILED error=${error.javaClass.simpleName} " +
+                    "message=${error.message?.take(120)}"
+            )
+        }
+    }
+
     private fun stopDedicatedScrubProxy() {
         if (!dedicatedScrubProxyActive) return
         dedicatedScrubProxyActive = false
@@ -5637,6 +5687,8 @@ class MainActivity : AppCompatActivity() {
         lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
         scrubFrameIntervalMs = 100L
         scrubSeekInFlight = false
+        scrubConsecutiveSeekTimeouts = 0
+        scrubDecoderRecoveryAttempted = false
         scrubFinishing = false
         handler.removeCallbacks(scrubSeekWatchdogRunnable)
         scrubSettleStartedAtMs = 0L
