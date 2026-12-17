@@ -905,7 +905,8 @@ class MainActivity : AppCompatActivity() {
                     "target=${pendingScrubPositionMs}ms proxyPosition=${proxyPosition}ms " +
                     "mainPosition=${player.currentPosition}ms finishing=${scrubFinishing}"
             )
-            if (dedicatedScrubProxyActive && scrubConsecutiveSeekTimeouts >= 2 &&
+            if (dedicatedScrubProxyActive &&
+                (scrubConsecutiveSeekTimeouts >= 2 || scrubFinishing) &&
                 !scrubDecoderRecoveryAttempted
             ) {
                 scrubDecoderRecoveryAttempted = true
