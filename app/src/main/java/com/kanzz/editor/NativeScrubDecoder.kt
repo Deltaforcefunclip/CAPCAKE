@@ -11,7 +11,7 @@ object NativeScrubDecoder {
     init { System.loadLibrary("scrubengine") }
 
     /** Takes a duplicated fd; caller retains ownership of [file]. */
-    fun create(file: ParcelFileDescriptor, surface: Surface, offset: Long = 0L, length: Long = file.statSize()): Long {
+    fun create(file: ParcelFileDescriptor, surface: Surface, offset: Long = 0L, length: Long = file.statSize): Long {
         return nativeCreate(file.fd, offset, length, surface)
     }
 
