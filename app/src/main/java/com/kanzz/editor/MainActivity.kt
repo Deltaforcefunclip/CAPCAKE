@@ -884,31 +884,20 @@ class MainActivity : AppCompatActivity() {
     private val scrubSeekWatchdogRunnable: Runnable = Runnable {
         if (isTimelineScrubbing && scrubSeekInFlight) {
             val proxy = if (dedicatedScrubProxyActive) dedicatedScrubPlayer else null
-            val expected = dedicatedScrubExpectedFramePositionMs
             val proxyPosition = proxy?.currentPosition ?: -1L
-            // Media3 kadang tidak mengirim metadata frame baru ketika seek tepat
-            // ke frame yang sudah tampil. Jika proxy READY dan posisinya sudah
-            // berada pada frame target, anggap seek selesai tanpa menunggu timeout
-            // berulang; frame lama memang sudah merupakan frame yang benar.
-            val proxyAlreadyAtTarget = proxy != null &&
-                (proxy.playbackState == Player.STATE_READY || proxy.playbackState == Player.STATE_ENDED) &&
-                expected >= 0L &&
-                kotlin.math.abs(proxyPosition - expected) <= 100L
+            // currentPosition/STATE_READY hanya membuktikan posisi internal player,
+            // bukan bahwa frame target baru sudah sampai ke renderer. Jangan lagi
+            // menganggapnya sebagai konfirmasi frame; watchdog hanya membuka antrean
+            // agar target terbaru dapat dicoba tanpa menumpuk seek lama.
             scrubSeekInFlight = false
-            if (proxyAlreadyAtTarget) {
-                recordPlaybackDiagnostic(
-                    "SCRUB_PROXY_SEEK_CONFIRMED_NO_NEW_FRAME target=${expected}ms " +
-                        "position=${proxyPosition}ms finishing=${scrubFinishing}"
-                )
-            } else {
-                recordPlaybackDiagnostic(
-                    "SCRUB_SEEK_WATCHDOG state=${proxy?.playbackState ?: player.playbackState} " +
-                        "target=${pendingScrubPositionMs}ms proxyPosition=${proxyPosition}ms " +
-                        "mainPosition=${player.currentPosition}ms"
-                )
-            }
+            recordPlaybackDiagnostic(
+                "SCRUB_SEEK_WATCHDOG_TIMEOUT state=${proxy?.playbackState ?: player.playbackState} " +
+                    "target=${pendingScrubPositionMs}ms proxyPosition=${proxyPosition}ms " +
+                    "mainPosition=${player.currentPosition}ms finishing=${scrubFinishing}"
+            )
             if (scrubFinishing) {
-                // Jangan biarkan sesi scrub menggantung bila frame final gagal keluar.
+                // Fallback penutup tetap dibatasi waktu; diagnostik membedakan ini
+                // dari frame yang benar-benar dikonfirmasi metadata decoder.
                 scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
                 handler.postDelayed(scrubSettleRunnable, 150L)
             } else if (!scrubSeekScheduled) {
@@ -1117,10 +1106,11 @@ class MainActivity : AppCompatActivity() {
         if (activeScrubPlayerReady) {
             val now = SystemClock.elapsedRealtime()
             val elapsed = now - lastScrubSeekElapsedMs
-            // Pada gerakan lambat, jangan menumpuk seek sebelum frame sebelumnya tiba.
-            // Mode cepat tetap latest-request-wins agar target terbaru tidak tertinggal.
+            // Satu seek saja yang boleh menunggu decoder pada semua mode. Posisi jari
+            // tetap diperbarui ke pendingScrubPositionMs; setelah frame/timeout,
+            // antrean berikutnya selalu mengambil target terbaru, bukan seek lama.
             val interval = scrubFrameIntervalMs
-            if (scrubSlowMode && scrubSeekInFlight) return@Runnable
+            if (scrubSeekInFlight) return@Runnable
             if (elapsed < interval) {
                 scrubSeekScheduled = true
                 handler.postDelayed(scrubSeekRunnable, interval - elapsed)
@@ -4393,7 +4383,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     // Proxy scrubbing dibuat per potongan sumber 5 detik agar pekerjaan awal ringan.
-    private val scrubProxyChunkDurationMs = 5_000L
+    // Chunk lebih panjang mengurangi setMediaItem()+prepare() saat scrub melintasi
+    // batas potongan. 15 detik dipilih sebagai kompromi cache dan frekuensi switch.
+    private val scrubProxyChunkDurationMs = 15_000L
 
     private fun buildScrubProxyChunks(clip: VideoClip): List<VideoClip> {
         if (clip.isImage || clip.durationMs <= 0L) return emptyList()
@@ -5517,6 +5509,10 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(scrubSettleRunnable)
 
         if (isTimelineScrubbing) return
+
+        // Hentikan encoder proxy otomatis selama sesi scrub. Transcoding bersamaan
+        // dengan decoder scrub terbukti membuat frame rate jatuh dan seek tersendat.
+        pauseAutomaticScrubProxy("timeline-scrub")
 
         // Hentikan jam virtual sebelum scrub; posisi tail tetap dipertahankan.
         if (isLayerTailPlaying) pauseLayerTailPlayback()
