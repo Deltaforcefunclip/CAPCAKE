@@ -1,0 +1,205 @@
+#include <jni.h>
+#include <android/native_window_jni.h>
+#include <media/NdkMediaCodec.h>
+#include <media/NdkMediaExtractor.h>
+#include <media/NdkMediaFormat.h>
+#include <atomic>
+#include <cerrno>
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+#include <android/log.h>
+
+#define TAG "CupcakeScrub"
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, TAG, __VA_ARGS__)
+
+namespace {
+struct Decoder {
+    AMediaExtractor* extractor = nullptr;
+    AMediaCodec* codec = nullptr;
+    ANativeWindow* window = nullptr;
+    std::thread worker;
+    std::atomic<bool> running{false};
+    std::atomic<bool> stopping{false};
+    std::atomic<jlong> generation{0};
+    std::atomic<jlong> targetUs{0};
+    std::atomic<jlong> decoded{0};
+    std::atomic<jlong> rendered{0};
+    std::atomic<jlong> dropped{0};
+    std::mutex commandMutex;
+    bool seekPending = false;
+    int videoTrack = -1;
+    int64_t durationUs = 0;
+};
+
+std::mutex g_mutex;
+std::vector<std::pair<jlong, Decoder*>> g_decoders;
+std::atomic<jlong> g_nextHandle{1};
+
+Decoder* findDecoder(jlong handle) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (auto& item : g_decoders) if (item.first == handle) return item.second;
+    return nullptr;
+}
+
+bool configureDecoder(Decoder* d, int fd, jlong offset, jlong length, ANativeWindow* window) {
+    d->extractor = AMediaExtractor_new();
+    if (!d->extractor || AMediaExtractor_setDataSourceFd(d->extractor, fd, offset, length) != AMEDIA_OK) return false;
+    const size_t tracks = AMediaExtractor_getTrackCount(d->extractor);
+    AMediaFormat* selected = nullptr;
+    for (size_t i = 0; i < tracks; ++i) {
+        AMediaFormat* format = AMediaExtractor_getTrackFormat(d->extractor, i);
+        const char* mime = nullptr;
+        if (format && AMediaFormat_getString(format, AMEDIAFORMAT_KEY_MIME, &mime) &&
+            mime && strncmp(mime, "video/", 6) == 0) {
+            d->videoTrack = static_cast<int>(i);
+            selected = format;
+            break;
+        }
+        if (format) AMediaFormat_delete(format);
+    }
+    if (!selected) return false;
+    int64_t duration = 0;
+    if (AMediaFormat_getInt64(selected, AMEDIAFORMAT_KEY_DURATION, &duration)) d->durationUs = duration;
+    const char* mime = nullptr;
+    if (!AMediaFormat_getString(selected, AMEDIAFORMAT_KEY_MIME, &mime) || !mime) {
+        AMediaFormat_delete(selected);
+        return false;
+    }
+    d->codec = AMediaCodec_createDecoderByType(mime);
+    if (!d->codec || AMediaExtractor_selectTrack(d->extractor, d->videoTrack) != AMEDIA_OK ||
+        AMediaCodec_configure(d->codec, selected, window, nullptr, 0) != AMEDIA_OK) {
+        AMediaFormat_delete(selected);
+        return false;
+    }
+    AMediaFormat_delete(selected);
+    if (AMediaCodec_start(d->codec) != AMEDIA_OK) return false;
+    d->window = window;
+    return true;
+}
+
+void decoderLoop(Decoder* d) {
+    AMediaCodecBufferInfo info{};
+    bool inputEos = false;
+    while (!d->stopping.load(std::memory_order_acquire)) {
+        jlong requestedGeneration = d->generation.load(std::memory_order_acquire);
+        bool doSeek = false;
+        jlong seekUs = 0;
+        {
+            std::lock_guard<std::mutex> lock(d->commandMutex);
+            if (d->seekPending) {
+                doSeek = true;
+                seekUs = d->targetUs.load(std::memory_order_relaxed);
+                d->seekPending = false;
+            }
+        }
+        if (doSeek) {
+            AMediaCodec_flush(d->codec);
+            AMediaExtractor_seekTo(d->extractor, seekUs, AMEDIAEXTRACTOR_SEEK_CLOSEST_SYNC);
+            AMediaCodec_start(d->codec);
+            inputEos = false;
+            requestedGeneration = d->generation.load(std::memory_order_acquire);
+        }
+
+        if (!inputEos) {
+            const ssize_t inputIndex = AMediaCodec_dequeueInputBuffer(d->codec, 4000);
+            if (inputIndex >= 0) {
+                size_t capacity = 0;
+                uint8_t* input = AMediaCodec_getInputBuffer(d->codec, static_cast<size_t>(inputIndex), &capacity);
+                const ssize_t sampleSize = input ? AMediaExtractor_readSampleData(d->extractor, input, capacity) : -1;
+                if (sampleSize < 0) {
+                    AMediaCodec_queueInputBuffer(d->codec, static_cast<size_t>(inputIndex), 0, 0, 0, AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
+                    inputEos = true;
+                } else {
+                    const int64_t pts = AMediaExtractor_getSampleTime(d->extractor);
+                    AMediaCodec_queueInputBuffer(d->codec, static_cast<size_t>(inputIndex), 0,
+                        static_cast<size_t>(sampleSize), pts, 0);
+                    AMediaExtractor_advance(d->extractor);
+                }
+            }
+        }
+
+        const ssize_t outputIndex = AMediaCodec_dequeueOutputBuffer(d->codec, &info, 4000);
+        if (outputIndex >= 0) {
+            const bool current = requestedGeneration == d->generation.load(std::memory_order_acquire);
+            const bool render = current && info.size > 0;
+            AMediaCodec_releaseOutputBuffer(d->codec, static_cast<size_t>(outputIndex), render);
+            d->decoded.fetch_add(1, std::memory_order_relaxed);
+            if (render) d->rendered.fetch_add(1, std::memory_order_relaxed);
+            else d->dropped.fetch_add(1, std::memory_order_relaxed);
+            if ((info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0) inputEos = true;
+        }
+    }
+}
+
+void destroyDecoder(Decoder* d) {
+    if (!d) return;
+    d->stopping.store(true, std::memory_order_release);
+    if (d->worker.joinable()) d->worker.join();
+    if (d->codec) { AMediaCodec_stop(d->codec); AMediaCodec_delete(d->codec); }
+    if (d->extractor) AMediaExtractor_delete(d->extractor);
+    if (d->window) ANativeWindow_release(d->window);
+    delete d;
+}
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_kanzz_editor_NativeScrubDecoder_nativeCreate(
+        JNIEnv* env, jobject, jint fd, jlong offset, jlong length, jobject surface) {
+    const int ownedFd = dup(fd);
+    if (ownedFd < 0) return 0;
+    ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
+    if (!window) { close(ownedFd); return 0; }
+    auto* d = new Decoder();
+    const bool configured = configureDecoder(d, ownedFd, offset, length, window);
+    close(ownedFd);
+    if (!configured) {
+        if (d->codec) AMediaCodec_delete(d->codec);
+        if (d->extractor) AMediaExtractor_delete(d->extractor);
+        ANativeWindow_release(window);
+        delete d;
+        return 0;
+    }
+    d->running.store(true, std::memory_order_release);
+    d->worker = std::thread(decoderLoop, d);
+    const jlong handle = g_nextHandle.fetch_add(1, std::memory_order_relaxed);
+    { std::lock_guard<std::mutex> lock(g_mutex); g_decoders.emplace_back(handle, d); }
+    return handle;
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_kanzz_editor_NativeScrubDecoder_nativeSeek(JNIEnv*, jobject, jlong handle, jlong positionMs) {
+    Decoder* d = findDecoder(handle);
+    if (!d) return 0;
+    const jlong gen = d->generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+    d->targetUs.store(positionMs < 0 ? 0 : positionMs * 1000, std::memory_order_release);
+    { std::lock_guard<std::mutex> lock(d->commandMutex); d->seekPending = true; }
+    return gen;
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_kanzz_editor_NativeScrubDecoder_nativeStats(JNIEnv* env, jobject, jlong handle) {
+    Decoder* d = findDecoder(handle);
+    if (!d) return env->NewStringUTF("decoder=missing");
+    char buffer[192];
+    snprintf(buffer, sizeof(buffer), "generation=%lld;decoded=%lld;rendered=%lld;dropped=%lld;durationUs=%lld",
+        static_cast<long long>(d->generation.load()), static_cast<long long>(d->decoded.load()),
+        static_cast<long long>(d->rendered.load()), static_cast<long long>(d->dropped.load()),
+        static_cast<long long>(d->durationUs));
+    return env->NewStringUTF(buffer);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_kanzz_editor_NativeScrubDecoder_nativeRelease(JNIEnv*, jobject, jlong handle) {
+    Decoder* d = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        for (auto it = g_decoders.begin(); it != g_decoders.end(); ++it) {
+            if (it->first == handle) { d = it->second; g_decoders.erase(it); break; }
+        }
+    }
+    destroyDecoder(d);
+}
