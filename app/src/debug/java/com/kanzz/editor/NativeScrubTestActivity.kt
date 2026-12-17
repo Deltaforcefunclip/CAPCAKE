@@ -32,6 +32,7 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
     private val mainLayout by lazy { LinearLayout(this) }
     private lateinit var surfaceView: SurfaceView
     private lateinit var statusView: TextView
+    private lateinit var testStatusView: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var seekLabel: TextView
     private var selectedFile: ParcelFileDescriptor? = null
@@ -106,6 +107,13 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
             setTextColor(0xFFBDBDBD.toInt())
         }
         mainLayout.addView(statusView, matchWrap())
+
+        testStatusView = TextView(this).apply {
+            text = "Stress test belum dijalankan."
+            textSize = 12f
+            setTextColor(0xFFFFD180.toInt())
+        }
+        mainLayout.addView(testStatusView, matchWrap())
 
         setContentView(mainLayout)
     }
@@ -210,23 +218,26 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
     private fun startStressTest() {
         val handle = decoderHandle
         if (handle == 0L || durationUs <= 0L) {
-            statusView.text = "Pilih video valid sebelum menjalankan stress test."
+            testStatusView.text = "GAGAL: decoder belum aktif. Pilih video terlebih dahulu."
             return
         }
         stressRunId++
         val run = stressRunId
         val count = 30
         var index = 0
-        statusView.text = "Stress test berjalan…"
+        testStatusView.text = "STRESS TEST: mengirim 30 seek…"
         val task = object : Runnable {
             override fun run() {
-                if (run != stressRunId || decoderHandle != handle) return
+                if (run != stressRunId || decoderHandle != handle) {
+                    testStatusView.text = "Stress test dibatalkan: decoder berubah atau ditutup."
+                    return
+                }
                 val position = if (index == count - 1) durationUs / 1000
                     else ((index * 7919L) % (durationUs / 1000).coerceAtLeast(1L))
                 requestSeek(position)
                 index++
                 if (index < count) stressHandler.postDelayed(this, 65L)
-                else statusView.text = "30 permintaan seek terkirim. Menunggu frame terakhir…"
+                else testStatusView.text = "30 permintaan seek terkirim. Menunggu hasil frame terakhir…"
             }
         }
         stressHandler.post(task)
