@@ -859,6 +859,7 @@ class MainActivity : AppCompatActivity() {
     private var normalScrubExpectedFramePositionMs = -1L
     // Frame-step memakai decoder proxy khusus agar seek sumber asli tidak menghambat scrubbing.
     private var frameStepPreviewActive = false
+    private var frameStepPositionMs = 0L
     private var frameStepDirection = 1
     // Decoder/cache frame-step berdiri sendiri; jalur scrub normal tidak disentuh.
     private var frameStepReader: FrameStepReader? = null
@@ -4967,12 +4968,16 @@ class MainActivity : AppCompatActivity() {
             override fun run() {
                 if (!holding || !frameStepPreviewActive) return
                 stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
+                frameStepPositionMs = stepPositionMs
                 handler.postDelayed(this, 120L)
             }
         }
         val longPressStart = Runnable {
             holding = true
+            // Snapshot posisi timeline yang terakhir dipilih pengguna sebelum menahan tombol.
+            // Selama frame-step, posisi ini menjadi clock visual; player utama memang sengaja pause.
             stepPositionMs = timelineController.positionMs.coerceIn(0L, projectDurationMs())
+            frameStepPositionMs = stepPositionMs
             player.pause()
             pauseAutomaticScrubProxy("frame-step-hold")
             // Batalkan hanya antrean scrub lama; jangan mengubah seek mode decoder utama.
@@ -4999,6 +5004,7 @@ class MainActivity : AppCompatActivity() {
                     "mode=ISOLATED_READER_LATEST_WINS"
             )
             stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
+            frameStepPositionMs = stepPositionMs
             handler.postDelayed(repeatStep, 120L)
         }
         button.setOnTouchListener { view, event ->
@@ -5024,7 +5030,9 @@ class MainActivity : AppCompatActivity() {
                         }
                         recordPlaybackDiagnostic("FRAME_STEP_HOLD_END direction=$direction")
                         // Kembalikan tampilan ke player utama pada posisi terakhir, satu kali saja.
-                        val finalPosition = timelineController.positionMs
+                        val finalPosition = frameStepPositionMs.coerceIn(0L, projectDurationMs())
+                        timelineController.setPosition(finalPosition)
+                        timeline.invalidate()
                         stopDedicatedScrubProxy()
                         player.setSeekParameters(SeekParameters.EXACT)
                         seekTimelinePosition(finalPosition)
@@ -5047,7 +5055,9 @@ class MainActivity : AppCompatActivity() {
                             setImageDrawable(null)
                             visibility = View.GONE
                         }
-                        val finalPosition = timelineController.positionMs
+                        val finalPosition = frameStepPositionMs.coerceIn(0L, projectDurationMs())
+                        timelineController.setPosition(finalPosition)
+                        timeline.invalidate()
                         stopDedicatedScrubProxy()
                         player.setSeekParameters(SeekParameters.EXACT)
                         seekTimelinePosition(finalPosition)
@@ -15267,6 +15277,10 @@ class MainActivity : AppCompatActivity() {
             (player.playWhenReady && player.playbackState != Player.STATE_ENDED)
         val position = if (playbackActive) {
             currentTimelinePosition().coerceIn(0L, projectDurationMs())
+        } else if (frameStepPreviewActive) {
+            // Jangan membaca currentTimelinePosition() dari player utama:
+            // player sengaja pause dan masih berada di frame sebelum frame-step.
+            frameStepPositionMs.coerceIn(0L, projectDurationMs())
         } else if (timelineController.shouldHoldPlayheadForLayerDrag()) {
             timelineController.positionMs.coerceIn(0L, projectDurationMs())
         } else if (isRefreshingEditedPreview || dedicatedScrubProxyActive) {
@@ -15285,7 +15299,12 @@ class MainActivity : AppCompatActivity() {
             "${format(position)} / ${format(duration)}"
 
         if (::timeline.isInitialized) {
-            if (playbackActive) {
+            if (frameStepPreviewActive) {
+                // Jangan lewat updatePositionFromPlayer(): callback itu membaca clock player lama
+                // dan dapat memusatkan playhead kembali ke frame sebelum frame-step.
+                timelineController.setPosition(position)
+                timeline.invalidate()
+            } else if (playbackActive) {
                 // Playback mengambil alih penuh dari gesture/trim sebelumnya.
                 timeline.updatePositionFromPlayback(position)
             } else {
