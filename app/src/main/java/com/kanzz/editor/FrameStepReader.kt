@@ -10,10 +10,13 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Isolated frame-step decoder. It reads the generated short-GOP scrub proxy,
- * never the main ExoPlayer or the dedicated scrub ExoPlayer.
- * Requests are latest-wins; a bounded LRU and directional read-ahead keep
- * adjacent frames ready while the user holds a frame-step button.
+ * Decoder frame-step terisolasi.
+ *
+ * Request baru menggantikan antrean yang belum dikerjakan, tetapi tidak membatalkan
+ * decode yang sedang berlangsung. MediaMetadataRetriever bersifat blocking; membatalkan
+ * generation setiap 67ms membuat hasil decode terus dibuang dan preview baru muncul
+ * setelah tombol dilepas. Hasil decode yang selesai selama sesi sama tetap ditampilkan,
+ * lalu worker mengejar request terbaru.
  */
 class FrameStepReader(
     private val maxEdge: Int = 960,
@@ -24,14 +27,17 @@ class FrameStepReader(
         val file: String,
         val timeUs: Long,
         val frameDurationUs: Long,
-        val direction: Int,
         val generation: Long,
+        val sequence: Long,
         val callback: (Bitmap?) -> Unit
     )
 
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
+    // Generation berubah hanya saat sesi dibatalkan/ditutup, bukan setiap frame.
     private val generation = AtomicLong(0L)
+    private val sequence = AtomicLong(0L)
+    @Volatile private var lastDeliveredSequence = 0L
     private val cache = object : LruCache<String, Bitmap>(cacheBytes) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
     }
@@ -49,24 +55,34 @@ class FrameStepReader(
         direction: Int,
         callback: (Bitmap?) -> Unit
     ) {
+        val requestGeneration = generation.get()
         if (!proxyFile.isFile || proxyFile.length() < 1024L) {
-            main.post { if (!isClosed()) callback(null) }
+            main.post { if (!isClosed() && requestGeneration == generation.get()) callback(null) }
             return
         }
         val safeFps = fps.coerceIn(1.0, 240.0)
         val frameDurationUs = (1_000_000.0 / safeFps).toLong().coerceAtLeast(1L)
         val timeUs = timeMs.coerceAtLeast(0L) * 1_000L
-        val requestGeneration = generation.incrementAndGet()
+        val requestSequence = sequence.incrementAndGet()
         val cacheKey = "${proxyFile.absolutePath}#${timeUs / frameDurationUs}"
         val cached = cache.get(cacheKey)
         if (cached != null && !cached.isRecycled) {
-            main.post { if (!isClosed() && requestGeneration == generation.get()) callback(cached) }
+            main.post {
+                if (!isClosed() && requestGeneration == generation.get() &&
+                    requestSequence >= lastDeliveredSequence
+                ) {
+                    lastDeliveredSequence = requestSequence
+                    callback(cached)
+                }
+            }
             return
         }
         synchronized(lock) {
             if (closed) return
-            pending = Request(cacheKey, proxyFile.absolutePath, timeUs, frameDurationUs,
-                if (direction < 0) -1 else 1, requestGeneration, callback)
+            pending = Request(
+                cacheKey, proxyFile.absolutePath, timeUs, frameDurationUs,
+                requestGeneration, requestSequence, callback
+            )
             if (!running) {
                 running = true
                 worker.execute { drain() }
@@ -83,25 +99,17 @@ class FrameStepReader(
                     next
                 } ?: break
                 val bitmap = decode(request)
-                if (request.generation == generation.get()) {
+                if (bitmap != null && request.generation == generation.get() && !isClosed()) {
                     main.post {
-                        if (!isClosed() && request.generation == generation.get()) {
+                        if (!isClosed() && request.generation == generation.get() &&
+                            request.sequence >= lastDeliveredSequence
+                        ) {
+                            lastDeliveredSequence = request.sequence
                             request.callback(bitmap)
                         }
                     }
-                    // Prefetch a short directional window. The 100ms proxy GOP
-                    // keeps each random access bounded without touching scrubbing.
-                    for (step in 1..3) {
-                        if (request.generation != generation.get() || isClosed()) break
-                        val aheadUs = request.timeUs +
-                            request.direction * request.frameDurationUs * step
-                        if (aheadUs < 0L) continue
-                        val aheadKey = "${request.file}#${aheadUs / request.frameDurationUs}"
-                        if (cache.get(aheadKey) == null) {
-                            decode(request.copy(key = aheadKey, timeUs = aheadUs, callback = {}))
-                        }
-                    }
                 }
+                // Tidak melakukan read-ahead selama hold; request terbaru harus segera diproses.
             }
         } finally {
             val restart = synchronized(lock) {
@@ -149,6 +157,7 @@ class FrameStepReader(
 
     fun cancelPending() {
         generation.incrementAndGet()
+        sequence.incrementAndGet()
         synchronized(lock) { pending = null }
     }
 
@@ -161,6 +170,7 @@ class FrameStepReader(
             pending = null
         }
         generation.incrementAndGet()
+        sequence.incrementAndGet()
         worker.shutdownNow()
         runCatching { retriever?.release() }
         retriever = null
