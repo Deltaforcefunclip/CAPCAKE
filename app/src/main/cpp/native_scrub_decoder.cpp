@@ -107,7 +107,12 @@ void decoderLoop(Decoder* d) {
             requestedGeneration = d->generation.load(std::memory_order_acquire);
         }
 
-        if (frameDelivered) {\n            std::this_thread::sleep_for(std::chrono::milliseconds(2));\n            continue;\n        }\n\n        if (!inputEos) {
+        if (frameDelivered) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            continue;
+        }
+
+        if (!inputEos) {
             const ssize_t inputIndex = AMediaCodec_dequeueInputBuffer(d->codec, 4000);
             if (inputIndex >= 0) {
                 size_t capacity = 0;
@@ -128,9 +133,15 @@ void decoderLoop(Decoder* d) {
         const ssize_t outputIndex = AMediaCodec_dequeueOutputBuffer(d->codec, &info, 4000);
         if (outputIndex >= 0) {
             const bool current = requestedGeneration == d->generation.load(std::memory_order_acquire);
-            const jlong target = d->targetUs.load(std::memory_order_acquire);\n            const bool reachedTarget = info.presentationTimeUs >= target;\n            const bool render = current && info.size > 0 && reachedTarget;\n            AMediaCodec_releaseOutputBuffer(d->codec, static_cast<size_t>(outputIndex), render);
+            const jlong target = d->targetUs.load(std::memory_order_acquire);
+            const bool reachedTarget = info.presentationTimeUs >= target;
+            const bool render = current && info.size > 0 && reachedTarget;
+            AMediaCodec_releaseOutputBuffer(d->codec, static_cast<size_t>(outputIndex), render);
             d->decoded.fetch_add(1, std::memory_order_relaxed);
-            if (render) {\n                d->rendered.fetch_add(1, std::memory_order_relaxed);\n                frameDelivered = true;\n            } else d->dropped.fetch_add(1, std::memory_order_relaxed);
+            if (render) {
+                d->rendered.fetch_add(1, std::memory_order_relaxed);
+                frameDelivered = true;
+            } else d->dropped.fetch_add(1, std::memory_order_relaxed);
             if ((info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0) inputEos = true;
         }
     }
