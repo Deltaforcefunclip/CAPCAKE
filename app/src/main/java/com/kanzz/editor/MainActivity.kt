@@ -851,6 +851,9 @@ class MainActivity : AppCompatActivity() {
     // Menandai apakah frame untuk target seek terbaru sudah diterima.
     // Tidak lagi menjadi kunci antrean: seek terbaru boleh menggantikan target sebelumnya.
     private var scrubSeekInFlight = false
+    // Identitas dispatch seek agar callback tertunda dari request lama tidak
+    // menyelesaikan request baru setelah watchdog membuka antrean.
+    private var scrubSeekRequestSerial = 0L
     private var scrubFinishing = false
     private var lastScrubSeekElapsedMs = 0L
     private var lastScrubInputPositionMs = 0L
@@ -924,10 +927,13 @@ class MainActivity : AppCompatActivity() {
             // Jangan mensyaratkan PTS absolut sama: sebagian proxy/sumber memiliki offset
             // timestamp berbeda walau frame baru sudah sampai ke renderer.
             if (scrubSeekInFlight) {
+                val callbackSeekSerial = scrubSeekRequestSerial
                 val expectedMs = normalScrubExpectedFramePositionMs
                 val frameMs = presentationTimeUs / 1000L
                 handler.post {
-                    if (isTimelineScrubbing && !dedicatedScrubProxyActive && scrubSeekInFlight) {
+                    if (isTimelineScrubbing && !dedicatedScrubProxyActive && scrubSeekInFlight &&
+                        callbackSeekSerial == scrubSeekRequestSerial
+                    ) {
                         scrubSeekInFlight = false
                         handler.removeCallbacks(scrubSeekWatchdogRunnable)
                         recordPlaybackDiagnostic(
@@ -984,6 +990,7 @@ class MainActivity : AppCompatActivity() {
             // Lepaskan antrean hanya ketika decoder benar-benar menyerahkan frame
             // yang waktunya mendekati target scrub terbaru.
             if (scrubSeekInFlight) {
+                val callbackSeekSerial = scrubSeekRequestSerial
                 val expectedMs = dedicatedScrubExpectedFramePositionMs
                 val frameMs = presentationTimeUs / 1000L
                 // PTS proxy pada beberapa perangkat dapat memiliki offset terhadap
@@ -991,7 +998,9 @@ class MainActivity : AppCompatActivity() {
                 // baru sudah dikirim renderer; jangan blokir mode lambat karena beda domain PTS.
                 if (expectedMs >= 0L) {
                     handler.post {
-                        if (isTimelineScrubbing && dedicatedScrubProxyActive && scrubSeekInFlight) {
+                        if (isTimelineScrubbing && dedicatedScrubProxyActive && scrubSeekInFlight &&
+                            callbackSeekSerial == scrubSeekRequestSerial
+                        ) {
                             scrubSeekInFlight = false
                             handler.removeCallbacks(scrubSeekWatchdogRunnable)
                             recordPlaybackDiagnostic(
@@ -1136,6 +1145,7 @@ class MainActivity : AppCompatActivity() {
                 if (proxyNeedsSeek || kotlin.math.abs(player.currentPosition - target) > 120L) {
                     lastScrubSeekElapsedMs = now
                     scrubSeekInFlight = true
+                    scrubSeekRequestSerial++
                     handler.removeCallbacks(scrubSeekWatchdogRunnable)
                     // Beri decoder waktu menghasilkan frame setelah seek.
                     // 650ms terlalu cepat pada decoder MediaTek: watchdog sebelumnya
@@ -1207,6 +1217,7 @@ class MainActivity : AppCompatActivity() {
                 } ?: -1L
                 if (finalClip != null) {
                     scrubSeekInFlight = true
+                    scrubSeekRequestSerial++
                     handler.postDelayed(scrubSeekWatchdogRunnable, 1400L)
                     waitingForFinalProxyFrame = seekDedicatedScrubProxy(finalTarget, exact = true)
                     if (!waitingForFinalProxyFrame) {
@@ -1228,6 +1239,7 @@ class MainActivity : AppCompatActivity() {
                 } else -1L
                 if (finalClip != null && normalScrubExpectedFramePositionMs >= 0L) {
                     scrubSeekInFlight = true
+                    scrubSeekRequestSerial++
                     handler.postDelayed(scrubSeekWatchdogRunnable, 1400L)
                     seekTimelinePosition(finalTarget)
                     recordPlaybackDiagnostic(
@@ -4534,6 +4546,27 @@ class MainActivity : AppCompatActivity() {
      * pengguna menjalankan menu Buat Proxy. Transformer bekerja asynchronous;
      * preview utama dan timeline tetap dapat digunakan selama proses berlangsung.
      */
+    /**
+     * Antrean proxy otomatis mengikuti playhead terbaru setelah setiap chunk selesai.
+     * Encoding aktif tidak dibatalkan; hanya pekerjaan yang belum dimulai yang diurutkan ulang.
+     */
+    private fun reprioritizePendingScrubProxyQueue(reason: String) {
+        if (!proxyGenerationIsAutomatic || !proxyGeneratingScrubPass || proxyQueue.size < 2) return
+        val playheadMs = timelineController.positionMs.coerceIn(0L, projectDurationMs())
+        val reordered = proxyQueue.toList().sortedWith(
+            compareBy<VideoClip>(
+                { chunk -> if (playheadMs >= chunk.timelineStartMs && playheadMs < chunk.timelineEndMs) 0 else 1 },
+                { chunk -> kotlin.math.abs((chunk.timelineStartMs + chunk.timelineDurationMs / 2L) - playheadMs) }
+            )
+        )
+        proxyQueue.clear()
+        reordered.forEach { proxyQueue.addLast(it) }
+        recordPlaybackDiagnostic(
+            "SCRUB_PROXY_QUEUE_REPRIORITIZED reason=$reason playhead=${playheadMs}ms " +
+                "next=${proxyQueue.firstOrNull()?.timelineStartMs}ms queued=${proxyQueue.size}"
+        )
+    }
+
     private fun ensureScrubProxiesInBackground(reason: String) {
         if (videoClipManager.clips.none { !it.isImage }) return
         if (proxyTransformer != null) {
@@ -4713,6 +4746,7 @@ class MainActivity : AppCompatActivity() {
                         proxyFailedCount++
                     }
                     proxyQueue.removeFirstOrNull()
+                    reprioritizePendingScrubProxyQueue("chunk-completed")
                     startNextPreviewProxy()
                 }
 
@@ -4730,6 +4764,7 @@ class MainActivity : AppCompatActivity() {
                     temp.delete()
                     proxyFailedCount++
                     proxyQueue.removeFirstOrNull()
+                    reprioritizePendingScrubProxyQueue("chunk-failed")
                     startNextPreviewProxy()
                 }
             }
