@@ -116,6 +116,7 @@ void decoderLoop(Decoder* d) {
             const media_status_t flushStatus = AMediaCodec_flush(d->codec);
             if (flushStatus != AMEDIA_OK) {
                 d->workerError.store(static_cast<int>(flushStatus), std::memory_order_release);
+                signalFrame(d);
                 LOGE("codec flush failed: %d", static_cast<int>(flushStatus));
                 break;
             }
@@ -123,6 +124,7 @@ void decoderLoop(Decoder* d) {
                     d->extractor, seekUs, AMEDIAEXTRACTOR_SEEK_CLOSEST_SYNC);
             if (seekStatus != AMEDIA_OK) {
                 d->workerError.store(static_cast<int>(seekStatus), std::memory_order_release);
+                signalFrame(d);
                 LOGE("extractor seek failed: %d", static_cast<int>(seekStatus));
                 break;
             }
@@ -131,6 +133,7 @@ void decoderLoop(Decoder* d) {
             const media_status_t startStatus = AMediaCodec_start(d->codec);
             if (startStatus != AMEDIA_OK) {
                 d->workerError.store(static_cast<int>(startStatus), std::memory_order_release);
+                signalFrame(d);
                 LOGE("codec restart after flush failed: %d", static_cast<int>(startStatus));
                 break;
             }
@@ -181,6 +184,7 @@ void decoderLoop(Decoder* d) {
             }
             if (releaseStatus != AMEDIA_OK) {
                 d->workerError.store(static_cast<int>(releaseStatus), std::memory_order_release);
+                signalFrame(d);
                 LOGE("release output buffer failed: %d", static_cast<int>(releaseStatus));
             }
             d->decoded.fetch_add(1, std::memory_order_relaxed);
