@@ -5691,12 +5691,19 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Gerakan pelan memakai seek EXACT dan satu permintaan aktif pada satu waktu.
-        // Gerakan cepat tetap latest-request-wins agar posisi terbaru tidak tertinggal.
-        scrubSlowMode = timelineSpeed < 1.5f
-        scrubFrameIntervalMs = when {
-            timelineSpeed >= 6f -> 60L
-            timelineSpeed >= 1.5f -> 36L
+        // Klasifikasi memakai kecepatan waktu video (ms video / ms nyata),
+        // bukan jarak piksel. Karena itu ambang tetap konsisten saat zoom in/out.
+        // Prioritas tahap ini adalah kelancaran decoder: flick mengirim lebih jarang
+        // dan latest-wins, gerakan normal seimbang, gerakan presisi menunggu seek.
+        val scrubGestureMode = when {
+            timelineSpeed >= 6f -> "FLICK"
+            timelineSpeed >= 1.5f -> "NORMAL"
+            else -> "PRECISION"
+        }
+        scrubSlowMode = scrubGestureMode == "PRECISION"
+        scrubFrameIntervalMs = when (scrubGestureMode) {
+            "FLICK" -> 85L
+            "NORMAL" -> 55L
             else -> 50L
         }
         lastScrubInputPositionMs = target
@@ -17642,7 +17649,9 @@ class TimelineView(
                     controller.clampOffset()
                     controller.positionMs = centerTime()
                     val now = SystemClock.uptimeMillis()
-                    if (lastFlingPreviewUpdateMs == 0L || now - lastFlingPreviewUpdateMs >= 42L) {
+                    // Momentum tetap menggerakkan timeline tiap frame animasi,
+                    // tetapi decoder hanya diminta preview sekitar 15 FPS.
+                    if (lastFlingPreviewUpdateMs == 0L || now - lastFlingPreviewUpdateMs >= 67L) {
                         lastFlingPreviewUpdateMs = now
                         onChange(controller.positionMs)
                     }
