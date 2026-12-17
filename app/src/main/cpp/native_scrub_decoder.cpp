@@ -10,6 +10,7 @@
 #include <cstring>
 #include <cstdint>
 #include <mutex>
+#include <memory>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -38,13 +39,13 @@ struct Decoder {
 };
 
 std::mutex g_mutex;
-std::vector<std::pair<jlong, Decoder*>> g_decoders;
+std::vector<std::pair<jlong, std::shared_ptr<Decoder>>> g_decoders;
 std::atomic<jlong> g_nextHandle{1};
 
-Decoder* findDecoder(jlong handle) {
+std::shared_ptr<Decoder> findDecoder(jlong handle) {
     std::lock_guard<std::mutex> lock(g_mutex);
     for (auto& item : g_decoders) if (item.first == handle) return item.second;
-    return nullptr;
+    return {};
 }
 
 bool configureDecoder(Decoder* d, int fd, jlong offset, jlong length, ANativeWindow* window) {
@@ -147,14 +148,16 @@ void decoderLoop(Decoder* d) {
     }
 }
 
-void destroyDecoder(Decoder* d) {
+void destroyDecoder(const std::shared_ptr<Decoder>& d) {
     if (!d) return;
     d->stopping.store(true, std::memory_order_release);
     if (d->worker.joinable()) d->worker.join();
     if (d->codec) { AMediaCodec_stop(d->codec); AMediaCodec_delete(d->codec); }
     if (d->extractor) AMediaExtractor_delete(d->extractor);
-    if (d->window) ANativeWindow_release(d->window);
-    delete d;
+    if (d->window) {
+        ANativeWindow_release(d->window);
+        d->window = nullptr;
+    }
 }
 }
 
@@ -165,17 +168,16 @@ Java_com_kanzz_editor_NativeScrubDecoder_nativeCreate(
     if (ownedFd < 0) return 0;
     ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
     if (!window) { close(ownedFd); return 0; }
-    auto* d = new Decoder();
-    const bool configured = configureDecoder(d, ownedFd, offset, length, window);
+    auto d = std::make_shared<Decoder>();
+    const bool configured = configureDecoder(d.get(), ownedFd, offset, length, window);
     close(ownedFd);
     if (!configured) {
         if (d->codec) AMediaCodec_delete(d->codec);
         if (d->extractor) AMediaExtractor_delete(d->extractor);
         ANativeWindow_release(window);
-        delete d;
         return 0;
     }
-    d->worker = std::thread(decoderLoop, d);
+    d->worker = std::thread(decoderLoop, d.get());
     const jlong handle = g_nextHandle.fetch_add(1, std::memory_order_relaxed);
     { std::lock_guard<std::mutex> lock(g_mutex); g_decoders.emplace_back(handle, d); }
     return handle;
@@ -183,17 +185,17 @@ Java_com_kanzz_editor_NativeScrubDecoder_nativeCreate(
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_kanzz_editor_NativeScrubDecoder_nativeSeek(JNIEnv*, jobject, jlong handle, jlong positionMs) {
-    Decoder* d = findDecoder(handle);
-    if (!d) return 0;
+    auto d = findDecoder(handle);
+    if (!d || d->stopping.load(std::memory_order_acquire)) return 0;
     const jlong gen = d->generation.fetch_add(1, std::memory_order_acq_rel) + 1;
     d->targetUs.store(positionMs < 0 ? 0 : positionMs * 1000, std::memory_order_release);
-    { std::lock_guard<std::mutex> lock(d->commandMutex); d->seekPending = true; }
+    { std::lock_guard<std::mutex> lock(d->commandMutex); if (d->stopping.load(std::memory_order_acquire)) return 0; d->seekPending = true; }
     return gen;
 }
 
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_kanzz_editor_NativeScrubDecoder_nativeStats(JNIEnv* env, jobject, jlong handle) {
-    Decoder* d = findDecoder(handle);
+    auto d = findDecoder(handle);
     if (!d) return env->NewStringUTF("decoder=missing");
     char buffer[192];
     snprintf(buffer, sizeof(buffer), "generation=%lld;decoded=%lld;rendered=%lld;dropped=%lld;durationUs=%lld",
@@ -205,7 +207,7 @@ Java_com_kanzz_editor_NativeScrubDecoder_nativeStats(JNIEnv* env, jobject, jlong
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_kanzz_editor_NativeScrubDecoder_nativeRelease(JNIEnv*, jobject, jlong handle) {
-    Decoder* d = nullptr;
+    std::shared_ptr<Decoder> d;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
         for (auto it = g_decoders.begin(); it != g_decoders.end(); ++it) {
