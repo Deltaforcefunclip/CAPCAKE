@@ -1,9 +1,24 @@
 cmake_minimum_required(VERSION 3.18)
-project(rifejni)
+project(scrubengine LANGUAGES CXX)
+
 set(CMAKE_CXX_STANDARD 17)
-set(ncnn_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ncnn/${ANDROID_ABI}/lib/cmake/ncnn)
-find_package(ncnn REQUIRED)
-file(GLOB SRC ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
-add_library(rifejni SHARED ${SRC})
-target_include_directories(rifejni PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(rifejni ncnn android log)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+add_library(scrubengine SHARED
+    native_scrub_scheduler.cpp
+)
+
+target_compile_options(scrubengine PRIVATE
+    -Wall
+    -Wextra
+    -Werror
+)
+
+find_library(android-lib android)
+find_library(log-lib log)
+
+target_link_libraries(scrubengine
+    ${android-lib}
+    ${log-lib}
+)
