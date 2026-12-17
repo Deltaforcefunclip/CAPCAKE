@@ -54,6 +54,11 @@ std::shared_ptr<Decoder> findDecoder(jlong handle) {
     return {};
 }
 
+void signalFrame(Decoder* d) {
+    std::lock_guard<std::mutex> lock(d->frameMutex);
+    d->frameCondition.notify_all();
+}
+
 bool configureDecoder(Decoder* d, int fd, jlong offset, jlong length, ANativeWindow* window) {
     d->extractor = AMediaExtractor_new();
     if (!d->extractor || AMediaExtractor_setDataSourceFd(d->extractor, fd, offset, length) != AMEDIA_OK) return false;
@@ -182,17 +187,24 @@ void decoderLoop(Decoder* d) {
             if (render && releaseStatus == AMEDIA_OK) {
                 d->rendered.fetch_add(1, std::memory_order_relaxed);
                 d->lastRenderedPtsUs.store(info.presentationTimeUs, std::memory_order_release);
-                d->lastRenderedGeneration.store(requestedGeneration, std::memory_order_release);
                 // For an out-of-range request, keep rendering decoded frames
                 // until EOS so the Surface retains the actual final frame.
-                if (!finalFrameFallback || endOfStream) frameDelivered = true;
-                d->frameCondition.notify_all();
-            } else {
+                if (!finalFrameFallback) {
+                    d->lastRenderedGeneration.store(requestedGeneration, std::memory_order_release);
+                    frameDelivered = true;
+                    signalFrame(d);
+                }
+            } else if (info.size > 0) {
                 d->dropped.fetch_add(1, std::memory_order_relaxed);
             }
             if (endOfStream) {
                 inputEos = true;
                 frameDelivered = true;
+                if (finalFrameFallback
+                        && requestedGeneration == d->generation.load(std::memory_order_acquire)) {
+                    d->lastRenderedGeneration.store(requestedGeneration, std::memory_order_release);
+                    signalFrame(d);
+                }
             }
         }
     }
@@ -201,7 +213,7 @@ void decoderLoop(Decoder* d) {
 void destroyDecoder(const std::shared_ptr<Decoder>& d) {
     if (!d) return;
     d->stopping.store(true, std::memory_order_release);
-    d->frameCondition.notify_all();
+    signalFrame(d.get());
     if (d->worker.joinable()) d->worker.join();
     if (d->codec) { AMediaCodec_stop(d->codec); AMediaCodec_delete(d->codec); }
     if (d->extractor) AMediaExtractor_delete(d->extractor);
@@ -238,17 +250,20 @@ extern "C" JNIEXPORT jlong JNICALL
 Java_com_kanzz_editor_NativeScrubDecoder_nativeSeek(JNIEnv*, jobject, jlong handle, jlong positionMs) {
     auto d = findDecoder(handle);
     if (!d || d->stopping.load(std::memory_order_acquire)) return 0;
-    std::lock_guard<std::mutex> lock(d->commandMutex);
-    if (d->stopping.load(std::memory_order_acquire)) return 0;
-    const jlong gen = d->generation.fetch_add(1, std::memory_order_acq_rel) + 1;
-    const jlong safePositionMs = positionMs < 0 ? 0 : positionMs;
-    const jlong maxPositionMs = d->durationUs > 0 ? d->durationUs / 1000 : INT64_MAX / 1000;
-    const bool atOrBeyondEnd = d->durationUs > 0 && safePositionMs >= maxPositionMs;
-    const jlong clampedPositionMs = safePositionMs > maxPositionMs ? maxPositionMs : safePositionMs;
-    const jlong targetUs = atOrBeyondEnd ? d->durationUs : clampedPositionMs * 1000;
-    d->targetUs.store(targetUs, std::memory_order_release);
-    d->seekPending = true;
-    d->frameCondition.notify_all();
+    jlong gen = 0;
+    {
+        std::lock_guard<std::mutex> lock(d->commandMutex);
+        if (d->stopping.load(std::memory_order_acquire)) return 0;
+        gen = d->generation.fetch_add(1, std::memory_order_acq_rel) + 1;
+        const jlong safePositionMs = positionMs < 0 ? 0 : positionMs;
+        const jlong maxPositionMs = d->durationUs > 0 ? d->durationUs / 1000 : INT64_MAX / 1000;
+        const bool atOrBeyondEnd = d->durationUs > 0 && safePositionMs >= maxPositionMs;
+        const jlong clampedPositionMs = safePositionMs > maxPositionMs ? maxPositionMs : safePositionMs;
+        const jlong targetUs = atOrBeyondEnd ? d->durationUs : clampedPositionMs * 1000;
+        d->targetUs.store(targetUs, std::memory_order_release);
+        d->seekPending = true;
+    }
+    signalFrame(d.get());
     return gen;
 }
 
