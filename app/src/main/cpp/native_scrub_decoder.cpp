@@ -157,6 +157,7 @@ void decoderLoop(Decoder* d) {
         if (outputIndex >= 0) {
             const jlong target = d->targetUs.load(std::memory_order_acquire);
             const bool reachedTarget = info.presentationTimeUs >= target;
+            const bool finalFrameFallback = d->durationUs > 0 && target >= d->durationUs;
             const bool endOfStream = (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0;
             bool render = false;
             media_status_t releaseStatus = AMEDIA_OK;
@@ -166,7 +167,7 @@ void decoderLoop(Decoder* d) {
             {
                 std::lock_guard<std::mutex> lock(d->commandMutex);
                 render = requestedGeneration == d->generation.load(std::memory_order_acquire)
-                        && info.size > 0 && (reachedTarget || endOfStream);
+                        && info.size > 0 && (reachedTarget || finalFrameFallback);
                 releaseStatus = AMediaCodec_releaseOutputBuffer(
                         d->codec, static_cast<size_t>(outputIndex), render);
             }
@@ -179,11 +180,16 @@ void decoderLoop(Decoder* d) {
                 d->rendered.fetch_add(1, std::memory_order_relaxed);
                 d->lastRenderedPtsUs.store(info.presentationTimeUs, std::memory_order_release);
                 d->lastRenderedGeneration.store(requestedGeneration, std::memory_order_release);
-                frameDelivered = true;
+                // For an out-of-range request, keep rendering decoded frames
+                // until EOS so the Surface retains the actual final frame.
+                if (!finalFrameFallback || endOfStream) frameDelivered = true;
             } else {
                 d->dropped.fetch_add(1, std::memory_order_relaxed);
             }
-            if (endOfStream) inputEos = true;
+            if (endOfStream) {
+                inputEos = true;
+                frameDelivered = true;
+            }
         }
     }
 }
