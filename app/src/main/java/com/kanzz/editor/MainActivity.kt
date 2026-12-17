@@ -5133,6 +5133,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         target = target.coerceIn(0L, videoClipManager.durationMs)
+        // Set authoritative frame-step clock BEFORE updateTime(); that method
+        // runs below and must never read the previous frame/player clock.
+        if (frameStepPreviewActive) frameStepPositionMs = target
         timelineController.setPosition(target)
         pendingScrubPositionMs = target
         if (frameStepPreviewActive) {
