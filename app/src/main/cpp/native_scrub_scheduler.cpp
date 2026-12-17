@@ -1,14 +1,13 @@
 #include <jni.h>
 #include <atomic>
 #include <cstdint>
-#include <mutex>
+#include <cstdio>
 
 namespace {
 std::atomic<jlong> g_generation{0};
 std::atomic<jlong> g_latest_position_ms{0};
 std::atomic<jlong> g_submitted{0};
 std::atomic<jlong> g_cancelled{0};
-std::mutex g_state_mutex;
 }
 
 extern "C" JNIEXPORT jlong JNICALL
