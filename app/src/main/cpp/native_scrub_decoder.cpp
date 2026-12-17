@@ -98,6 +98,7 @@ void decoderLoop(Decoder* d) {
             if (d->seekPending) {
                 doSeek = true;
                 seekUs = d->targetUs.load(std::memory_order_relaxed);
+                requestedGeneration = d->generation.load(std::memory_order_relaxed);
                 d->seekPending = false;
             }
         }
@@ -113,11 +114,15 @@ void decoderLoop(Decoder* d) {
                 LOGE("extractor seek failed: %d", static_cast<int>(seekStatus));
                 break;
             }
-            // This decoder uses synchronous dequeue APIs; after flush it resumes
-            // automatically on the next dequeueInputBuffer call. Do not call start().
+            // A flushed MediaCodec must be started again before synchronous
+            // dequeue calls can resume.
+            const media_status_t startStatus = AMediaCodec_start(d->codec);
+            if (startStatus != AMEDIA_OK) {
+                LOGE("codec restart after flush failed: %d", static_cast<int>(startStatus));
+                break;
+            }
             inputEos = false;
             frameDelivered = false;
-            requestedGeneration = d->generation.load(std::memory_order_acquire);
         }
 
         if (frameDelivered) {
@@ -209,9 +214,14 @@ extern "C" JNIEXPORT jlong JNICALL
 Java_com_kanzz_editor_NativeScrubDecoder_nativeSeek(JNIEnv*, jobject, jlong handle, jlong positionMs) {
     auto d = findDecoder(handle);
     if (!d || d->stopping.load(std::memory_order_acquire)) return 0;
+    std::lock_guard<std::mutex> lock(d->commandMutex);
+    if (d->stopping.load(std::memory_order_acquire)) return 0;
     const jlong gen = d->generation.fetch_add(1, std::memory_order_acq_rel) + 1;
-    d->targetUs.store(positionMs < 0 ? 0 : positionMs * 1000, std::memory_order_release);
-    { std::lock_guard<std::mutex> lock(d->commandMutex); if (d->stopping.load(std::memory_order_acquire)) return 0; d->seekPending = true; }
+    const jlong safePositionMs = positionMs < 0 ? 0 : positionMs;
+    const jlong maxPositionMs = d->durationUs > 0 ? d->durationUs / 1000 : INT64_MAX / 1000;
+    const jlong clampedPositionMs = safePositionMs > maxPositionMs ? maxPositionMs : safePositionMs;
+    d->targetUs.store(clampedPositionMs * 1000, std::memory_order_release);
+    d->seekPending = true;
     return gen;
 }
 
