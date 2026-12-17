@@ -663,6 +663,19 @@ class MainActivity : AppCompatActivity() {
                 handoffScrubPreviewFrame()
                 recordPlaybackDiagnostic("SCRUB_CACHE_HANDOFF item=$index position=${player.currentPosition}ms")
             }
+            if (frameStepAwaitingMainFrame &&
+                groupIsVideo(index) &&
+                kotlin.math.abs(player.currentPosition - pendingScrubPositionMs) <= 250L
+            ) {
+                frameStepAwaitingMainFrame = false
+                scrubPreviewImageView?.apply {
+                    setImageDrawable(null)
+                    visibility = View.GONE
+                }
+                recordPlaybackDiagnostic(
+                    "FRAME_STEP_HANDOFF mainPosition=${player.currentPosition}ms target=${pendingScrubPositionMs}ms"
+                )
+            }
             if (groupIsVideo(index) && ::playerView.isInitialized) {
                 // Media3 PlayerView menampilkan still image pada exo_image di atas TextureView.
                 // Pada sebagian transisi ImageRenderer -> video, ImageView itu tidak tersembunyi
@@ -861,6 +874,8 @@ class MainActivity : AppCompatActivity() {
     private var frameStepPreviewActive = false
     private var frameStepPositionMs = 0L
     private var frameStepDirection = 1
+    // Tahan bitmap frame-step sampai player utama merender frame pada posisi akhir.
+    private var frameStepAwaitingMainFrame = false
     // Decoder/cache frame-step berdiri sendiri; jalur scrub normal tidak disentuh.
     private var frameStepReader: FrameStepReader? = null
     private var frameStepProxyManager: FrameStepProxyManager? = null
@@ -5024,13 +5039,11 @@ class MainActivity : AppCompatActivity() {
                         frameStepPreviewActive = false
                         frameStepReader?.cancelPending()
                         scrubPreviewRequestId++
-                        scrubPreviewImageView?.apply {
-                            setImageDrawable(null)
-                            visibility = View.GONE
-                        }
                         recordPlaybackDiagnostic("FRAME_STEP_HOLD_END direction=$direction")
-                        // Kembalikan tampilan ke player utama pada posisi terakhir, satu kali saja.
+                        // Pertahankan frame terakhir sampai player utama benar-benar merender target.
                         val finalPosition = frameStepPositionMs.coerceIn(0L, projectDurationMs())
+                        frameStepAwaitingMainFrame = true
+                        pendingScrubPositionMs = finalPosition
                         timelineController.setPosition(finalPosition)
                         timeline.invalidate()
                         stopDedicatedScrubProxy()
@@ -5051,11 +5064,9 @@ class MainActivity : AppCompatActivity() {
                         frameStepPreviewActive = false
                         frameStepReader?.cancelPending()
                         scrubPreviewRequestId++
-                        scrubPreviewImageView?.apply {
-                            setImageDrawable(null)
-                            visibility = View.GONE
-                        }
                         val finalPosition = frameStepPositionMs.coerceIn(0L, projectDurationMs())
+                        frameStepAwaitingMainFrame = true
+                        pendingScrubPositionMs = finalPosition
                         timelineController.setPosition(finalPosition)
                         timeline.invalidate()
                         stopDedicatedScrubProxy()
