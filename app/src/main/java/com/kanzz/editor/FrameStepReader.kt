@@ -55,6 +55,7 @@ class FrameStepReader(
     private var inputEos = false
     private var lastOutputPtsUs = -1L
     private var decoderPositioned = false
+    private var decoderOutputEos = false
     private var sourceWidth = 0
     private var sourceHeight = 0
     private val bufferInfo = MediaCodec.BufferInfo()
@@ -135,15 +136,25 @@ class FrameStepReader(
 
             // Forward stepping continues the same decode session. Only reverse
             // seeks or large discontinuities flush and reposition the decoder.
+            // Sebagian codec OEM berhenti mengirim output setelah EOS meskipun
+            // sesi reader masih dipakai. Buka ulang sesi sebelum melayani target
+            // berikutnya agar decoder tidak tertinggal dalam keadaan EOS.
+            if (decoderOutputEos && request.timeUs > lastOutputPtsUs) {
+                openDecoder(request.file)
+            }
+            val activeExtractor = extractor ?: return fallbackFrame(request)
+            val activeCodec = decoder ?: return fallbackFrame(request)
+
             if (!decoderPositioned || lastOutputPtsUs >= 0L &&
                 (request.timeUs + request.frameDurationUs < lastOutputPtsUs ||
                     request.timeUs - lastOutputPtsUs > 2_000_000L)
             ) {
                 // Position the first request directly; otherwise the decoder
                 // would needlessly decode the proxy from its beginning.
-                ex.seekTo(request.timeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-                codec.flush()
+                activeExtractor.seekTo(request.timeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                activeCodec.flush()
                 inputEos = false
+                decoderOutputEos = false
                 lastOutputPtsUs = -1L
                 decoderPositioned = true
             }
@@ -154,37 +165,37 @@ class FrameStepReader(
             var reachedTarget = false
             while (!reachedTarget && android.os.SystemClock.elapsedRealtime() < deadline && !isClosed()) {
                 if (!inputEos) {
-                    val inputIndex = codec.dequeueInputBuffer(5_000L)
+                    val inputIndex = activeCodec.dequeueInputBuffer(5_000L)
                     if (inputIndex >= 0) {
-                        val input = codec.getInputBuffer(inputIndex)
+                        val input = activeCodec.getInputBuffer(inputIndex)
                         if (input == null) {
-                            codec.queueInputBuffer(inputIndex, 0, 0, 0L, 0)
+                            activeCodec.queueInputBuffer(inputIndex, 0, 0, 0L, 0)
                         } else {
                             input.clear()
                             val sampleSize = ex.readSampleData(input, 0)
                             if (sampleSize < 0) {
-                                codec.queueInputBuffer(
+                                activeCodec.queueInputBuffer(
                                     inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
                                 )
                                 inputEos = true
                             } else {
-                                codec.queueInputBuffer(
-                                    inputIndex, 0, sampleSize, ex.sampleTime,
+                                activeCodec.queueInputBuffer(
+                                    inputIndex, 0, sampleSize, activeExtractor.sampleTime,
                                     if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0)
                                         MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                                 )
-                                ex.advance()
+                                activeExtractor.advance()
                             }
                         }
                     }
                 }
 
-                val outputIndex = codec.dequeueOutputBuffer(bufferInfo, 5_000L)
+                val outputIndex = activeCodec.dequeueOutputBuffer(bufferInfo, 5_000L)
                 when {
                     outputIndex >= 0 -> {
                         val pts = bufferInfo.presentationTimeUs
                         if (bufferInfo.size > 0) {
-                            val image = runCatching { codec.getOutputImage(outputIndex) }.getOrNull()
+                            val image = runCatching { activeCodec.getOutputImage(outputIndex) }.getOrNull()
                             if (image != null) {
                                 val frame = imageToBitmap(image)
                                 image.close()
@@ -196,13 +207,14 @@ class FrameStepReader(
                             }
                         }
                         val eos = bufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-                        codec.releaseOutputBuffer(outputIndex, false)
+                        activeCodec.releaseOutputBuffer(outputIndex, false)
+                        if (eos) decoderOutputEos = true
                         lastOutputPtsUs = pts
                         if (best != null && pts >= request.timeUs) reachedTarget = true
                         if (eos) reachedTarget = true
                     }
                     outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        val fmt = codec.outputFormat
+                        val fmt = activeCodec.outputFormat
                         sourceWidth = fmt.getInteger(MediaFormat.KEY_WIDTH, sourceWidth)
                         sourceHeight = fmt.getInteger(MediaFormat.KEY_HEIGHT, sourceHeight)
                     }
@@ -212,7 +224,14 @@ class FrameStepReader(
                 }
             }
 
-            val result = best ?: fallbackFrame(request)
+            // Jangan menyimpan frame lama sebagai hasil target baru saat proxy
+            // mencapai EOF atau decoder gagal mengejar timestamp yang diminta.
+            val bestIsTarget = best != null &&
+                bestPts >= request.timeUs - request.frameDurationUs
+            val result = if (bestIsTarget) best else {
+                best?.recycle()
+                fallbackFrame(request)
+            }
             if (result != null && !isClosed()) {
                 cache.put(request.key, result)
             }
@@ -252,7 +271,9 @@ class FrameStepReader(
         videoTrack = track
         activeFile = path
         inputEos = false
+        decoderOutputEos = false
         lastOutputPtsUs = -1L
+        decoderPositioned = false
         sourceWidth = videoFormat.getInteger(MediaFormat.KEY_WIDTH, maxEdge)
         sourceHeight = videoFormat.getInteger(MediaFormat.KEY_HEIGHT, maxEdge)
     }
@@ -348,6 +369,7 @@ class FrameStepReader(
         activeFile = null
         videoTrack = -1
         inputEos = false
+        decoderOutputEos = false
         lastOutputPtsUs = -1L
         decoderPositioned = false
     }
