@@ -26,6 +26,7 @@ struct Decoder {
     AMediaExtractor* extractor = nullptr;
     AMediaCodec* codec = nullptr;
     ANativeWindow* window = nullptr;
+    int ownedFd = -1;
     std::thread worker;
     std::atomic<bool> stopping{false};
     std::atomic<jlong> generation{0};
@@ -221,6 +222,7 @@ void destroyDecoder(const std::shared_ptr<Decoder>& d) {
     if (d->worker.joinable()) d->worker.join();
     if (d->codec) { AMediaCodec_stop(d->codec); AMediaCodec_delete(d->codec); }
     if (d->extractor) AMediaExtractor_delete(d->extractor);
+    if (d->ownedFd >= 0) { close(d->ownedFd); d->ownedFd = -1; }
     if (d->window) {
         ANativeWindow_release(d->window);
         d->window = nullptr;
@@ -236,11 +238,12 @@ Java_com_kanzz_editor_NativeScrubDecoder_nativeCreate(
     ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
     if (!window) { close(ownedFd); return 0; }
     auto d = std::make_shared<Decoder>();
-    const bool configured = configureDecoder(d.get(), ownedFd, offset, length, window);
-    close(ownedFd);
+    d->ownedFd = ownedFd;
+    const bool configured = configureDecoder(d.get(), d->ownedFd, offset, length, window);
     if (!configured) {
         if (d->codec) AMediaCodec_delete(d->codec);
         if (d->extractor) AMediaExtractor_delete(d->extractor);
+        if (d->ownedFd >= 0) { close(d->ownedFd); d->ownedFd = -1; }
         ANativeWindow_release(window);
         return 0;
     }
