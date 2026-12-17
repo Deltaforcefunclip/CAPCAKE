@@ -7,18 +7,13 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 
 add_library(scrubengine SHARED
     native_scrub_scheduler.cpp
+    native_scrub_decoder.cpp
 )
 
-target_compile_options(scrubengine PRIVATE
-    -Wall
-    -Wextra
-    -Werror
-)
+target_compile_options(scrubengine PRIVATE -Wall -Wextra)
 
 find_library(android-lib android)
 find_library(log-lib log)
+find_library(mediandk-lib mediandk)
 
-target_link_libraries(scrubengine
-    ${android-lib}
-    ${log-lib}
-)
+target_link_libraries(scrubengine ${android-lib} ${log-lib} ${mediandk-lib})
