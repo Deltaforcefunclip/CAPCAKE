@@ -54,6 +54,7 @@ class FrameStepReader(
     private var videoTrack = -1
     private var inputEos = false
     private var lastOutputPtsUs = -1L
+    private var decoderPositioned = false
     private var sourceWidth = 0
     private var sourceHeight = 0
     private val bufferInfo = MediaCodec.BufferInfo()
@@ -134,14 +135,17 @@ class FrameStepReader(
 
             // Forward stepping continues the same decode session. Only reverse
             // seeks or large discontinuities flush and reposition the decoder.
-            if (lastOutputPtsUs >= 0L &&
+            if (!decoderPositioned || lastOutputPtsUs >= 0L &&
                 (request.timeUs + request.frameDurationUs < lastOutputPtsUs ||
                     request.timeUs - lastOutputPtsUs > 2_000_000L)
             ) {
+                // Position the first request directly; otherwise the decoder
+                // would needlessly decode the proxy from its beginning.
                 ex.seekTo(request.timeUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                 codec.flush()
                 inputEos = false
                 lastOutputPtsUs = -1L
+                decoderPositioned = true
             }
 
             var best: Bitmap? = null
@@ -344,6 +348,7 @@ class FrameStepReader(
         videoTrack = -1
         inputEos = false
         lastOutputPtsUs = -1L
+        decoderPositioned = false
     }
 
     override fun close() {
