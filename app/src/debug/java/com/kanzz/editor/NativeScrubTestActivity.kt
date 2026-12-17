@@ -62,8 +62,10 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
         mainLayout.addView(titleView, matchWrap())
 
         surfaceView = SurfaceView(this)
+        // Keep the preview bounded so the controls and native diagnostics
+        // remain visible on phones with short screens.
         mainLayout.addView(surfaceView, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(220)
         ))
 
         val pickButton = Button(this).apply {
@@ -176,22 +178,31 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
         monitorExecutor.execute {
             while (monitorRunning.get() && decoderHandle == handle) {
                 val generation = latestGeneration.get()
-                if (generation > 0L) {
-                    val completed = try {
-                        NativeScrubDecoder.nativeWaitForFrame(handle, generation, 500L)
+                val completed = if (generation > 0L) {
+                    try {
+                        NativeScrubDecoder.nativeWaitForFrame(handle, generation, 250L)
                     } catch (_: Exception) { false }
-                    if (completed && monitorRunning.get()) {
-                        val stats = try { NativeScrubDecoder.nativeStats(handle) } catch (_: Exception) { "stats unavailable" }
-                        mainHandler.post {
-                            if (decoderHandle == handle) {
-                                val pts = parseStat(stats, "lastRenderedPtsUs") / 1000
-                                statusView.text = "Frame tampil • gen $generation • PTS $pts ms\n$stats"
+                } else false
+                val stats = try {
+                    NativeScrubDecoder.nativeStats(handle)
+                } catch (error: Exception) {
+                    "stats unavailable: ${error.message}"
+                }
+                if (monitorRunning.get()) {
+                    mainHandler.post {
+                        if (decoderHandle == handle) {
+                            val pts = parseStat(stats, "lastRenderedPtsUs") / 1000
+                            val error = parseStat(stats, "workerError")
+                            val state = when {
+                                error != 0L -> "NATIVE ERROR • code $error"
+                                completed -> "FRAME TAMPIL • gen $generation • PTS $pts ms"
+                                else -> "MENUNGGU FRAME • gen $generation"
                             }
+                            statusView.text = "$state\n$stats"
                         }
                     }
-                } else {
-                    Thread.sleep(20L)
                 }
+                if (generation <= 0L) Thread.sleep(50L)
             }
         }
     }
