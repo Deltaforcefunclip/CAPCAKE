@@ -32,6 +32,7 @@ struct Decoder {
     std::atomic<jlong> decoded{0};
     std::atomic<jlong> rendered{0};
     std::atomic<jlong> dropped{0};
+    std::atomic<jlong> lastRenderedPtsUs{-1};
     std::mutex commandMutex;
     bool seekPending = false;
     int videoTrack = -1;
@@ -147,14 +148,24 @@ void decoderLoop(Decoder* d) {
             const bool current = requestedGeneration == d->generation.load(std::memory_order_acquire);
             const jlong target = d->targetUs.load(std::memory_order_acquire);
             const bool reachedTarget = info.presentationTimeUs >= target;
-            const bool render = current && info.size > 0 && reachedTarget;
-            AMediaCodec_releaseOutputBuffer(d->codec, static_cast<size_t>(outputIndex), render);
+            const bool endOfStream = (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0;
+            // If the requested time is beyond the final frame, show the last
+            // available frame instead of leaving the preview blank.
+            const bool render = current && info.size > 0 && (reachedTarget || endOfStream);
+            const media_status_t releaseStatus = AMediaCodec_releaseOutputBuffer(
+                    d->codec, static_cast<size_t>(outputIndex), render);
+            if (releaseStatus != AMEDIA_OK) {
+                LOGE("release output buffer failed: %d", static_cast<int>(releaseStatus));
+            }
             d->decoded.fetch_add(1, std::memory_order_relaxed);
-            if (render) {
+            if (render && releaseStatus == AMEDIA_OK) {
                 d->rendered.fetch_add(1, std::memory_order_relaxed);
+                d->lastRenderedPtsUs.store(info.presentationTimeUs, std::memory_order_release);
                 frameDelivered = true;
-            } else d->dropped.fetch_add(1, std::memory_order_relaxed);
-            if ((info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0) inputEos = true;
+            } else {
+                d->dropped.fetch_add(1, std::memory_order_relaxed);
+            }
+            if (endOfStream) inputEos = true;
         }
     }
 }
@@ -208,11 +219,12 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_kanzz_editor_NativeScrubDecoder_nativeStats(JNIEnv* env, jobject, jlong handle) {
     auto d = findDecoder(handle);
     if (!d) return env->NewStringUTF("decoder=missing");
-    char buffer[192];
-    snprintf(buffer, sizeof(buffer), "generation=%lld;decoded=%lld;rendered=%lld;dropped=%lld;durationUs=%lld",
+    char buffer[224];
+    snprintf(buffer, sizeof(buffer), "generation=%lld;decoded=%lld;rendered=%lld;dropped=%lld;durationUs=%lld;lastRenderedPtsUs=%lld",
         static_cast<long long>(d->generation.load()), static_cast<long long>(d->decoded.load()),
         static_cast<long long>(d->rendered.load()), static_cast<long long>(d->dropped.load()),
-        static_cast<long long>(d->durationUs));
+        static_cast<long long>(d->durationUs),
+        static_cast<long long>(d->lastRenderedPtsUs.load()));
     return env->NewStringUTF(buffer);
 }
 
