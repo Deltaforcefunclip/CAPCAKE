@@ -33,6 +33,8 @@ struct Decoder {
     std::atomic<jlong> rendered{0};
     std::atomic<jlong> dropped{0};
     std::atomic<jlong> lastRenderedPtsUs{-1};
+    std::atomic<jlong> lastRenderedGeneration{-1};
+    std::atomic<int> workerError{0};
     std::mutex commandMutex;
     bool seekPending = false;
     int videoTrack = -1;
@@ -105,12 +107,14 @@ void decoderLoop(Decoder* d) {
         if (doSeek) {
             const media_status_t flushStatus = AMediaCodec_flush(d->codec);
             if (flushStatus != AMEDIA_OK) {
+                d->workerError.store(static_cast<int>(flushStatus), std::memory_order_release);
                 LOGE("codec flush failed: %d", static_cast<int>(flushStatus));
                 break;
             }
             const media_status_t seekStatus = AMediaExtractor_seekTo(
                     d->extractor, seekUs, AMEDIAEXTRACTOR_SEEK_CLOSEST_SYNC);
             if (seekStatus != AMEDIA_OK) {
+                d->workerError.store(static_cast<int>(seekStatus), std::memory_order_release);
                 LOGE("extractor seek failed: %d", static_cast<int>(seekStatus));
                 break;
             }
@@ -118,6 +122,7 @@ void decoderLoop(Decoder* d) {
             // dequeue calls can resume.
             const media_status_t startStatus = AMediaCodec_start(d->codec);
             if (startStatus != AMEDIA_OK) {
+                d->workerError.store(static_cast<int>(startStatus), std::memory_order_release);
                 LOGE("codec restart after flush failed: %d", static_cast<int>(startStatus));
                 break;
             }
@@ -150,22 +155,30 @@ void decoderLoop(Decoder* d) {
 
         const ssize_t outputIndex = AMediaCodec_dequeueOutputBuffer(d->codec, &info, 4000);
         if (outputIndex >= 0) {
-            const bool current = requestedGeneration == d->generation.load(std::memory_order_acquire);
             const jlong target = d->targetUs.load(std::memory_order_acquire);
             const bool reachedTarget = info.presentationTimeUs >= target;
             const bool endOfStream = (info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0;
-            // If the requested time is beyond the final frame, show the last
-            // available frame instead of leaving the preview blank.
-            const bool render = current && info.size > 0 && (reachedTarget || endOfStream);
-            const media_status_t releaseStatus = AMediaCodec_releaseOutputBuffer(
-                    d->codec, static_cast<size_t>(outputIndex), render);
+            bool render = false;
+            media_status_t releaseStatus = AMEDIA_OK;
+            // Serialize the final generation check and Surface hand-off against
+            // nativeSeek(), so a newly submitted request cannot slip between
+            // the stale check and releaseOutputBuffer(render=true).
+            {
+                std::lock_guard<std::mutex> lock(d->commandMutex);
+                render = requestedGeneration == d->generation.load(std::memory_order_acquire)
+                        && info.size > 0 && (reachedTarget || endOfStream);
+                releaseStatus = AMediaCodec_releaseOutputBuffer(
+                        d->codec, static_cast<size_t>(outputIndex), render);
+            }
             if (releaseStatus != AMEDIA_OK) {
+                d->workerError.store(static_cast<int>(releaseStatus), std::memory_order_release);
                 LOGE("release output buffer failed: %d", static_cast<int>(releaseStatus));
             }
             d->decoded.fetch_add(1, std::memory_order_relaxed);
             if (render && releaseStatus == AMEDIA_OK) {
                 d->rendered.fetch_add(1, std::memory_order_relaxed);
                 d->lastRenderedPtsUs.store(info.presentationTimeUs, std::memory_order_release);
+                d->lastRenderedGeneration.store(requestedGeneration, std::memory_order_release);
                 frameDelivered = true;
             } else {
                 d->dropped.fetch_add(1, std::memory_order_relaxed);
@@ -230,11 +243,13 @@ Java_com_kanzz_editor_NativeScrubDecoder_nativeStats(JNIEnv* env, jobject, jlong
     auto d = findDecoder(handle);
     if (!d) return env->NewStringUTF("decoder=missing");
     char buffer[224];
-    snprintf(buffer, sizeof(buffer), "generation=%lld;decoded=%lld;rendered=%lld;dropped=%lld;durationUs=%lld;lastRenderedPtsUs=%lld",
+    snprintf(buffer, sizeof(buffer), "generation=%lld;decoded=%lld;rendered=%lld;dropped=%lld;durationUs=%lld;lastRenderedPtsUs=%lld;lastRenderedGeneration=%lld;workerError=%d",
         static_cast<long long>(d->generation.load()), static_cast<long long>(d->decoded.load()),
         static_cast<long long>(d->rendered.load()), static_cast<long long>(d->dropped.load()),
         static_cast<long long>(d->durationUs),
-        static_cast<long long>(d->lastRenderedPtsUs.load()));
+        static_cast<long long>(d->lastRenderedPtsUs.load()),
+        static_cast<long long>(d->lastRenderedGeneration.load()),
+        d->workerError.load(std::memory_order_acquire));
     return env->NewStringUTF(buffer);
 }
 
