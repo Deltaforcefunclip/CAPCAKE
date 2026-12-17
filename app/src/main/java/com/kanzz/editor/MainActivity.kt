@@ -955,6 +955,7 @@ class MainActivity : AppCompatActivity() {
                         callbackSeekSerial == scrubSeekRequestSerial
                     ) {
                         scrubSeekInFlight = false
+                        scrubConsecutiveSeekTimeouts = 0
                         handler.removeCallbacks(scrubSeekWatchdogRunnable)
                         recordPlaybackDiagnostic(
                             "SCRUB_SEEK_FRAME_RECEIVED pts=${frameMs}ms expected=${expectedMs}ms " +
@@ -1022,6 +1023,7 @@ class MainActivity : AppCompatActivity() {
                             callbackSeekSerial == scrubSeekRequestSerial
                         ) {
                             scrubSeekInFlight = false
+                            scrubConsecutiveSeekTimeouts = 0
                             handler.removeCallbacks(scrubSeekWatchdogRunnable)
                             recordPlaybackDiagnostic(
                                 "SCRUB_PROXY_SEEK_FRAME pts=${presentationTimeUs}us " +
