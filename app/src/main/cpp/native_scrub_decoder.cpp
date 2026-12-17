@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <cstdint>
@@ -36,6 +37,8 @@ struct Decoder {
     std::atomic<jlong> lastRenderedGeneration{-1};
     std::atomic<int> workerError{0};
     std::mutex commandMutex;
+    std::mutex frameMutex;
+    std::condition_variable frameCondition;
     bool seekPending = false;
     int videoTrack = -1;
     int64_t durationUs = 0;
@@ -183,6 +186,7 @@ void decoderLoop(Decoder* d) {
                 // For an out-of-range request, keep rendering decoded frames
                 // until EOS so the Surface retains the actual final frame.
                 if (!finalFrameFallback || endOfStream) frameDelivered = true;
+                d->frameCondition.notify_all();
             } else {
                 d->dropped.fetch_add(1, std::memory_order_relaxed);
             }
@@ -197,6 +201,7 @@ void decoderLoop(Decoder* d) {
 void destroyDecoder(const std::shared_ptr<Decoder>& d) {
     if (!d) return;
     d->stopping.store(true, std::memory_order_release);
+    d->frameCondition.notify_all();
     if (d->worker.joinable()) d->worker.join();
     if (d->codec) { AMediaCodec_stop(d->codec); AMediaCodec_delete(d->codec); }
     if (d->extractor) AMediaExtractor_delete(d->extractor);
@@ -243,7 +248,26 @@ Java_com_kanzz_editor_NativeScrubDecoder_nativeSeek(JNIEnv*, jobject, jlong hand
     const jlong targetUs = atOrBeyondEnd ? d->durationUs : clampedPositionMs * 1000;
     d->targetUs.store(targetUs, std::memory_order_release);
     d->seekPending = true;
+    d->frameCondition.notify_all();
     return gen;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_kanzz_editor_NativeScrubDecoder_nativeWaitForFrame(
+        JNIEnv*, jobject, jlong handle, jlong generation, jlong timeoutMs) {
+    auto d = findDecoder(handle);
+    if (!d || timeoutMs < 0) return JNI_FALSE;
+    std::unique_lock<std::mutex> lock(d->frameMutex);
+    const auto timeout = std::chrono::milliseconds(timeoutMs);
+    const bool completed = d->frameCondition.wait_for(lock, timeout, [&] {
+        return d->lastRenderedGeneration.load(std::memory_order_acquire) == generation
+                || d->generation.load(std::memory_order_acquire) != generation
+                || d->stopping.load(std::memory_order_acquire)
+                || d->workerError.load(std::memory_order_acquire) != 0;
+    });
+    return completed
+            && d->lastRenderedGeneration.load(std::memory_order_acquire) == generation
+            ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jstring JNICALL
