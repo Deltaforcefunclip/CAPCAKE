@@ -862,6 +862,7 @@ class MainActivity : AppCompatActivity() {
     private var frameStepDirection = 1
     // Decoder/cache frame-step berdiri sendiri; jalur scrub normal tidak disentuh.
     private var frameStepReader: FrameStepReader? = null
+    private var frameStepProxyManager: FrameStepProxyManager? = null
 
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
     private val scrubSeekWatchdogRunnable: Runnable = Runnable {
@@ -5135,7 +5136,7 @@ class MainActivity : AppCompatActivity() {
         return target
     }
 
-    /** Render frame-step melalui proxy terpisah dan cache; tidak melakukan seek ExoPlayer. */
+    /** Frame-step memakai proxy intra-frame khusus pada FPS sumber; jalur scrub normal tidak disentuh. */
     private fun requestFrameStepPreview(positionMs: Long, direction: Int) {
         val imageView = scrubPreviewImageView ?: return
         val clip = videoClipManager.clips.firstOrNull {
@@ -5146,38 +5147,42 @@ class MainActivity : AppCompatActivity() {
             imageView.visibility = View.GONE
             return
         }
-        val chunk = scrubProxyChunkAt(clip, positionMs)
-        val proxy = previewProxyFile(chunk, 540, 30)
-        if (!proxy.isFile || proxy.length() < 1024L) {
-            recordPlaybackDiagnostic(
-                "FRAME_STEP_PROXY_MISSING clip=${clip.id.take(8)} fallback=MAIN_SEEK"
-            )
-            seekTimelinePosition(positionMs)
-            return
-        }
         val localMs = scrubProxyChunkLocalPositionMs(clip, positionMs)
+        val fps = frameStepSourceFps(clip).coerceIn(1.0, 240.0)
         val requestId = ++scrubPreviewRequestId
-        frameStepReader = frameStepReader ?: FrameStepReader()
-        frameStepReader?.request(
-            proxyFile = proxy,
-            timeMs = localMs,
-            fps = 30.0,
-            direction = direction
-        ) { bitmap ->
-            if (!frameStepPreviewActive || requestId != scrubPreviewRequestId || isDestroyed) return@request
-            if (bitmap == null) {
+        frameStepProxyManager = frameStepProxyManager ?: FrameStepProxyManager(this)
+        frameStepProxyManager?.ensureProxy(clip = scrubProxyChunkAt(clip, positionMs), sourceFps = fps) { proxy ->
+            if (!frameStepPreviewActive || requestId != scrubPreviewRequestId || isDestroyed) return@ensureProxy
+            if (proxy == null || !proxy.isFile || proxy.length() < 1024L) {
                 recordPlaybackDiagnostic(
-                    "FRAME_STEP_DECODE_MISS clip=${clip.id.take(8)} local=${localMs}ms"
+                    "FRAME_STEP_INTRA_PROXY_FAILED clip=${clip.id.take(8)} fps=$fps"
                 )
-                return@request
+                return@ensureProxy
             }
-            imageView.setImageBitmap(bitmap)
-            imageView.visibility = View.VISIBLE
-            applyPreviewTransform()
-            recordPlaybackDiagnostic(
-                "FRAME_STEP_FRAME clip=${clip.id.take(8)} local=${localMs}ms " +
-                    "size=${bitmap.width}x${bitmap.height}"
-            )
+            // localMs dihitung relatif terhadap chunk sumber yang sama, bukan proxy scrub 30 FPS.
+            val chunkLocalMs = scrubProxyChunkLocalPositionMs(clip, positionMs)
+            frameStepReader = frameStepReader ?: FrameStepReader(maxEdge = 960, cacheBytes = 64 * 1024 * 1024)
+            frameStepReader?.request(
+                proxyFile = proxy,
+                timeMs = chunkLocalMs,
+                fps = fps,
+                direction = direction
+            ) { bitmap ->
+                if (!frameStepPreviewActive || requestId != scrubPreviewRequestId || isDestroyed) return@request
+                if (bitmap == null) {
+                    recordPlaybackDiagnostic(
+                        "FRAME_STEP_INTRA_DECODE_MISS clip=${clip.id.take(8)} local=${chunkLocalMs}ms fps=$fps"
+                    )
+                    return@request
+                }
+                imageView.setImageBitmap(bitmap)
+                imageView.visibility = View.VISIBLE
+                applyPreviewTransform()
+                recordPlaybackDiagnostic(
+                    "FRAME_STEP_INTRA_FRAME clip=${clip.id.take(8)} local=${chunkLocalMs}ms " +
+                        "fps=$fps size=${bitmap.width}x${bitmap.height}"
+                )
+            }
         }
     }
 
@@ -17411,6 +17416,8 @@ class MainActivity : AppCompatActivity() {
         scrubPreviewCacheIfCreated?.close()
         frameStepReader?.close()
         frameStepReader = null
+        frameStepProxyManager?.close()
+        frameStepProxyManager = null
         dedicatedScrubPlayer?.release()
         dedicatedScrubPlayer = null
 
