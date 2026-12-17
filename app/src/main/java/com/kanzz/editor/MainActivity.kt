@@ -856,7 +856,9 @@ class MainActivity : AppCompatActivity() {
     private var lastScrubInputPositionMs = 0L
     private var lastScrubInputElapsedMs = 0L
     private var scrubFrameIntervalMs = 100L
-    // Gerakan lambat mengutamakan frame akurat dan menunggu decoder selesai.
+    // Precision hanya diaktifkan oleh tekan-tahan + geser pada area kosong bawah timeline.
+    // Gesture di atas track tetap memakai klasifikasi NORMAL/FLICK yang stabil.
+    private var scrubGestureForcedPrecision = false
     private var scrubSlowMode = false
     private var scrubSettleStartedAtMs = 0L
     // Ukur frame video yang benar-benar masuk ke jalur render selama gesture scrub.
@@ -1091,6 +1093,7 @@ class MainActivity : AppCompatActivity() {
             isTimelineScrubbing = false
             scrubFinishing = false
             scrubSeekInFlight = false
+            scrubGestureForcedPrecision = false
             hideScrubPreviewFrame()
             handler.removeCallbacks(scrubSeekWatchdogRunnable)
             updateTime()
@@ -3548,8 +3551,9 @@ class MainActivity : AppCompatActivity() {
             currentProject?.id ?: "unsaved",
             onTransitionClick = { transition -> showTransitionPicker(transition) },
             onChange = { position ->
-                // Media3 Scrubbing Mode mengelola seek cepat dan membuang target
-                // lama yang sudah tidak relevan. Kirim posisi terbaru langsung.
+                // Gesture pada track utama selalu NORMAL/FLICK; precision hanya
+                // berasal dari long-press + drag pada area kosong di bawah track.
+                scrubGestureForcedPrecision = false
                 pendingScrubPositionMs = position
                 beginTimelineScrubbing()
                 requestScrubSeek(position)
@@ -3762,6 +3766,14 @@ class MainActivity : AppCompatActivity() {
             private var emptyTapDownX = 0f
             private var emptyTapDownY = 0f
             private var emptyGestureMoved = false
+            private var emptyLongPressReady = false
+            private var emptyLongPressUsed = false
+            private val emptyLongPressRunnable = Runnable {
+                if (emptyPanActive && !emptyPinchActive) {
+                    emptyLongPressReady = true
+                    recordPlaybackDiagnostic("SCRUB_GESTURE_ARMED source=EMPTY_AREA holdMs=280")
+                }
+            }
             private val emptyTouchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
             private var emptyPinchActive = false
             private var panVelocityTracker: VelocityTracker? = null
@@ -3877,6 +3889,11 @@ class MainActivity : AppCompatActivity() {
                         emptyTapDownX = event.x
                         emptyTapDownY = event.y
                         emptyGestureMoved = false
+                        emptyLongPressReady = false
+                        emptyLongPressUsed = false
+                        scrubGestureForcedPrecision = false
+                        handler.removeCallbacks(emptyLongPressRunnable)
+                        handler.postDelayed(emptyLongPressRunnable, 280L)
                         // Seleksi baru dilepas saat gesture benar-benar berupa ketukan,
                         // bukan ketika pengguna sedang menggeser atau zoom timeline.
                         if (player.isPlaying) {
@@ -3890,6 +3907,8 @@ class MainActivity : AppCompatActivity() {
                     MotionEvent.ACTION_POINTER_DOWN -> {
                         panVelocityTracker?.addMovement(event)
                         emptyPinchActive = true
+                        emptyLongPressReady = false
+                        handler.removeCallbacks(emptyLongPressRunnable)
                         emptyScaleDetector.onTouchEvent(event)
                         return true
                     }
@@ -3900,6 +3919,13 @@ class MainActivity : AppCompatActivity() {
                         if (kotlin.math.abs(event.x - emptyTapDownX) > emptyTouchSlop ||
                             kotlin.math.abs(event.y - emptyTapDownY) > emptyTouchSlop
                         ) emptyGestureMoved = true
+                        if (emptyLongPressReady && emptyGestureMoved && !emptyLongPressUsed) {
+                            emptyLongPressUsed = true
+                            scrubGestureForcedPrecision = true
+                            scrubSlowMode = true
+                            scrubFrameIntervalMs = 50L
+                            recordPlaybackDiagnostic("SCRUB_GESTURE_MODE mode=PRECISION source=EMPTY_AREA_HOLD")
+                        }
                         if (emptyPanActive) {
                             val dx = event.x - emptyPanLastX
                             emptyPanLastX = event.x
@@ -3945,11 +3971,16 @@ class MainActivity : AppCompatActivity() {
                                 updateToolMenu()
                             }
                             panVelocityTracker?.computeCurrentVelocity(1000)
-                            if (emptyGestureMoved) startPanFling(panVelocityTracker?.xVelocity ?: 0f)
+                            if (emptyGestureMoved && !emptyLongPressUsed) {
+                                startPanFling(panVelocityTracker?.xVelocity ?: 0f)
+                            }
                         } else {
                             handler.removeCallbacks(scrubFinishRunnable)
                             handler.postDelayed(scrubFinishRunnable, 140L)
                         }
+                        handler.removeCallbacks(emptyLongPressRunnable)
+                        emptyLongPressReady = false
+                        emptyLongPressUsed = false
                         panVelocityTracker?.recycle()
                         panVelocityTracker = null
                         emptyPanActive = false
@@ -3958,6 +3989,10 @@ class MainActivity : AppCompatActivity() {
                         return true
                     }
                     MotionEvent.ACTION_CANCEL -> {
+                        handler.removeCallbacks(emptyLongPressRunnable)
+                        emptyLongPressReady = false
+                        emptyLongPressUsed = false
+                        scrubGestureForcedPrecision = false
                         emptyScaleDetector.onTouchEvent(event)
                         panVelocityTracker?.recycle()
                         panVelocityTracker = null
@@ -5730,16 +5765,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // Klasifikasi memakai kecepatan waktu video (ms video / ms nyata),
-        // bukan jarak piksel. Karena itu ambang tetap konsisten saat zoom in/out.
-        // Prioritas tahap ini adalah kelancaran decoder: flick mengirim lebih jarang
-        // dan latest-wins, gerakan normal seimbang, gerakan presisi menunggu seek.
-        // Hingga 3 detik video per 1 detik nyata masih dianggap geser lambat/presisi.
-        // Di atas 3x masuk normal; flick (>6x) tetap memakai jalur cepat yang stabil.
+        // Kecepatan saja tidak lagi dipakai untuk menebak gesture lambat:
+        // gerakan pelan di atas track tetap NORMAL. Precision harus berasal dari
+        // tekan-tahan lalu geser pada area kosong di bawah timeline.
         val scrubGestureMode = when {
+            scrubGestureForcedPrecision -> "PRECISION"
             timelineSpeed >= 6f -> "FLICK"
-            timelineSpeed > 3f -> "NORMAL"
-            else -> "PRECISION"
+            else -> "NORMAL"
         }
         scrubSlowMode = scrubGestureMode == "PRECISION"
         scrubFrameIntervalMs = when (scrubGestureMode) {
