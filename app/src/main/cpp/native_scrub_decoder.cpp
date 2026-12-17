@@ -129,15 +129,10 @@ void decoderLoop(Decoder* d) {
                 LOGE("extractor seek failed: %d", static_cast<int>(seekStatus));
                 break;
             }
-            // A flushed MediaCodec must be started again before synchronous
-            // dequeue calls can resume.
-            const media_status_t startStatus = AMediaCodec_start(d->codec);
-            if (startStatus != AMEDIA_OK) {
-                d->workerError.store(static_cast<int>(startStatus), std::memory_order_release);
-                signalFrame(d);
-                LOGE("codec restart after flush failed: %d", static_cast<int>(startStatus));
-                break;
-            }
+            // AMediaCodec_flush() returns an executing codec to the executing
+            // state. Calling AMediaCodec_start() here is invalid on Android
+            // implementations and can terminate the decoder before its first
+            // post-seek frame. Resume dequeue directly after the extractor seek.
             inputEos = false;
             frameDelivered = false;
         }
