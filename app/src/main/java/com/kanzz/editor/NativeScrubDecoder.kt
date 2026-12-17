@@ -17,6 +17,9 @@ object NativeScrubDecoder {
 
     external fun nativeSeek(handle: Long, positionMs: Long): Long
     external fun nativeStats(handle: Long): String
+
+    /** Waits off the UI thread until this exact request renders or is superseded. */
+    external fun nativeWaitForFrame(handle: Long, generation: Long, timeoutMs: Long): Boolean
     external fun nativeRelease(handle: Long)
 
     private external fun nativeCreate(fd: Int, offset: Long, length: Long, surface: Surface): Long
