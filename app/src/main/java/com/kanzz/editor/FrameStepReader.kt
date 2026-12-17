@@ -131,8 +131,7 @@ class FrameStepReader(
             if (activeFile != request.file || decoder == null || extractor == null) {
                 openDecoder(request.file)
             }
-            val ex = extractor ?: return fallbackFrame(request)
-            val codec = decoder ?: return fallbackFrame(request)
+            if (extractor == null || decoder == null) return fallbackFrame(request)
 
             // Forward stepping continues the same decode session. Only reverse
             // seeks or large discontinuities flush and reposition the decoder.
@@ -172,7 +171,7 @@ class FrameStepReader(
                             activeCodec.queueInputBuffer(inputIndex, 0, 0, 0L, 0)
                         } else {
                             input.clear()
-                            val sampleSize = ex.readSampleData(input, 0)
+                            val sampleSize = activeExtractor.readSampleData(input, 0)
                             if (sampleSize < 0) {
                                 activeCodec.queueInputBuffer(
                                     inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
@@ -181,7 +180,7 @@ class FrameStepReader(
                             } else {
                                 activeCodec.queueInputBuffer(
                                     inputIndex, 0, sampleSize, activeExtractor.sampleTime,
-                                    if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0)
+                                    if (activeExtractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0)
                                         MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
                                 )
                                 activeExtractor.advance()
