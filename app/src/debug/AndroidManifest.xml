@@ -5,5 +5,14 @@
         <activity
             android:name=".GlTransitionDiagnosticActivity"
             android:exported="false" />
+        <activity
+            android:name=".NativeScrubTestActivity"
+            android:label="CUPCAKE Native Scrub Lab"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>
