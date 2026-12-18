@@ -863,6 +863,8 @@ class MainActivity : AppCompatActivity() {
     private var scrubFrameIntervalMs = 16L
     private var lastScrubVelocity = 0f
     private var scrubForceExactNextSeek = false
+    private var scrubPreviousPlayerVolume = 1f
+    private var scrubWasPlayingBeforeGesture = false
     // Precision hanya diaktifkan oleh tekan-tahan + geser pada area kosong bawah timeline.
     // Gesture di atas track tetap memakai klasifikasi NORMAL/FLICK yang stabil.
     private var scrubGestureForcedPrecision = false
@@ -1188,7 +1190,9 @@ class MainActivity : AppCompatActivity() {
                 handler.postDelayed(scrubSeekRunnable, interval - elapsed)
             } else {
                 val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-                        if (kotlin.math.abs(currentTimelinePosition() - target) > 16L) {
+                        if (scrubForceExactNextSeek ||
+                    kotlin.math.abs(currentTimelinePosition() - target) > 16L
+                ) {
                     lastScrubSeekElapsedMs = now
                     scrubSeekInFlight = true
                     scrubSeekRequestSerial++
@@ -2141,6 +2145,9 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(scrubFinishRunnable)
         handler.removeCallbacks(scrubSettleRunnable)
         handler.removeCallbacks(scrubSeekWatchdogRunnable)
+        handler.removeCallbacks(scrubExactHoverRunnable)
+        if (::player.isInitialized) player.volume = scrubPreviousPlayerVolume
+        scrubWasPlayingBeforeGesture = false
 
         scrubSeekScheduled = false
         scrubSeekInFlight = false
@@ -5673,6 +5680,9 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(scrubSeekRunnable)
         handler.removeCallbacks(scrubSettleRunnable)
         handler.removeCallbacks(scrubSeekWatchdogRunnable)
+        handler.removeCallbacks(scrubExactHoverRunnable)
+        player.volume = scrubPreviousPlayerVolume
+        scrubWasPlayingBeforeGesture = false
 
         scrubSeekScheduled = false
         scrubSeekInFlight = false
@@ -5734,7 +5744,7 @@ class MainActivity : AppCompatActivity() {
         dedicatedScrubFpsWindowFrameCount = 0
         dedicatedScrubLastFramePresentationTimeUs = 0L
         dedicatedScrubExpectedFramePositionMs = -1L
-        if (player.isPlaying) player.pause()
+        player.pause()
         startDedicatedScrubProxy(pendingScrubPositionMs)
         // Ketika Proxy tersedia, player utama tetap diam: tidak ada decode/seek
         // sumber asli di belakang preview. Scrub memakai decoder proxy persisten.
