@@ -866,6 +866,8 @@ class MainActivity : AppCompatActivity() {
     private var lastScrubDispatchedTargetMs = -1L
     private var scrubPreviousPlayerVolume = 1f
     private var scrubWasPlayingBeforeGesture = false
+    private var scrubResumeAfterSettle = false
+    private var scrubResumeTargetMs = 0L
     // Precision hanya diaktifkan oleh tekan-tahan + geser pada area kosong bawah timeline.
     // Gesture di atas track tetap memakai klasifikasi NORMAL/FLICK yang stabil.
     private var scrubGestureForcedPrecision = false
@@ -895,6 +897,18 @@ class MainActivity : AppCompatActivity() {
     private var frameStepProxyManager: FrameStepProxyManager? = null
 
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
+    private val scrubResumeRunnable: Runnable = Runnable {
+        if (scrubResumeAfterSettle && !isTimelineScrubbing && !isFinishing && !isDestroyed) {
+            scrubResumeAfterSettle = false
+            if (scrubResumeTargetMs < videoClipManager.durationMs) {
+                player.play()
+            } else if (scrubResumeTargetMs < projectDurationMs()) {
+                startLayerTailPlayback()
+            }
+            recordPlaybackDiagnostic("SCRUB_RESUME target=${scrubResumeTargetMs}ms")
+        }
+    }
+
     private val scrubExactHoverRunnable: Runnable = Runnable {
         if (!isTimelineScrubbing || scrubFinishing) return@Runnable
         scrubForceExactNextSeek = true
@@ -1142,7 +1156,8 @@ class MainActivity : AppCompatActivity() {
             scrubSeekInFlight = false
             handler.removeCallbacks(scrubExactHoverRunnable)
             player.volume = scrubPreviousPlayerVolume
-            val resumeAfterScrub = scrubWasPlayingBeforeGesture
+            scrubResumeAfterSettle = scrubWasPlayingBeforeGesture
+            scrubResumeTargetMs = target
             scrubWasPlayingBeforeGesture = false
             scrubGestureForcedPrecision = false
             hideScrubPreviewFrame()
@@ -1150,17 +1165,14 @@ class MainActivity : AppCompatActivity() {
             updateTime()
             if (previewVisualPipelineUpdatePending) updatePreviewVisualPipeline()
 
-            if (resumeAfterScrub && !isFinishing && !isDestroyed) {
-                if (target < videoClipManager.durationMs) {
-                    player.play()
-                } else if (target < projectDurationMs()) {
-                    startLayerTailPlayback()
-                }
+            if (scrubResumeAfterSettle) {
+                handler.removeCallbacks(scrubResumeRunnable)
+                handler.postDelayed(scrubResumeRunnable, 60L)
             }
 
             // Begitu playhead settle, langsung prioritaskan proxy 5 detik yang
             // memuat posisi ini; tidak menunggu idle timer 600ms.
-            if (!player.isPlaying && !player.playWhenReady) {
+            if (!scrubResumeAfterSettle && !player.isPlaying && !player.playWhenReady) {
                 proxyAutoResumeRunnable?.let { handler.removeCallbacks(it) }
                 proxyAutoResumeRunnable = null
                 recordPlaybackDiagnostic("SCRUB_PROXY_PRIORITY_REQUEST target=${target}ms reason=playhead-settled")
@@ -1191,7 +1203,7 @@ class MainActivity : AppCompatActivity() {
                 handler.postDelayed(scrubSeekRunnable, interval - elapsed)
             } else {
                 val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-                        if (scrubForceExactNextSeek || lastScrubDispatchedTargetMs < 0L ||
+                if (scrubForceExactNextSeek || lastScrubDispatchedTargetMs < 0L ||
                     kotlin.math.abs(target - lastScrubDispatchedTargetMs) > 16L
                 ) {
                     lastScrubSeekElapsedMs = now
@@ -1246,10 +1258,7 @@ class MainActivity : AppCompatActivity() {
             // Toggle OFF/ON setiap gesture dapat memicu setup ulang jalur decoder
             // sehingga awal scrubbing berikutnya terasa lambat. Mode dimatikan
             // ketika playback benar-benar dimulai atau navigasi non-scrub dilakukan.
-            recordPlaybackDiagnostic(
-                "SCRUB_PROXY_HOLD finalTarget=${finalTarget}ms active=${dedicatedScrubProxyActive} " +
-                    "media3Scrubbing=${player.isScrubbingModeEnabled}"
-            )
+            recordPlaybackDiagnostic("SCRUB_SINGLE_PLAYER_FINAL target=${finalTarget}ms")
 
             handler.removeCallbacks(scrubSeekRunnable)
             scrubSeekScheduled = false
@@ -2144,6 +2153,8 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(scrubSettleRunnable)
         handler.removeCallbacks(scrubSeekWatchdogRunnable)
         handler.removeCallbacks(scrubExactHoverRunnable)
+        handler.removeCallbacks(scrubResumeRunnable)
+        scrubResumeAfterSettle = false
         if (::player.isInitialized) player.volume = scrubPreviousPlayerVolume
         scrubWasPlayingBeforeGesture = false
 
@@ -5679,6 +5690,8 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(scrubSettleRunnable)
         handler.removeCallbacks(scrubSeekWatchdogRunnable)
         handler.removeCallbacks(scrubExactHoverRunnable)
+        handler.removeCallbacks(scrubResumeRunnable)
+        scrubResumeAfterSettle = false
         player.volume = scrubPreviousPlayerVolume
         scrubWasPlayingBeforeGesture = false
 
@@ -5706,6 +5719,10 @@ class MainActivity : AppCompatActivity() {
         // Callback sesi lama dibatalkan sebelum menerima posisi baru.
         handler.removeCallbacks(scrubFinishRunnable)
         handler.removeCallbacks(scrubSettleRunnable)
+        handler.removeCallbacks(scrubResumeRunnable)
+        scrubResumeAfterSettle = false
+        proxyAutoResumeRunnable?.let { handler.removeCallbacks(it) }
+        proxyAutoResumeRunnable = null
 
         if (isTimelineScrubbing) return
 
