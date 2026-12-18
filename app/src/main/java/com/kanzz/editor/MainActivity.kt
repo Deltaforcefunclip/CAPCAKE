@@ -878,6 +878,10 @@ class MainActivity : AppCompatActivity() {
     private var scrubFpsWindowStartMs = 0L
     private var scrubFpsWindowFrameCount = 0
     private var scrubLastFramePresentationTimeUs = 0L
+    // Frame metadata terakhir dari player utama, dipakai untuk menghindari exact seek
+    // bila renderer baru saja mengirim frame yang sudah cocok dengan target.
+    @Volatile private var lastScrubRenderedFramePositionMs = -1L
+    @Volatile private var lastScrubRenderedFrameElapsedMs = 0L
     // Pengukuran terpisah untuk frame yang dikirim decoder proxy ke renderer.
     private var dedicatedScrubFpsWindowStartMs = 0L
     private var dedicatedScrubFpsWindowFrameCount = 0
@@ -913,13 +917,23 @@ class MainActivity : AppCompatActivity() {
 
     private val scrubExactHoverRunnable: Runnable = Runnable {
         if (!isTimelineScrubbing || scrubFinishing) return@Runnable
+        val hoverTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+        if (!dedicatedScrubProxyActive && normalScrubFrameAlreadyMatches(hoverTarget)) {
+            scrubForceExactNextSeek = false
+            recordPlaybackDiagnostic(
+                "SCRUB_HOVER_EXACT_SKIPPED_FRAME_READY target=${hoverTarget}ms " +
+                    "frame=${lastScrubRenderedFramePositionMs}ms age=" +
+                    "${SystemClock.elapsedRealtime() - lastScrubRenderedFrameElapsedMs}ms"
+            )
+            return@Runnable
+        }
         scrubForceExactNextSeek = true
         player.setSeekParameters(SeekParameters.EXACT)
         if (!scrubSeekInFlight && !scrubSeekScheduled) {
             scrubSeekScheduled = true
             handler.post(scrubSeekRunnable)
         }
-        recordPlaybackDiagnostic("SCRUB_HOVER_EXACT target=${pendingScrubPositionMs}ms")
+        recordPlaybackDiagnostic("SCRUB_HOVER_EXACT target=${hoverTarget}ms")
     }
 
     private val scrubSeekWatchdogRunnable: Runnable = Runnable {
@@ -1007,7 +1021,10 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val now = SystemClock.elapsedRealtime()
+            val framePositionMs = presentationTimeUs / 1000L
+            lastScrubRenderedFramePositionMs = framePositionMs
+            lastScrubRenderedFrameElapsedMs = SystemClock.elapsedRealtime()
+            val now = lastScrubRenderedFrameElapsedMs
             if (scrubFpsWindowStartMs == 0L) {
                 scrubFpsWindowStartMs = now
                 scrubFpsWindowFrameCount = 0
@@ -1302,7 +1319,19 @@ class MainActivity : AppCompatActivity() {
                         scrubSeekInFlight &&
                         lastScrubDispatchedTargetMs == finalTarget
 
-                if (finalSeekAlreadyInFlight) {
+                val finalFrameAlreadyReady =
+                    finalClip != null && !finalSeekAlreadyInFlight &&
+                        normalScrubFrameAlreadyMatches(finalTarget)
+
+                if (finalFrameAlreadyReady) {
+                    waitingForFinalProxyFrame = false
+                    scrubSeekInFlight = false
+                    handler.removeCallbacks(scrubSeekWatchdogRunnable)
+                    recordPlaybackDiagnostic(
+                        "SCRUB_NORMAL_FINAL_REUSE_RENDERED_FRAME target=${finalTarget}ms " +
+                            "frame=${lastScrubRenderedFramePositionMs}ms"
+                    )
+                } else if (finalSeekAlreadyInFlight) {
                     recordPlaybackDiagnostic(
                         "SCRUB_NORMAL_FINAL_REUSE_INFLIGHT target=${finalTarget}ms " +
                             "serial=${scrubSeekRequestSerial} expectedPts=${normalScrubExpectedFramePositionMs}ms"
@@ -5752,6 +5781,8 @@ class MainActivity : AppCompatActivity() {
         scrubFpsWindowStartMs = 0L
         scrubFpsWindowFrameCount = 0
         scrubLastFramePresentationTimeUs = 0L
+        lastScrubRenderedFramePositionMs = -1L
+        lastScrubRenderedFrameElapsedMs = 0L
         dedicatedScrubFpsWindowStartMs = 0L
         dedicatedScrubFpsWindowFrameCount = 0
         dedicatedScrubLastFramePresentationTimeUs = 0L
@@ -5926,6 +5957,17 @@ class MainActivity : AppCompatActivity() {
                     "inFlightSerial=$scrubSeekRequestSerial"
             )
         }
+    }
+
+    /** True bila frame normal yang baru dikirim renderer sudah sesuai dengan target. */
+    private fun normalScrubFrameAlreadyMatches(positionMs: Long): Boolean {
+        val expectedMs = expectedMainPlayerFramePositionMs(positionMs)
+        if (expectedMs < 0L) return false
+        val frameMs = lastScrubRenderedFramePositionMs
+        val frameAgeMs = SystemClock.elapsedRealtime() - lastScrubRenderedFrameElapsedMs
+        // Toleransi 50ms mencakup pembulatan timestamp dan satu frame video umum.
+        return frameMs >= 0L && frameAgeMs in 0L..600L &&
+            kotlin.math.abs(frameMs - expectedMs) <= 50L
     }
 
     /** PTS metadata frame memakai waktu lokal MediaItem, bukan waktu timeline global. */
