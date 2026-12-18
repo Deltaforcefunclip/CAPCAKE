@@ -5276,10 +5276,11 @@ class MainActivity : AppCompatActivity() {
             scrubFinishing = false
             isTimelineScrubbing = false
             frameStepPreviewActive = true
+            frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 96 * 1024 * 1024)
+            frameStepReader?.resetForNewSession()
             frameStepSessionId++
             frameStepDirection = direction
             if (dedicatedScrubProxyActive) stopDedicatedScrubProxy()
-            frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 96 * 1024 * 1024)
             scrubPreviewImageView?.apply {
                 setImageDrawable(null)
                 visibility = View.GONE
@@ -5414,6 +5415,7 @@ class MainActivity : AppCompatActivity() {
         if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return
         val current = frameStepPositionMs
         val target = stepTimelineFrame(current, direction)
+        recordPlaybackDiagnostic("FRAME_STEP_TARGET current=${current}ms target=${target}ms direction=$direction")
         if (target == current) {
             frameStepPreviewActive = false
             recordPlaybackDiagnostic("FRAME_STEP_REACHED_BOUNDARY position=${current}ms direction=$direction")
@@ -5438,12 +5440,14 @@ class MainActivity : AppCompatActivity() {
         if (!frameStepPreviewActive || sessionId != frameStepSessionId) return
         val imageView = scrubPreviewImageView ?: run {
             frameStepPreviewActive = false
+            recordPlaybackDiagnostic("FRAME_STEP_ABORT reason=preview-image-view-missing target=${positionMs}ms")
             return
         }
         val clip = videoClipManager.clips.firstOrNull {
             positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
         }
         if (clip == null || clip.isImage) {
+            recordPlaybackDiagnostic("FRAME_STEP_SKIP_FRAME reason=${if (clip == null) "no-video-clip" else "image-clip"} target=${positionMs}ms")
             imageView.setImageDrawable(null)
             imageView.visibility = View.GONE
             commitFrameStepPosition(positionMs)
