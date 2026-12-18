@@ -1137,11 +1137,23 @@ class MainActivity : AppCompatActivity() {
             isTimelineScrubbing = false
             scrubFinishing = false
             scrubSeekInFlight = false
+            handler.removeCallbacks(scrubExactHoverRunnable)
+            player.volume = scrubPreviousPlayerVolume
+            val resumeAfterScrub = scrubWasPlayingBeforeGesture
+            scrubWasPlayingBeforeGesture = false
             scrubGestureForcedPrecision = false
             hideScrubPreviewFrame()
             handler.removeCallbacks(scrubSeekWatchdogRunnable)
             updateTime()
             if (previewVisualPipelineUpdatePending) updatePreviewVisualPipeline()
+
+            if (resumeAfterScrub && !isFinishing && !isDestroyed) {
+                if (target < videoClipManager.durationMs) {
+                    player.play()
+                } else if (target < projectDurationMs()) {
+                    startLayerTailPlayback()
+                }
+            }
 
             // Begitu playhead settle, langsung prioritaskan proxy 5 detik yang
             // memuat posisi ini; tidak menunggu idle timer 600ms.
@@ -1176,9 +1188,7 @@ class MainActivity : AppCompatActivity() {
                 handler.postDelayed(scrubSeekRunnable, interval - elapsed)
             } else {
                 val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-                if (!dedicatedScrubProxyActive) startDedicatedScrubProxy(target)
-                val proxyNeedsSeek = dedicatedScrubProxyActive
-                if (proxyNeedsSeek || kotlin.math.abs(player.currentPosition - target) > 120L) {
+                        if (kotlin.math.abs(currentTimelinePosition() - target) > 16L) {
                     lastScrubSeekElapsedMs = now
                     scrubSeekInFlight = true
                     scrubSeekRequestSerial++
@@ -1186,7 +1196,7 @@ class MainActivity : AppCompatActivity() {
                     // Beri decoder waktu menghasilkan frame setelah seek.
                     // 650ms terlalu cepat pada decoder MediaTek: watchdog sebelumnya
                     // melepas slot lalu mengirim seek baru sebelum frame tersedia.
-                    handler.postDelayed(scrubSeekWatchdogRunnable, 1400L)
+                    handler.postDelayed(scrubSeekWatchdogRunnable, 700L)
                     recordPlaybackDiagnostic("SCRUB_SEEK_DISPATCH target=${target}ms velocity=${lastScrubVelocity}")
                     player.setSeekParameters(
                         if (scrubForceExactNextSeek || lastScrubVelocity <= 4f) {
@@ -4857,8 +4867,7 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Gabungkan klip berurutan dari file sumber yang sama menjadi satu MediaItem.
-     * Klip yang memakai proxy terpisah tetap berdiri sendiri karena setiap proxy
-     * merupakan file fisik yang berbeda. Properti speed/volume/opacity harus sama.
+     * Main player memakai sumber asli; penggabungan tetap mengikuti speed/volume/opacity.
      */
     private fun buildEditedVideoItems(): List<MediaItem> {
         val groups = mutableListOf<PlaybackGroup>()
@@ -5700,12 +5709,18 @@ class MainActivity : AppCompatActivity() {
 
         // Hentikan jam virtual sebelum scrub; posisi tail tetap dipertahankan.
         if (isLayerTailPlaying) pauseLayerTailPlayback()
+        stopDedicatedScrubProxy()
+        scrubWasPlayingBeforeGesture = player.isPlaying || player.playWhenReady
+        scrubPreviousPlayerVolume = player.volume
+        player.volume = 0f
+        lastScrubVelocity = 0f
+        scrubForceExactNextSeek = false
         isTimelineScrubbing = true
         hideScrubPreviewFrame()
         lastScrubSeekElapsedMs = 0L
         lastScrubInputPositionMs = pendingScrubPositionMs
         lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
-        scrubFrameIntervalMs = 100L
+        scrubFrameIntervalMs = 16L
         scrubSeekInFlight = false
         scrubConsecutiveSeekTimeouts = 0
         scrubDecoderRecoveryAttempted = false
@@ -5861,20 +5876,7 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(scrubExactHoverRunnable)
         if (isTimelineScrubbing) handler.postDelayed(scrubExactHoverRunnable, 120L)
 
-        // Cek ulang ketersediaan chunk pada setiap perubahan posisi. Jika
-        // transcoding selesai di tengah gesture, pindahkan PlayerView ke decoder
-        // proxy tanpa menunggu pengguna melepas jari atau memulai gesture baru.
-        if (!dedicatedScrubProxyActive && isTimelineScrubbing) {
-            startDedicatedScrubProxy(target)
-            if (dedicatedScrubProxyActive) {
-                recordPlaybackDiagnostic(
-                    "SCRUB_PREVIEW_SOURCE source=PROXY handoffDuringGesture=true target=${target}ms"
-                )
-            }
-        }
-        if (!dedicatedScrubProxyActive && isTimelineScrubbing) {
-            recordPlaybackDiagnostic("SCRUB_PREVIEW_SOURCE source=ORIGINAL target=${target}ms")
-        }
+        // Single-player scrubbing tidak melakukan handoff ke decoder proxy.
         requestScrubPreviewFrame(target)
 
         if (!isTimelineScrubbing || scrubFinishing) {
