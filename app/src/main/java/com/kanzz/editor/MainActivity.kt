@@ -5118,7 +5118,7 @@ class MainActivity : AppCompatActivity() {
                 if (!holding || !frameStepPreviewActive) return
                 stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
                 frameStepPositionMs = stepPositionMs
-                handler.postDelayed(this, 67L)
+                handler.postDelayed(this, frameStepRepeatIntervalMs(stepPositionMs))
             }
         }
         val longPressStart = Runnable {
@@ -5155,7 +5155,7 @@ class MainActivity : AppCompatActivity() {
             )
             stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
             frameStepPositionMs = stepPositionMs
-            handler.postDelayed(repeatStep, 67L)
+            handler.postDelayed(repeatStep, frameStepRepeatIntervalMs(stepPositionMs))
         }
         button.setOnTouchListener { view, event ->
             when (event.actionMasked) {
@@ -5228,6 +5228,22 @@ class MainActivity : AppCompatActivity() {
             }.getOrDefault(0.0)
             if (fps in 1.0..240.0) fps else 30.0
         }
+    }
+
+    /**
+     * Interval pengulangan agar preview bergerak pada 0.75x kecepatan playback normal.
+     * Satu langkah tetap tepat satu frame sumber; interval menyesuaikan FPS dan speed klip.
+     */
+    private fun frameStepRepeatIntervalMs(positionMs: Long): Long {
+        val clips = videoClipManager.clips
+        val clip = clips.firstOrNull {
+            positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
+        }
+        val fps = clip?.let { frameStepSourceFps(it) } ?: 30.0
+        val clipSpeed = clip?.speed?.coerceIn(0.25f, 4f)?.toDouble() ?: 1.0
+        val effectiveFps = (fps * clipSpeed).coerceIn(1.0, 960.0)
+        return (1000.0 / (effectiveFps * 0.75))
+            .roundToLong().coerceIn(1L, 1000L)
     }
 
     /**
