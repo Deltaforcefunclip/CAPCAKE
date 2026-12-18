@@ -930,6 +930,7 @@ class MainActivity : AppCompatActivity() {
             // menganggapnya sebagai konfirmasi frame; watchdog hanya membuka antrean
             // agar target terbaru dapat dicoba tanpa menumpuk seek lama.
             scrubSeekInFlight = false
+            scrubForceExactNextSeek = true
             scrubConsecutiveSeekTimeouts++
             recordPlaybackDiagnostic(
                 "SCRUB_SEEK_WATCHDOG_TIMEOUT state=${proxy?.playbackState ?: player.playbackState} " +
