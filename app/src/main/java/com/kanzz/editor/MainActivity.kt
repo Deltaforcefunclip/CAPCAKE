@@ -1257,12 +1257,22 @@ class MainActivity : AppCompatActivity() {
 
     private val scrubFinishRunnable: Runnable = Runnable {
         if (isTimelineScrubbing) {
+            // Finalisasi mengambil alih antrean seek secara atomik pada main handler.
+            // Hover runnable yang belum sempat dispatch dibatalkan; jika seek sudah
+            // benar-benar in-flight, blok finalisasi di bawah akan memakai ulang slot itu.
             handler.removeCallbacks(scrubExactHoverRunnable)
             scrubFinishing = true
+            val hadQueuedScrubSeek = scrubSeekScheduled
             handler.removeCallbacks(scrubSeekRunnable)
             scrubSeekScheduled = false
 
             val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+            if (hadQueuedScrubSeek && !scrubSeekInFlight) {
+                recordPlaybackDiagnostic(
+                    "SCRUB_FINAL_CANCEL_PENDING_SEEK target=${finalTarget}ms " +
+                        "reason=finalization-takes-ownership"
+                )
+            }
             // Final seek presisi tetap dikirim melalui main ExoPlayer.
             timelineController.setPosition(finalTarget)
             timeline.invalidate()
