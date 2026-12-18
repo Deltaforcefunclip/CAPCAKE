@@ -5117,6 +5117,7 @@ class MainActivity : AppCompatActivity() {
         val longPressStart = Runnable {
             holding = true
             frameStepPositionMs = timelineController.positionMs.coerceIn(0L, projectDurationMs())
+            frameStepLastPresentedAtMs = 0L
             player.pause()
             pauseAutomaticScrubProxy("frame-step-hold")
             handler.removeCallbacks(scrubFinishRunnable)
