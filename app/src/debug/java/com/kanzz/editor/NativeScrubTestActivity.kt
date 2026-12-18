@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicLong
 class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val monitorExecutor = Executors.newSingleThreadExecutor()
+    private val testExecutor = Executors.newSingleThreadExecutor()
     private val monitorRunning = AtomicBoolean(false)
     private val latestGeneration = AtomicLong(0L)
     private val mainLayout by lazy { LinearLayout(this) }
@@ -96,7 +97,7 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
         mainLayout.addView(seekBar, matchWrap())
 
         val stressButton = Button(this).apply {
-            text = "Uji 5 seek bertahap"
+            text = "Uji 1 seek (diagnostik)"
             setOnClickListener { startStressTest() }
         }
         mainLayout.addView(stressButton, matchWrap())
@@ -227,31 +228,27 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
         }
         stressRunId++
         val run = stressRunId
-        // Five interior targets at a slower cadence isolate ordinary seek
-        // handling from the previous rapid burst and avoid an EOS seek.
-        val fractions = longArrayOf(10L, 30L, 50L, 70L, 90L)
-        var index = 0
-        testStatusView.text = "UJI TERKONTROL: menyiapkan 5 seek…"
-        val task = object : Runnable {
-            override fun run() {
-                if (run != stressRunId || decoderHandle != handle) {
-                    testStatusView.text = "Uji dibatalkan: decoder berubah atau ditutup."
-                    return
-                }
-                val position = (durationUs / 1000L) * fractions[index] / 100L
-                testStatusView.text =
-                    "Mengirim seek ${index + 1}/${fractions.size} • posisi $position ms"
-                requestSeek(position)
-                index++
-                if (index < fractions.size) {
-                    stressHandler.postDelayed(this, 400L)
+        val position = durationUs / 2000L // one midpoint seek; no overlapping requests
+        testStatusView.text = "UJI TUNGGAL: mengirim satu seek ke " + position + " ms…"
+        testExecutor.execute {
+            val generation = try { NativeScrubDecoder.nativeSeek(handle, position) } catch (_: Exception) { 0L }
+            if (generation > 0L) latestGeneration.set(generation)
+            val completed = if (generation > 0L) {
+                try { NativeScrubDecoder.nativeWaitForFrame(handle, generation, 8000L) } catch (_: Exception) { false }
+            } else false
+            val stats = try { NativeScrubDecoder.nativeStats(handle) } catch (error: Exception) {
+                "stats unavailable: ${error.message}"
+            }
+            mainHandler.post {
+                if (run != stressRunId || decoderHandle != handle) return@post
+                seekLabel.text = "Posisi diminta: " + position + " ms • gen " + generation
+                testStatusView.text = if (completed) {
+                    "SEEK TUNGGAL BERHASIL • frame diterima\n" + stats
                 } else {
-                    testStatusView.text =
-                        "5 seek terkirim (jeda 400 ms). Menunggu frame terakhir…"
+                    "SEEK TUNGGAL GAGAL / TIMEOUT\n" + stats
                 }
             }
         }
-        stressHandler.post(task)
     }
 
     private fun progressToMs(progress: Int): Long {
@@ -276,6 +273,7 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
     override fun onDestroy() {
         closeDecoder()
         monitorExecutor.shutdownNow()
+        testExecutor.shutdownNow()
         super.onDestroy()
     }
 
