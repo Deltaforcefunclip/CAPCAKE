@@ -1173,14 +1173,7 @@ class MainActivity : AppCompatActivity() {
                 handler.postDelayed(scrubResumeRunnable, 60L)
             }
 
-            // Begitu playhead settle, langsung prioritaskan proxy 5 detik yang
-            // memuat posisi ini; tidak menunggu idle timer 600ms.
-            if (!scrubResumeAfterSettle && !player.isPlaying && !player.playWhenReady) {
-                proxyAutoResumeRunnable?.let { handler.removeCallbacks(it) }
-                proxyAutoResumeRunnable = null
-                recordPlaybackDiagnostic("SCRUB_PROXY_PRIORITY_REQUEST target=${target}ms reason=playhead-settled")
-                ensureScrubProxiesInBackground("playhead-settled")
-            }
+            // Scrub tidak memicu pembuatan proxy latar belakang.
         }
     }
 
