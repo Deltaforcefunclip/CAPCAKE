@@ -90,7 +90,9 @@ class FrameStepReader(
                     next
                 } ?: break
                 val bitmap = decode(request)
-                if (bitmap != null && request.generation == generation.get() && !isClosed()) {
+                if (request.generation == generation.get() && !isClosed()) {
+                    // Kirim null juga agar pemanggil dapat menghentikan pump secara eksplisit
+                    // ketika decoder gagal; playhead tidak boleh maju tanpa frame valid.
                     main.post {
                         if (!isClosed() && request.generation == generation.get() &&
                             request.sequence >= lastDeliveredSequence
