@@ -5471,9 +5471,9 @@ class MainActivity : AppCompatActivity() {
                 )
                 return@request
             }
-            // Cadence setara pemutaran 0.50x: satu frame sumber per dua
-            // durasi frame, dikonversi ke waktu timeline sesuai speed klip.
-            val frameIntervalMs = ((2_000.0 / fps) / speed)
+            // Frame-step berjalan pada cadence sumber penuh (target 30 FPS
+            // untuk video 30 FPS), disesuaikan dengan kecepatan klip.
+            val frameIntervalMs = ((1_000.0 / fps) / speed)
                 .roundToLong().coerceAtLeast(1L)
             val now = SystemClock.uptimeMillis()
             val elapsed = if (frameStepLastPresentedAtMs == 0L) frameIntervalMs
