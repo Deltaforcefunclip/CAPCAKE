@@ -197,14 +197,17 @@ class FrameStepReader(
                 newCodec = MediaCodec.createDecoderByType(mime)
                 // Ask the hardware decoder to stay in a high-throughput mode.
                 // Some vendor codecs reject these hints, so retry without them.
-                val fastFormat = MediaFormat(format)
                 runCatching {
-                    fastFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
-                    fastFormat.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                    format.setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
+                    format.setInteger(MediaFormat.KEY_PRIORITY, 0)
                 }
                 try {
-                    newCodec.configure(fastFormat, null, null, 0)
+                    newCodec.configure(format, null, null, 0)
                 } catch (_: Throwable) {
+                    // Retry once without performance hints for vendor codecs
+                    // that reject KEY_OPERATING_RATE or KEY_PRIORITY.
+                    runCatching { format.removeKey(MediaFormat.KEY_OPERATING_RATE) }
+                    runCatching { format.removeKey(MediaFormat.KEY_PRIORITY) }
                     runCatching { newCodec.release() }
                     newCodec = MediaCodec.createDecoderByType(mime)
                     newCodec.configure(format, null, null, 0)
