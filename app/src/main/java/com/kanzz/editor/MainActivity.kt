@@ -5212,10 +5212,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Interval pengulangan agar preview bergerak pada 0.75x kecepatan playback normal.
-     * Satu langkah tetap tepat satu frame sumber; interval menyesuaikan FPS dan speed klip.
-     */
-    /**
      * Hitung target satu frame sumber berikutnya tanpa mengubah playhead/UI.
      * Commit dilakukan hanya setelah frame target berhasil didekode.
      */
