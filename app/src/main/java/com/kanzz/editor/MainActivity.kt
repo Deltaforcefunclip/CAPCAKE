@@ -1238,8 +1238,7 @@ class MainActivity : AppCompatActivity() {
             scrubSeekScheduled = false
 
             val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-            // Jangan pindah ke player utama ketika jari dilepas. Proxy tetap menjadi
-            // satu-satunya sumber gambar selama editor berada dalam keadaan jeda.
+            // Final seek presisi tetap dikirim melalui main ExoPlayer.
             timelineController.setPosition(finalTarget)
             timeline.invalidate()
             player.setSeekParameters(SeekParameters.EXACT)
@@ -1256,9 +1255,7 @@ class MainActivity : AppCompatActivity() {
             scrubSeekScheduled = false
             handler.removeCallbacks(scrubSettleRunnable)
 
-            // Gerakan jari terakhir mungkin terjadi ketika seek sebelumnya masih
-            // diproses. Kirim satu seek final ke Proxy agar frame yang tertahan tidak
-            // menjadi gambar akhir setelah jari dilepas.
+            // Final seek menggantikan target gesture terakhir setelah antrean lama dibatalkan.
             var waitingForFinalProxyFrame = false
             if (dedicatedScrubProxyActive) {
                 handler.removeCallbacks(scrubSeekWatchdogRunnable)
@@ -1295,7 +1292,7 @@ class MainActivity : AppCompatActivity() {
                 if (finalClip != null && normalScrubExpectedFramePositionMs >= 0L) {
                     scrubSeekInFlight = true
                     scrubSeekRequestSerial++
-                    handler.postDelayed(scrubSeekWatchdogRunnable, 1400L)
+                    handler.postDelayed(scrubSeekWatchdogRunnable, 700L)
                     seekTimelinePosition(finalTarget)
                     recordPlaybackDiagnostic(
                         "SCRUB_NORMAL_FINAL_SEEK target=${finalTarget}ms " +
@@ -1703,10 +1700,12 @@ class MainActivity : AppCompatActivity() {
                             "item=$currentMediaItemIndex position=${currentPosition}ms"
                     )
                     if (state == Player.STATE_READY && isTimelineScrubbing &&
-                        !scrubFinishing && !scrubSeekScheduled && !scrubSeekInFlight) {
-                        // Seek yang tertahan ketika BUFFERING harus dilanjutkan memakai target terbaru.
+                        !scrubFinishing && !scrubSeekScheduled && !scrubSeekInFlight
+                    ) {
                         val latestTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-                        if (kotlin.math.abs(currentPosition - latestTarget) > 120L) {
+                        if (scrubForceExactNextSeek || lastScrubDispatchedTargetMs < 0L ||
+                            kotlin.math.abs(latestTarget - lastScrubDispatchedTargetMs) > 16L
+                        ) {
                             scrubSeekScheduled = true
                             handler.post(scrubSeekRunnable)
                         }
@@ -5703,10 +5702,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Mulai scrubbing dengan preview adaptif mengikuti kecepatan gerakan jari. */
     private fun beginTimelineScrubbing() {
-        // Jangan hentikan transcoding saat gesture dimulai. Proxy yang selesai
-        // dibuat selama pengguna menggeser timeline dapat langsung diaktifkan.
-        // Sesi baru mengambil alih seluruh callback penutup/settle sesi sebelumnya.
-        // Ini penting saat gesture baru dimulai tepat setelah seek presisi.
+        // Gesture scrub memakai satu PlayerView dan satu ExoPlayer utama.
+        // Callback sesi lama dibatalkan sebelum menerima posisi baru.
         handler.removeCallbacks(scrubFinishRunnable)
         handler.removeCallbacks(scrubSettleRunnable)
 
@@ -5745,21 +5742,10 @@ class MainActivity : AppCompatActivity() {
         dedicatedScrubLastFramePresentationTimeUs = 0L
         dedicatedScrubExpectedFramePositionMs = -1L
         player.pause()
-        startDedicatedScrubProxy(pendingScrubPositionMs)
-        // Ketika Proxy tersedia, player utama tetap diam: tidak ada decode/seek
-        // sumber asli di belakang preview. Scrub memakai decoder proxy persisten.
-        player.setSeekParameters(SeekParameters.EXACT)
-        if (dedicatedScrubProxyActive) {
-            if (player.isScrubbingModeEnabled) player.setScrubbingModeEnabled(false)
-        } else {
-            // Proxy belum siap: pilih sync frame terdekat selama jari bergerak.
-            // Ini mengurangi pekerjaan decoder dibanding seek EXACT pada setiap gerakan.
-            player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-            player.setScrubbingModeEnabled(true)
-        }
-        recordPlaybackDiagnostic(
-            "SCRUB_SEEK_MODE mode=${if (dedicatedScrubProxyActive) "PROXY_ONLY" else "MEDIA3_FALLBACK"}"
-        )
+        playerView.player = player
+        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        player.setScrubbingModeEnabled(true)
+        recordPlaybackDiagnostic("SCRUB_SEEK_MODE mode=SINGLE_PLAYER_ORIGINAL")
         updatePlayButton()
     }
 
@@ -5886,8 +5872,9 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(scrubExactHoverRunnable)
         if (isTimelineScrubbing) handler.postDelayed(scrubExactHoverRunnable, 120L)
 
-        // Single-player scrubbing tidak melakukan handoff ke decoder proxy.
-        requestScrubPreviewFrame(target)
+        // Tidak ada ImageView cache overlay selama scrub; frame hanya berasal
+        // dari renderer PlayerView utama.
+
 
         if (!isTimelineScrubbing || scrubFinishing) {
             lastScrubInputPositionMs = target
