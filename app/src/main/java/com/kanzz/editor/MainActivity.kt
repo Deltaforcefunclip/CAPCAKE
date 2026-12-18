@@ -614,6 +614,9 @@ class MainActivity : AppCompatActivity() {
             recordPlaybackDiagnostic(
                 "DECODER_INIT item=$eventIndex active=$activeIndex " +
                     "name=$decoderName duration=${initializationDurationMs}ms " +
+                    "scrubbingMode=${if (::player.isInitialized) player.isScrubbingModeEnabled else false} " +
+                    "timelineScrubbing=$isTimelineScrubbing finishing=$scrubFinishing " +
+                    "target=${pendingScrubPositionMs}ms " +
                     "eventGroup={${diagnosticClipLabel(eventIndex)}} activeGroup={${diagnosticClipLabel(activeIndex)}}"
             )
             // Jangan sembunyikan exo_image saat decoder baru diinisialisasi.
@@ -630,7 +633,10 @@ class MainActivity : AppCompatActivity() {
                 "DECODER_RELEASE eventItem=${eventTime.windowIndex} activeItem=$activeIndex " +
                     "name=$decoderName eventPosition=${eventTime.eventPlaybackPositionMs}ms " +
                     "playerPosition=${if (::player.isInitialized) player.currentPosition else -1L}ms " +
-                    "state=${if (::player.isInitialized) player.playbackState else -1}"
+                    "state=${if (::player.isInitialized) player.playbackState else -1} " +
+                    "scrubbingMode=${if (::player.isInitialized) player.isScrubbingModeEnabled else false} " +
+                    "timelineScrubbing=$isTimelineScrubbing finishing=$scrubFinishing " +
+                    "inFlight=$scrubSeekInFlight target=${pendingScrubPositionMs}ms"
             )
         }
 
@@ -642,6 +648,8 @@ class MainActivity : AppCompatActivity() {
             recordPlaybackDiagnostic(
                 "FORMAT item=${eventTime.windowIndex} mime=${format.sampleMimeType} " +
                     "size=${format.width}x${format.height} fps=${format.frameRate} " +
+                    "scrubbingMode=${if (::player.isInitialized) player.isScrubbingModeEnabled else false} " +
+                    "timelineScrubbing=$isTimelineScrubbing " +
                     "decoderReuse=${decoderReuseEvaluation ?: "unknown"}"
             )
         }
@@ -5801,7 +5809,10 @@ class MainActivity : AppCompatActivity() {
         playerView.player = player
         player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         player.setScrubbingModeEnabled(true)
-        recordPlaybackDiagnostic("SCRUB_SEEK_MODE mode=SINGLE_PLAYER_ORIGINAL")
+        recordPlaybackDiagnostic(
+            "SCRUB_SEEK_MODE mode=SINGLE_PLAYER_ORIGINAL media3Enabled=${player.isScrubbingModeEnabled} " +
+                "parameters=${player.scrubbingModeParameters}"
+        )
         updatePlayButton()
     }
 
