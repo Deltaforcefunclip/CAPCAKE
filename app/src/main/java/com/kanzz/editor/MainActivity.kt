@@ -895,7 +895,6 @@ class MainActivity : AppCompatActivity() {
     private var frameStepAwaitingMainFrame = false
     // Decoder/cache frame-step berdiri sendiri; jalur scrub normal tidak disentuh.
     private var frameStepReader: FrameStepReader? = null
-    private var frameStepProxyManager: FrameStepProxyManager? = null
 
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
     private val scrubResumeRunnable: Runnable = Runnable {
@@ -5145,7 +5144,7 @@ class MainActivity : AppCompatActivity() {
             // Lepaskan decoder scrub dari PlayerView. Frame-step memakai reader
             // mandiri dan ImageView cache; tidak mengirim seek berulang ke ExoPlayer.
             if (dedicatedScrubProxyActive) stopDedicatedScrubProxy()
-            frameStepReader = frameStepReader ?: FrameStepReader()
+            frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 96 * 1024 * 1024)
             scrubPreviewImageView?.apply {
                 setImageDrawable(null)
                 visibility = View.GONE
@@ -5298,31 +5297,10 @@ class MainActivity : AppCompatActivity() {
         return target
     }
 
-    // Proxy frame-step memakai chunk 5 detik sendiri agar transcode awal lebih singkat.
-    private val frameStepProxyChunkDurationMs = 5_000L
-
-    private fun frameStepProxyChunkAt(clip: VideoClip, positionMs: Long): VideoClip {
-        val speed = clip.speed.coerceIn(0.25f, 4f)
-        val sourceOffset = (((positionMs - clip.timelineStartMs).coerceAtLeast(0L) * speed)
-            .toLong()).coerceIn(0L, (clip.durationMs - 1L).coerceAtLeast(0L))
-        val chunkStart = (sourceOffset / frameStepProxyChunkDurationMs) * frameStepProxyChunkDurationMs
-        val chunkDuration = minOf(frameStepProxyChunkDurationMs, clip.durationMs - chunkStart).coerceAtLeast(1L)
-        return clip.copy(
-            sourceStartMs = clip.sourceStartMs + chunkStart,
-            durationMs = chunkDuration,
-            timelineStartMs = clip.timelineStartMs + (chunkStart / speed).toLong()
-        )
-    }
-
-    private fun frameStepProxyChunkLocalPositionMs(clip: VideoClip, positionMs: Long): Long {
-        val speed = clip.speed.coerceIn(0.25f, 4f)
-        val sourceOffset = (((positionMs - clip.timelineStartMs).coerceAtLeast(0L) * speed)
-            .toLong()).coerceIn(0L, (clip.durationMs - 1L).coerceAtLeast(0L))
-        val chunkStart = (sourceOffset / frameStepProxyChunkDurationMs) * frameStepProxyChunkDurationMs
-        return (sourceOffset - chunkStart).coerceAtLeast(0L)
-    }
-
-    /** Frame-step memakai proxy intra-frame terpisah; jalur scrub normal tidak disentuh. */
+    /**
+     * Ambil frame langsung dari URI sumber asli. Tidak ada transcode proxy,
+     * pemotongan chunk, atau batas resolusi 540/960px.
+     */
     private fun requestFrameStepPreview(positionMs: Long, direction: Int) {
         val imageView = scrubPreviewImageView ?: return
         val clip = videoClipManager.clips.firstOrNull {
@@ -5335,46 +5313,35 @@ class MainActivity : AppCompatActivity() {
         }
         val sessionId = frameStepSessionId
         val fps = frameStepSourceFps(clip).coerceIn(1.0, 240.0)
-        val chunk = frameStepProxyChunkAt(clip, positionMs)
-        val chunkLocalMs = frameStepProxyChunkLocalPositionMs(clip, positionMs)
+        val speed = clip.speed.coerceIn(0.25f, 4f).toDouble()
+        val timelineOffsetMs = (positionMs - clip.timelineStartMs).coerceAtLeast(0L)
+        val sourceOffsetMs = (timelineOffsetMs * speed).roundToLong()
+            .coerceIn(0L, (clip.durationMs - 1L).coerceAtLeast(0L))
+        val sourceFrameIndex = ((clip.sourceStartMs + sourceOffsetMs) * fps / 1000.0)
+            .roundToLong().coerceAtLeast(0L)
+        val sourceFrameTimeMs = (sourceFrameIndex * 1000.0 / fps).roundToLong()
         val requestId = ++scrubPreviewRequestId
-        frameStepProxyManager = frameStepProxyManager ?: FrameStepProxyManager(this)
-        frameStepProxyManager?.ensureProxy(clip = chunk, sourceFps = fps) { proxy ->
-            // Abaikan callback proxy yang sudah tertinggal, tetapi setelah decode
-            // dimulai hasilnya tetap boleh tampil selama sesi hold masih aktif.
+        frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 96 * 1024 * 1024)
+        frameStepReader?.request(
+            sourceUri = clip.sourceUri,
+            timeMs = sourceFrameTimeMs
+        ) { bitmap ->
             if (!frameStepPreviewActive || sessionId != frameStepSessionId ||
                 requestId != scrubPreviewRequestId || isDestroyed
-            ) return@ensureProxy
-            if (proxy == null || !proxy.isFile || proxy.length() < 1024L) {
+            ) return@request
+            if (bitmap == null) {
                 recordPlaybackDiagnostic(
-                    "FRAME_STEP_INTRA_PROXY_FAILED clip=${clip.id.take(8)} fps=$fps"
+                    "FRAME_STEP_SOURCE_DECODE_MISS clip=${clip.id.take(8)} source=${sourceFrameTimeMs}ms fps=$fps"
                 )
-                return@ensureProxy
+                return@request
             }
-            frameStepReader = frameStepReader ?: FrameStepReader(maxEdge = 960, cacheBytes = 64 * 1024 * 1024)
-            frameStepReader?.request(
-                proxyFile = proxy,
-                timeMs = chunkLocalMs,
-                fps = fps,
-                direction = direction
-            ) { bitmap ->
-                // Jangan membatalkan hasil decode hanya karena tick 67ms berikutnya
-                // sudah mengubah requestId. Itu penyebab preview starvation saat hold.
-                if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return@request
-                if (bitmap == null) {
-                    recordPlaybackDiagnostic(
-                        "FRAME_STEP_INTRA_DECODE_MISS clip=${clip.id.take(8)} local=${chunkLocalMs}ms fps=$fps"
-                    )
-                    return@request
-                }
-                imageView.setImageBitmap(bitmap)
-                imageView.visibility = View.VISIBLE
-                applyPreviewTransform()
-                recordPlaybackDiagnostic(
-                    "FRAME_STEP_INTRA_FRAME clip=${clip.id.take(8)} local=${chunkLocalMs}ms " +
-                        "fps=$fps size=${bitmap.width}x${bitmap.height}"
-                )
-            }
+            imageView.setImageBitmap(bitmap)
+            imageView.visibility = View.VISIBLE
+            applyPreviewTransform()
+            recordPlaybackDiagnostic(
+                "FRAME_STEP_SOURCE_FRAME clip=${clip.id.take(8)} source=${sourceFrameTimeMs}ms " +
+                    "fps=$fps size=${bitmap.width}x${bitmap.height}"
+            )
         }
     }
 
@@ -17661,8 +17628,6 @@ class MainActivity : AppCompatActivity() {
         scrubPreviewCacheIfCreated?.close()
         frameStepReader?.close()
         frameStepReader = null
-        frameStepProxyManager?.close()
-        frameStepProxyManager = null
         dedicatedScrubPlayer?.release()
         dedicatedScrubPlayer = null
 
