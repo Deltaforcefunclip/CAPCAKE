@@ -44,6 +44,7 @@ import androidx.media3.common.util.Size
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.ExperimentalApi
 import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.ScrubbingModeParameters
 import androidx.media3.exoplayer.video.VideoFrameMetadataListener
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.ExoPlayer
@@ -600,6 +601,18 @@ class MainActivity : AppCompatActivity() {
         val uriTail = runCatching { Uri.parse(clip.sourceUri).lastPathSegment }.getOrNull()
         val range = if (group.clips.size > 1) " merged=${group.clips.size}" else ""
         return "group#$index clip=${clip.id.take(8)}$range source=${uriTail ?: "unknown"}"
+    }
+
+    private fun scrubbingModeParameterSummary(): String {
+        val params = player.scrubbingModeParameters
+        return "skipCodecFlush=${params.allowSkippingMediaCodecFlush} " +
+            "skipKeyFrameReset=${params.allowSkippingKeyFrameReset} " +
+            "dynamicScheduling=${params.shouldEnableDynamicScheduling} " +
+            "increaseCodecRate=${params.shouldIncreaseCodecOperatingRate} " +
+            "decodeOnlyFlag=${params.useDecodeOnlyFlag} " +
+            "disabledTracks=${params.disabledTrackTypes} " +
+            "fractionalToleranceBefore=${params.fractionalSeekToleranceBefore} " +
+            "fractionalToleranceAfter=${params.fractionalSeekToleranceAfter}"
     }
 
     private val playbackAnalyticsListener = object : AnalyticsListener {
@@ -1759,6 +1772,19 @@ class MainActivity : AppCompatActivity() {
         val renderersFactory = createGainRenderersFactory(videoGainProcessor!!)
 
         player = ExoPlayer.Builder(this, renderersFactory).build().apply {
+            // Kunci dua optimasi inti Media3: pertahankan decoder saat seek kompatibel
+            // dalam GOP yang sama dan hindari flush codec bila jalur decoder mendukungnya.
+            // buildUpon() mempertahankan default lain (audio/metadata nonaktif,
+            // dynamic scheduling, operating rate, dan decode-only flag).
+            setScrubbingModeParameters(
+                ScrubbingModeParameters.DEFAULT.buildUpon()
+                    .setAllowSkippingMediaCodecFlush(true)
+                    .setAllowSkippingKeyFrameReset(true)
+                    .build()
+            )
+            recordPlaybackDiagnostic(
+                "SCRUB_PARAMS_CONFIGURED ${scrubbingModeParameterSummary()}"
+            )
             // Semua efek visual preview dimulai dalam keadaan OFF.
             // updatePreviewVisualPipeline() hanya memasang shader saat diperlukan.
             setVideoEffects(emptyList())
@@ -5811,7 +5837,7 @@ class MainActivity : AppCompatActivity() {
         player.setScrubbingModeEnabled(true)
         recordPlaybackDiagnostic(
             "SCRUB_SEEK_MODE mode=SINGLE_PLAYER_ORIGINAL media3Enabled=${player.isScrubbingModeEnabled} " +
-                "parameters=${player.scrubbingModeParameters}"
+                scrubbingModeParameterSummary()
         )
         updatePlayButton()
     }
