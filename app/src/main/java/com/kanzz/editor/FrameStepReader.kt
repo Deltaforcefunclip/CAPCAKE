@@ -2,27 +2,38 @@ package com.kanzz.editor
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.media.MediaMetadataRetriever
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.util.LruCache
+import android.util.Log
+import java.nio.ByteBuffer
+import java.util.LinkedHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
 
 /**
- * Frame-step decoder terisolasi yang membaca URI video sumber asli.
+ * Persistent hardware-decoder reader for frame-step.
  *
- * Tidak membuat proxy/transcode dan tidak menurunkan resolusi frame.
- * Satu worker menjaga urutan operasi MediaMetadataRetriever; antrean pending
- * memakai latest-request-wins agar gerakan tahan tombol tidak menumpuk.
+ * The extractor/codec are kept alive while stepping forward. Only the first
+ * request (or a source change/cache miss while stepping backwards) seeks to a
+ * sync sample. Subsequent forward requests consume the next decoder output.
+ * The most recent frames are retained for reverse stepping.
+ *
+ * Output is copied from the decoder's YUV Image into a Bitmap because the
+ * existing CUPCAKE frame-step preview is an ImageView. No per-frame seek or
+ * codec flush is performed on the normal forward path.
  */
 class FrameStepReader(
     context: Context,
     cacheBytes: Int = 96 * 1024 * 1024
 ) : AutoCloseable {
     private data class Request(
-        val key: String,
         val sourceUri: String,
         val timeUs: Long,
         val generation: Long,
@@ -30,50 +41,48 @@ class FrameStepReader(
         val callback: (Bitmap?) -> Unit
     )
 
+    private data class CachedFrame(val ptsUs: Long, val bitmap: Bitmap)
+
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val generation = AtomicLong(0L)
     private val sequence = AtomicLong(0L)
     @Volatile private var lastDeliveredSequence = 0L
-    private val cache = object : LruCache<String, Bitmap>(cacheBytes) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount
-    }
+
+    private val maxCacheBytes = cacheBytes.coerceAtLeast(8 * 1024 * 1024)
+    private val frameCache = LinkedHashMap<Long, Bitmap>(40, 0.75f, false)
+    private var cachedBytes = 0L
+    private val maxCachedFrames = 30
+
     private val lock = Any()
-    private val decoderLock = Any()
     private var pending: Request? = null
     private var running = false
     private var closed = false
-    private var activeSource: String? = null
-    private var retriever: MediaMetadataRetriever? = null
 
-    fun request(
-        sourceUri: String,
-        timeMs: Long,
-        callback: (Bitmap?) -> Unit
-    ) {
+    // Accessed only from the single decoder worker.
+    private var activeSource: String? = null
+    private var extractor: MediaExtractor? = null
+    private var codec: MediaCodec? = null
+    private var inputEos = false
+    private var outputEos = false
+    private var lastDecodedPtsUs = -1L
+    private var frameDurationUs = 33_333L
+    private var activeMime: String? = null
+
+    fun request(sourceUri: String, timeMs: Long, callback: (Bitmap?) -> Unit) {
         val requestGeneration = generation.get()
-        val safeTimeUs = timeMs.coerceAtLeast(0L) * 1_000L
         val requestSequence = sequence.incrementAndGet()
-        val cacheKey = "$sourceUri#$safeTimeUs"
-        val cached = cache.get(cacheKey)
-        if (cached != null && !cached.isRecycled) {
-            main.post {
-                if (!isClosed() && requestGeneration == generation.get() &&
-                    requestSequence >= lastDeliveredSequence
-                ) {
-                    lastDeliveredSequence = requestSequence
-                    callback(cached)
-                }
-            }
-            return
-        }
+        val request = Request(
+            sourceUri = sourceUri,
+            timeUs = timeMs.coerceAtLeast(0L) * 1_000L,
+            generation = requestGeneration,
+            sequence = requestSequence,
+            callback = callback
+        )
         synchronized(lock) {
             if (closed) return
-            pending = Request(
-                cacheKey, sourceUri, safeTimeUs, requestGeneration,
-                requestSequence, callback
-            )
+            pending = request
             if (!running) {
                 running = true
                 worker.execute { drain() }
@@ -89,10 +98,12 @@ class FrameStepReader(
                     pending = null
                     next
                 } ?: break
-                val bitmap = decode(request)
+
+                val bitmap = if (request.generation == generation.get() && !isClosed()) {
+                    decodeTarget(request)
+                } else null
+
                 if (request.generation == generation.get() && !isClosed()) {
-                    // Kirim null juga agar pemanggil dapat menghentikan pump secara eksplisit
-                    // ketika decoder gagal; playhead tidak boleh maju tanpa frame valid.
                     main.post {
                         if (!isClosed() && request.generation == generation.get() &&
                             request.sequence >= lastDeliveredSequence
@@ -115,36 +126,254 @@ class FrameStepReader(
         }
     }
 
-    private fun decode(request: Request): Bitmap? {
-        cache.get(request.key)?.let { if (!it.isRecycled) return it }
-        if (request.generation != generation.get() || isClosed()) return null
-        return synchronized(decoderLock) {
-            if (request.generation != generation.get() || isClosed()) return@synchronized null
-            try {
-                if (activeSource != request.sourceUri || retriever == null) {
-                    runCatching { retriever?.release() }
-                    retriever = MediaMetadataRetriever().apply {
-                        setDataSource(appContext, Uri.parse(request.sourceUri))
-                    }
-                    activeSource = request.sourceUri
-                }
-                val frame = retriever?.getFrameAtTime(
-                    request.timeUs,
-                    MediaMetadataRetriever.OPTION_CLOSEST
-                ) ?: return@synchronized null
-                if (request.generation != generation.get() || isClosed()) {
-                    frame.recycle()
-                    return@synchronized null
-                }
-                cache.put(request.key, frame)
-                frame
-            } catch (_: Throwable) {
-                runCatching { retriever?.release() }
-                retriever = null
-                activeSource = null
-                null
+    private fun decodeTarget(request: Request): Bitmap? {
+        if (activeSource != request.sourceUri || codec == null || extractor == null) {
+            if (!openDecoder(request.sourceUri, request.timeUs)) return null
+        }
+
+        // Reverse requests are served from the rolling cache without touching
+        // MediaExtractor. A miss requires one deliberate GOP seek/restart.
+        if (request.timeUs <= lastDecodedPtsUs) {
+            findCachedFrame(request.timeUs)?.let { return it }
+            if (!openDecoder(request.sourceUri, request.timeUs)) return null
+        }
+
+        // A forward request on the warm path only dequeues the next decoded
+        // output. There is deliberately no seekTo() or flush() here.
+        return decodeForwardUntil(request.timeUs, request.generation)
+    }
+
+    private fun findCachedFrame(targetUs: Long): Bitmap? {
+        if (frameCache.isEmpty()) return null
+        var best: Bitmap? = null
+        var bestDistance = Long.MAX_VALUE
+        for ((pts, bitmap) in frameCache) {
+            val distance = abs(pts - targetUs)
+            if (distance < bestDistance) {
+                bestDistance = distance
+                best = bitmap
             }
         }
+        return if (bestDistance <= max(frameDurationUs * 2L, 100_000L)) best else null
+    }
+
+    private fun openDecoder(source: String, targetUs: Long): Boolean {
+        releaseDecoder()
+        return try {
+            val newExtractor = MediaExtractor()
+            newExtractor.setDataSource(appContext, Uri.parse(source), null)
+            var selectedTrack = -1
+            var selectedFormat: MediaFormat? = null
+            for (index in 0 until newExtractor.trackCount) {
+                val format = newExtractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
+                if (mime.startsWith("video/")) {
+                    selectedTrack = index
+                    selectedFormat = format
+                    break
+                }
+            }
+            if (selectedTrack < 0 || selectedFormat == null) {
+                newExtractor.release()
+                return false
+            }
+
+            val format = selectedFormat
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: run {
+                newExtractor.release()
+                return false
+            }
+            val fps = if (format.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                format.getInteger(MediaFormat.KEY_FRAME_RATE).coerceIn(1, 240)
+            } else 30
+            frameDurationUs = (1_000_000L / fps).coerceAtLeast(1L)
+
+            newExtractor.selectTrack(selectedTrack)
+            // This is only done when initializing/reinitializing a decoder.
+            newExtractor.seekTo(targetUs.coerceAtLeast(0L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+
+            var newCodec: MediaCodec? = null
+            try {
+                newCodec = MediaCodec.createDecoderByType(mime)
+                // Ask the hardware decoder to stay in a high-throughput mode.
+                // Some vendor codecs reject these hints, so retry without them.
+                val fastFormat = MediaFormat(format)
+                runCatching {
+                    fastFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, 120)
+                    fastFormat.setInteger(MediaFormat.KEY_PRIORITY, 0)
+                }
+                try {
+                    newCodec.configure(fastFormat, null, null, 0)
+                } catch (_: Throwable) {
+                    runCatching { newCodec.release() }
+                    newCodec = MediaCodec.createDecoderByType(mime)
+                    newCodec.configure(format, null, null, 0)
+                }
+                newCodec.start()
+            } catch (error: Throwable) {
+                runCatching { newCodec?.stop() }
+                runCatching { newCodec?.release() }
+                newExtractor.release()
+                Log.w(TAG, "Hardware frame-step decoder init failed for $mime", error)
+                return false
+            }
+
+            extractor = newExtractor
+            codec = newCodec
+            activeSource = source
+            activeMime = mime
+            inputEos = false
+            outputEos = false
+            lastDecodedPtsUs = -1L
+            synchronized(frameCache) {
+                frameCache.clear()
+                cachedBytes = 0L
+            }
+            true
+        } catch (error: Throwable) {
+            Log.w(TAG, "Frame-step source open failed", error)
+            releaseDecoder()
+            false
+        }
+    }
+
+    private fun decodeForwardUntil(targetUs: Long, requestGeneration: Long): Bitmap? {
+        val activeCodec = codec ?: return null
+        val activeExtractor = extractor ?: return null
+        val info = MediaCodec.BufferInfo()
+        var iterations = 0
+
+        while (!outputEos && iterations++ < MAX_DECODE_ITERATIONS) {
+            if (requestGeneration != generation.get() || isClosed()) return null
+
+            if (!inputEos) {
+                val inputIndex = activeCodec.dequeueInputBuffer(0)
+                if (inputIndex >= 0) {
+                    val inputBuffer = activeCodec.getInputBuffer(inputIndex)
+                    if (inputBuffer == null) {
+                        activeCodec.queueInputBuffer(inputIndex, 0, 0, 0L, 0)
+                    } else {
+                        val sampleSize = activeExtractor.readSampleData(inputBuffer, 0)
+                        if (sampleSize < 0) {
+                            activeCodec.queueInputBuffer(
+                                inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            )
+                            inputEos = true
+                        } else {
+                            val pts = activeExtractor.sampleTime
+                            activeCodec.queueInputBuffer(
+                                inputIndex, 0, sampleSize, pts, activeExtractor.sampleFlags
+                            )
+                            activeExtractor.advance()
+                        }
+                    }
+                }
+            }
+
+            val outputIndex = activeCodec.dequeueOutputBuffer(info, 10_000L)
+            when {
+                outputIndex >= 0 -> {
+                    val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    var bitmap: Bitmap? = null
+                    if (info.size > 0) {
+                        val image = runCatching { activeCodec.getOutputImage(outputIndex) }.getOrNull()
+                        if (image != null) {
+                            bitmap = try {
+                                imageToBitmap(image)
+                            } catch (error: Throwable) {
+                                Log.w(TAG, "Frame-step YUV conversion failed", error)
+                                null
+                            } finally {
+                                image.close()
+                            }
+                        }
+                    }
+                    val ptsUs = info.presentationTimeUs
+                    activeCodec.releaseOutputBuffer(outputIndex, false)
+
+                    if (bitmap != null) {
+                        lastDecodedPtsUs = ptsUs
+                        putCachedFrame(ptsUs, bitmap)
+                        if (ptsUs >= targetUs - (frameDurationUs / 2L)) return bitmap
+                    }
+                    if (isEos) {
+                        outputEos = true
+                        break
+                    }
+                }
+                outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    // The decoder selected its output format; getOutputImage()
+                    // exposes the decoded YUV planes on supported hardware.
+                }
+                outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                    if (inputEos) {
+                        // Allow the codec another iteration to emit its EOS buffer.
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    private fun putCachedFrame(ptsUs: Long, bitmap: Bitmap) {
+        synchronized(frameCache) {
+            val previous = frameCache.put(ptsUs, bitmap)
+            if (previous != null) cachedBytes -= previous.byteCount.toLong()
+            cachedBytes += bitmap.byteCount.toLong()
+            while (frameCache.size > maxCachedFrames || cachedBytes > maxCacheBytes) {
+                val iterator = frameCache.entries.iterator()
+                if (!iterator.hasNext()) break
+                val oldest = iterator.next()
+                cachedBytes -= oldest.value.byteCount.toLong()
+                iterator.remove()
+            }
+        }
+    }
+
+    /**
+     * Convert decoder Image YUV_420_888 planes to ARGB for the existing ImageView.
+     * Plane row/pixel strides are honored; no assumptions are made about NV12/NV21.
+     */
+    private fun imageToBitmap(image: android.media.Image): Bitmap? {
+        if (image.format != android.graphics.ImageFormat.YUV_420_888) return null
+        val width = image.width
+        val height = image.height
+        if (width <= 0 || height <= 0) return null
+        val planes = image.planes
+        if (planes.size < 3) return null
+        val yPlane = planes[0]
+        val uPlane = planes[1]
+        val vPlane = planes[2]
+        val yBuffer = yPlane.buffer.duplicate()
+        val uBuffer = uPlane.buffer.duplicate()
+        val vBuffer = vPlane.buffer.duplicate()
+        val yRowStride = yPlane.rowStride
+        val uRowStride = uPlane.rowStride
+        val vRowStride = vPlane.rowStride
+        val yPixelStride = yPlane.pixelStride
+        val uPixelStride = uPlane.pixelStride
+        val vPixelStride = vPlane.pixelStride
+        val crop = image.cropRect
+        val outWidth = crop.width()
+        val outHeight = crop.height()
+        if (outWidth <= 0 || outHeight <= 0) return null
+        val pixels = IntArray(outWidth * outHeight)
+        var out = 0
+        for (row in crop.top until crop.bottom) {
+            val chromaRow = row shr 1
+            for (col in crop.left until crop.right) {
+                val chromaCol = col shr 1
+                val y = (yBuffer.get(row * yRowStride + col * yPixelStride).toInt() and 0xff)
+                val u = (uBuffer.get(chromaRow * uRowStride + chromaCol * uPixelStride).toInt() and 0xff) - 128
+                val v = (vBuffer.get(chromaRow * vRowStride + chromaCol * vPixelStride).toInt() and 0xff) - 128
+                val c = max(0, y - 16)
+                val r = ((298 * c + 409 * v + 128) shr 8).coerceIn(0, 255)
+                val g = ((298 * c - 100 * u - 208 * v + 128) shr 8).coerceIn(0, 255)
+                val b = ((298 * c + 516 * u + 128) shr 8).coerceIn(0, 255)
+                pixels[out++] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
+            }
+        }
+        return Bitmap.createBitmap(pixels, outWidth, outHeight, Bitmap.Config.ARGB_8888)
     }
 
     fun cancelPending() {
@@ -155,6 +384,19 @@ class FrameStepReader(
 
     private fun isClosed(): Boolean = synchronized(lock) { closed }
 
+    private fun releaseDecoder() {
+        runCatching { codec?.stop() }
+        runCatching { codec?.release() }
+        runCatching { extractor?.release() }
+        codec = null
+        extractor = null
+        activeSource = null
+        activeMime = null
+        inputEos = false
+        outputEos = false
+        lastDecodedPtsUs = -1L
+    }
+
     override fun close() {
         synchronized(lock) {
             if (closed) return
@@ -164,11 +406,15 @@ class FrameStepReader(
         generation.incrementAndGet()
         sequence.incrementAndGet()
         worker.shutdownNow()
-        synchronized(decoderLock) {
-            runCatching { retriever?.release() }
-            retriever = null
-            activeSource = null
+        releaseDecoder()
+        synchronized(frameCache) {
+            frameCache.clear()
+            cachedBytes = 0L
         }
-        cache.evictAll()
+    }
+
+    companion object {
+        private const val TAG = "CupcakeFrameStep"
+        private const val MAX_DECODE_ITERATIONS = 20_000
     }
 }
