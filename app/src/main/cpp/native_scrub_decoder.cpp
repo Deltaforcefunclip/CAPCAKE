@@ -15,6 +15,7 @@
 #include <string>
 #include <thread>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <vector>
 #include <android/log.h>
 
@@ -61,8 +62,29 @@ void signalFrame(Decoder* d) {
 }
 
 bool configureDecoder(Decoder* d, int fd, jlong offset, jlong length, ANativeWindow* window) {
+    // SAF providers can report UNKNOWN_LENGTH. Resolve regular-file size rather
+    // than passing a negative/zero range into MediaExtractor.
+    if (offset < 0) return false;
+    if (length <= 0) {
+        struct stat st {};
+        if (fstat(fd, &st) != 0 || st.st_size <= offset) {
+            LOGE("invalid descriptor range: offset=%lld length=%lld size=%lld errno=%d",
+                 static_cast<long long>(offset), static_cast<long long>(length),
+                 static_cast<long long>(st.st_size), errno);
+            return false;
+        }
+        length = static_cast<jlong>(st.st_size) - offset;
+    }
+    if (length <= 0) return false;
     d->extractor = AMediaExtractor_new();
-    if (!d->extractor || AMediaExtractor_setDataSourceFd(d->extractor, fd, offset, length) != AMEDIA_OK) return false;
+    if (!d->extractor) return false;
+    const media_status_t sourceStatus = AMediaExtractor_setDataSourceFd(d->extractor, fd, offset, length);
+    if (sourceStatus != AMEDIA_OK) {
+        LOGE("setDataSourceFd failed: status=%d offset=%lld length=%lld",
+             static_cast<int>(sourceStatus), static_cast<long long>(offset),
+             static_cast<long long>(length));
+        return false;
+    }
     const size_t tracks = AMediaExtractor_getTrackCount(d->extractor);
     AMediaFormat* selected = nullptr;
     for (size_t i = 0; i < tracks; ++i) {
@@ -228,8 +250,12 @@ void destroyDecoder(const std::shared_ptr<Decoder>& d) {
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_kanzz_editor_NativeScrubDecoder_nativeCreate(
         JNIEnv* env, jobject, jint fd, jlong offset, jlong length, jobject surface) {
+    if (fd < 0 || offset < 0 || !surface) return 0;
     const int ownedFd = dup(fd);
-    if (ownedFd < 0) return 0;
+    if (ownedFd < 0) {
+        LOGE("dup failed: errno=%d", errno);
+        return 0;
+    }
     ANativeWindow* window = ANativeWindow_fromSurface(env, surface);
     if (!window) { close(ownedFd); return 0; }
     auto d = std::make_shared<Decoder>();
@@ -242,7 +268,17 @@ Java_com_kanzz_editor_NativeScrubDecoder_nativeCreate(
         ANativeWindow_release(window);
         return 0;
     }
-    d->worker = std::thread(decoderLoop, d.get());
+    try {
+        d->worker = std::thread(decoderLoop, d.get());
+    } catch (const std::exception& error) {
+        LOGE("worker thread creation failed: %s", error.what());
+        AMediaCodec_stop(d->codec);
+        AMediaCodec_delete(d->codec);
+        AMediaExtractor_delete(d->extractor);
+        close(d->ownedFd);
+        ANativeWindow_release(window);
+        return 0;
+    }
     const jlong handle = g_nextHandle.fetch_add(1, std::memory_order_relaxed);
     { std::lock_guard<std::mutex> lock(g_mutex); g_decoders.emplace_back(handle, d); }
     return handle;
