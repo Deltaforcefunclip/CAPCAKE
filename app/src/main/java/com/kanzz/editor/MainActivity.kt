@@ -865,6 +865,7 @@ class MainActivity : AppCompatActivity() {
     private var scrubForceExactNextSeek = false
     private var lastScrubDispatchedTargetMs = -1L
     private var scrubPreviousPlayerVolume = 1f
+    private var scrubVolumeTemporarilyMuted = false
     private var scrubWasPlayingBeforeGesture = false
     private var scrubResumeAfterSettle = false
     private var scrubResumeTargetMs = 0L
@@ -1156,6 +1157,7 @@ class MainActivity : AppCompatActivity() {
             scrubSeekInFlight = false
             handler.removeCallbacks(scrubExactHoverRunnable)
             player.volume = scrubPreviousPlayerVolume
+            scrubVolumeTemporarilyMuted = false
             scrubResumeAfterSettle = scrubWasPlayingBeforeGesture
             scrubResumeTargetMs = target
             scrubWasPlayingBeforeGesture = false
@@ -2155,7 +2157,10 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(scrubExactHoverRunnable)
         handler.removeCallbacks(scrubResumeRunnable)
         scrubResumeAfterSettle = false
-        if (::player.isInitialized) player.volume = scrubPreviousPlayerVolume
+        if (::player.isInitialized && scrubVolumeTemporarilyMuted) {
+            player.volume = scrubPreviousPlayerVolume
+            scrubVolumeTemporarilyMuted = false
+        }
         scrubWasPlayingBeforeGesture = false
 
         scrubSeekScheduled = false
@@ -5692,7 +5697,10 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(scrubExactHoverRunnable)
         handler.removeCallbacks(scrubResumeRunnable)
         scrubResumeAfterSettle = false
-        player.volume = scrubPreviousPlayerVolume
+        if (scrubVolumeTemporarilyMuted) {
+            player.volume = scrubPreviousPlayerVolume
+            scrubVolumeTemporarilyMuted = false
+        }
         scrubWasPlayingBeforeGesture = false
 
         scrubSeekScheduled = false
@@ -5717,6 +5725,7 @@ class MainActivity : AppCompatActivity() {
     private fun beginTimelineScrubbing() {
         // Gesture scrub memakai satu PlayerView dan satu ExoPlayer utama.
         // Callback sesi lama dibatalkan sebelum menerima posisi baru.
+        val resumeWasPending = scrubResumeAfterSettle
         handler.removeCallbacks(scrubFinishRunnable)
         handler.removeCallbacks(scrubSettleRunnable)
         handler.removeCallbacks(scrubResumeRunnable)
@@ -5733,9 +5742,10 @@ class MainActivity : AppCompatActivity() {
         // Hentikan jam virtual sebelum scrub; posisi tail tetap dipertahankan.
         if (isLayerTailPlaying) pauseLayerTailPlayback()
         stopDedicatedScrubProxy()
-        scrubWasPlayingBeforeGesture = player.isPlaying || player.playWhenReady
+        scrubWasPlayingBeforeGesture = resumeWasPending || player.isPlaying || player.playWhenReady
         scrubPreviousPlayerVolume = player.volume
         player.volume = 0f
+        scrubVolumeTemporarilyMuted = true
         lastScrubVelocity = 0f
         scrubForceExactNextSeek = false
         lastScrubDispatchedTargetMs = -1L
