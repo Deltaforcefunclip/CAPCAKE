@@ -5320,15 +5320,15 @@ class MainActivity : AppCompatActivity() {
         val sourceFrameIndex = ((clip.sourceStartMs + sourceOffsetMs) * fps / 1000.0)
             .roundToLong().coerceAtLeast(0L)
         val sourceFrameTimeMs = (sourceFrameIndex * 1000.0 / fps).roundToLong()
-        val requestId = ++scrubPreviewRequestId
+        scrubPreviewRequestId++
         frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 96 * 1024 * 1024)
         frameStepReader?.request(
             sourceUri = clip.sourceUri,
             timeMs = sourceFrameTimeMs
         ) { bitmap ->
-            if (!frameStepPreviewActive || sessionId != frameStepSessionId ||
-                requestId != scrubPreviewRequestId || isDestroyed
-            ) return@request
+            // Decode yang sudah berjalan tetap boleh tampil pada sesi hold yang sama;
+            // reader akan langsung mengejar request terbaru setelah decode ini selesai.
+            if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return@request
             if (bitmap == null) {
                 recordPlaybackDiagnostic(
                     "FRAME_STEP_SOURCE_DECODE_MISS clip=${clip.id.take(8)} source=${sourceFrameTimeMs}ms fps=$fps"
