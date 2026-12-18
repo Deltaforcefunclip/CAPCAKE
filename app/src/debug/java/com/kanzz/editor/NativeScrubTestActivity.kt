@@ -96,7 +96,7 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
         mainLayout.addView(seekBar, matchWrap())
 
         val stressButton = Button(this).apply {
-            text = "Uji seek beruntun • 30x"
+            text = "Uji 5 seek bertahap"
             setOnClickListener { startStressTest() }
         }
         mainLayout.addView(stressButton, matchWrap())
@@ -227,21 +227,28 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
         }
         stressRunId++
         val run = stressRunId
-        val count = 30
+        // Five interior targets at a slower cadence isolate ordinary seek
+        // handling from the previous rapid burst and avoid an EOS seek.
+        val fractions = longArrayOf(10L, 30L, 50L, 70L, 90L)
         var index = 0
-        testStatusView.text = "STRESS TEST: mengirim 30 seek…"
+        testStatusView.text = "UJI TERKONTROL: menyiapkan 5 seek…"
         val task = object : Runnable {
             override fun run() {
                 if (run != stressRunId || decoderHandle != handle) {
-                    testStatusView.text = "Stress test dibatalkan: decoder berubah atau ditutup."
+                    testStatusView.text = "Uji dibatalkan: decoder berubah atau ditutup."
                     return
                 }
-                val position = if (index == count - 1) durationUs / 1000
-                    else ((index * 7919L) % (durationUs / 1000).coerceAtLeast(1L))
+                val position = (durationUs / 1000L) * fractions[index] / 100L
+                testStatusView.text =
+                    "Mengirim seek ${index + 1}/${fractions.size} • posisi $position ms"
                 requestSeek(position)
                 index++
-                if (index < count) stressHandler.postDelayed(this, 65L)
-                else testStatusView.text = "30 permintaan seek terkirim. Menunggu hasil frame terakhir…"
+                if (index < fractions.size) {
+                    stressHandler.postDelayed(this, 400L)
+                } else {
+                    testStatusView.text =
+                        "5 seek terkirim (jeda 400 ms). Menunggu frame terakhir…"
+                }
             }
         }
         stressHandler.post(task)
