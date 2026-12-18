@@ -1285,8 +1285,6 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } else {
-                handler.removeCallbacks(scrubSeekWatchdogRunnable)
-                scrubSeekInFlight = false
                 val finalClip = videoClipManager.clips.firstOrNull {
                     finalTarget >= it.timelineStartMs &&
                         finalTarget < it.timelineEndMs && !it.isImage
@@ -1294,16 +1292,39 @@ class MainActivity : AppCompatActivity() {
                 normalScrubExpectedFramePositionMs = if (finalClip != null) {
                     expectedMainPlayerFramePositionMs(finalTarget)
                 } else -1L
-                if (finalClip != null && normalScrubExpectedFramePositionMs >= 0L) {
-                    scrubSeekInFlight = true
-                    scrubSeekRequestSerial++
-                    handler.postDelayed(scrubSeekWatchdogRunnable, 700L)
-                    seekTimelinePosition(finalTarget)
+
+                // Jika seek terakhir sudah menuju posisi final yang sama, gunakan
+                // frame yang sedang diproses. Mengirim seek identik lagi dapat
+                // membongkar dan menginisialisasi ulang decoder MediaTek.
+                val finalSeekAlreadyInFlight =
+                    finalClip != null &&
+                        normalScrubExpectedFramePositionMs >= 0L &&
+                        scrubSeekInFlight &&
+                        lastScrubDispatchedTargetMs == finalTarget
+
+                if (finalSeekAlreadyInFlight) {
                     recordPlaybackDiagnostic(
-                        "SCRUB_NORMAL_FINAL_SEEK target=${finalTarget}ms " +
-                            "expectedPts=${normalScrubExpectedFramePositionMs}ms"
+                        "SCRUB_NORMAL_FINAL_REUSE_INFLIGHT target=${finalTarget}ms " +
+                            "serial=${scrubSeekRequestSerial} expectedPts=${normalScrubExpectedFramePositionMs}ms"
                     )
+                    // Biarkan callback frame atau watchdog yang sudah terpasang
+                    // menyelesaikan sesi final; jangan kirim seek duplikat.
                     waitingForFinalProxyFrame = true
+                } else {
+                    handler.removeCallbacks(scrubSeekWatchdogRunnable)
+                    scrubSeekInFlight = false
+                    if (finalClip != null && normalScrubExpectedFramePositionMs >= 0L) {
+                        scrubSeekInFlight = true
+                        scrubSeekRequestSerial++
+                        handler.postDelayed(scrubSeekWatchdogRunnable, 700L)
+                        lastScrubDispatchedTargetMs = finalTarget
+                        seekTimelinePosition(finalTarget)
+                        recordPlaybackDiagnostic(
+                            "SCRUB_NORMAL_FINAL_SEEK target=${finalTarget}ms " +
+                                "expectedPts=${normalScrubExpectedFramePositionMs}ms"
+                        )
+                        waitingForFinalProxyFrame = true
+                    }
                 }
             }
 
