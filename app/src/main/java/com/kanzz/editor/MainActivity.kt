@@ -1212,7 +1212,7 @@ class MainActivity : AppCompatActivity() {
                     handler.postDelayed(scrubSeekWatchdogRunnable, 700L)
                     recordPlaybackDiagnostic("SCRUB_SEEK_DISPATCH target=${target}ms velocity=${lastScrubVelocity}")
                     player.setSeekParameters(
-                        if (scrubForceExactNextSeek || lastScrubVelocity <= 4f) {
+                        if (scrubForceExactNextSeek || lastScrubVelocity <= 6f) {
                             SeekParameters.EXACT
                         } else {
                             SeekParameters.CLOSEST_SYNC
@@ -18649,11 +18649,24 @@ class TimelineView(
 
         val visibleStart = controller.xToTime(0f)
 
-        val interval =
-            max(5000L, (10000f / pixelsPerMs).toLong())
+        // Jarak label mengikuti lebar layar, bukan angka tetap yang bisa
+        // membuat hanya label 00:00 terlihat saat timeline sedang zoom-out.
+        val targetLabelSpacingPx = 72f * density
+        val rawIntervalMs = (targetLabelSpacingPx /
+            pixelsPerMs.coerceAtLeast(0.000001f)).toLong().coerceAtLeast(1000L)
+        val intervalUnit = when {
+            rawIntervalMs <= 1_000L -> 1_000L
+            rawIntervalMs <= 2_000L -> 2_000L
+            rawIntervalMs <= 5_000L -> 5_000L
+            rawIntervalMs <= 10_000L -> 10_000L
+            rawIntervalMs <= 15_000L -> 15_000L
+            rawIntervalMs <= 30_000L -> 30_000L
+            rawIntervalMs <= 60_000L -> 60_000L
+            else -> 60_000L * kotlin.math.ceil(rawIntervalMs / 60_000.0).toLong()
+        }
 
         var time =
-            (visibleStart / interval) * interval
+            (visibleStart / intervalUnit) * intervalUnit
 
         while (time <= duration) {
 
@@ -18677,7 +18690,7 @@ class TimelineView(
                 )
             }
 
-            time += interval
+            time += intervalUnit
         }
 
         // VIDEO TRACK
