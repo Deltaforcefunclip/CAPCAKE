@@ -5285,10 +5285,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Ambil frame langsung dari URI sumber asli. Tidak ada transcode proxy,
-     * pemotongan chunk, atau batas resolusi 540/960px.
-     */
-    /**
      * Decode frame dari URI asli. Request berikutnya baru dikirim setelah callback
      * frame ini selesai, sehingga antrean latest-request-wins tidak membuang frame.
      */
