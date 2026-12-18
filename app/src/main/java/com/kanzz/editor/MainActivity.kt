@@ -891,6 +891,8 @@ class MainActivity : AppCompatActivity() {
     private var frameStepSessionId = 0L
     private var frameStepPositionMs = 0L
     private var frameStepDirection = 1
+    // Waktu frame terakhir dipasang ke preview; satu frame berikutnya boleh didekode lebih awal.
+    private var frameStepLastPresentedAtMs = 0L
     // Tahan bitmap frame-step sampai player utama merender frame pada posisi akhir.
     private var frameStepAwaitingMainFrame = false
     // Decoder/cache frame-step berdiri sendiri; jalur scrub normal tidak disentuh.
@@ -5281,8 +5283,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Decode frame dari URI asli. Request berikutnya baru dikirim setelah callback
-     * frame ini selesai, sehingga antrean latest-request-wins tidak membuang frame.
+     * Decode-ahead satu frame: decoder menyiapkan target berikutnya segera setelah
+     * frame aktif dipasang. Bitmap cadangan ditahan sampai cadence 0.50x tercapai.
      */
     private fun requestFrameStepPreview(positionMs: Long, direction: Int, sessionId: Long) {
         if (!frameStepPreviewActive || sessionId != frameStepSessionId) return
@@ -5321,15 +5323,34 @@ class MainActivity : AppCompatActivity() {
                 )
                 return@request
             }
-            imageView.setImageBitmap(bitmap)
-            imageView.visibility = View.VISIBLE
-            applyPreviewTransform()
+            // Cadence setara pemutaran 0.50x: satu frame sumber per dua
+            // durasi frame, dikonversi ke waktu timeline sesuai speed klip.
+            val frameIntervalMs = ((2_000.0 / fps) / speed)
+                .roundToLong().coerceAtLeast(1L)
+            val now = SystemClock.uptimeMillis()
+            val elapsed = if (frameStepLastPresentedAtMs == 0L) frameIntervalMs
+                else (now - frameStepLastPresentedAtMs).coerceAtLeast(0L)
+            val waitMs = (frameIntervalMs - elapsed).coerceAtLeast(0L)
             recordPlaybackDiagnostic(
-                "FRAME_STEP_SOURCE_FRAME_READY clip=${clip.id.take(8)} " +
-                    "source=${sourceFrameTimeMs}ms fps=$fps size=${bitmap.width}x${bitmap.height}"
+                "FRAME_STEP_PREFETCH_READY clip=${clip.id.take(8)} source=${sourceFrameTimeMs}ms " +
+                    "fps=$fps interval=${frameIntervalMs}ms wait=${waitMs}ms"
             )
-            commitFrameStepPosition(positionMs)
-            imageView.postOnAnimation { advanceFrameStep(sessionId, direction) }
+            val presentFrame = Runnable {
+                if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return@Runnable
+                imageView.setImageBitmap(bitmap)
+                imageView.visibility = View.VISIBLE
+                applyPreviewTransform()
+                frameStepLastPresentedAtMs = SystemClock.uptimeMillis()
+                recordPlaybackDiagnostic(
+                    "FRAME_STEP_SOURCE_FRAME_READY clip=${clip.id.take(8)} " +
+                        "source=${sourceFrameTimeMs}ms fps=$fps size=${bitmap.width}x${bitmap.height}"
+                )
+                commitFrameStepPosition(positionMs)
+                // Mulai decode frame berikutnya sekarang; hanya satu request cadangan.
+                advanceFrameStep(sessionId, direction)
+            }
+            if (waitMs > 0L) handler.postDelayed(presentFrame, waitMs)
+            else presentFrame.run()
         }
     }
 
