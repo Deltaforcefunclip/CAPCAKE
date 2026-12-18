@@ -17984,33 +17984,30 @@ class TimelineView(
     private var lastFlingPreviewUpdateMs = 0L
 
     private fun startTimelineFling(velocityX: Float) {
-        val velocity = velocityX.coerceIn(-6500f, 6500f)
-        if (abs(velocity) < 650f) return
+        // Samakan momentum timeline utama dengan applyPanDelta()/startPanFling()
+        // pada area kosong. Drag klip dan trim tetap memakai jalur sentuh masing-masing.
+        val velocity = velocityX.coerceIn(-5000f, 5000f)
+        if (kotlin.math.abs(velocity) < 450f) return
 
-        val durationMs = (abs(velocity) * 0.19f).toInt().coerceIn(650, 1250)
-        val distancePx = velocity * durationMs / 2000f * 0.72f
+        val durationMs = (kotlin.math.abs(velocity) * 0.16f)
+            .toInt().coerceIn(220, 850)
+        val totalDistance = velocity * durationMs / 2000f
         var previousFraction = 0f
-        lastFlingPreviewUpdateMs = 0L
         scrubFlingAnimator?.cancel()
         scrubFlingAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = durationMs.toLong()
-            // Kurva simetris: awal tidak langsung melesat, perlambatan mendapat porsi waktu lebih panjang.
-            interpolator = AccelerateDecelerateInterpolator()
+            interpolator = DecelerateInterpolator(1.8f)
             addUpdateListener { animator ->
                 val fraction = animator.animatedValue as Float
-                val delta = distancePx * (fraction - previousFraction)
+                val delta = totalDistance * (fraction - previousFraction)
                 previousFraction = fraction
                 if (delta != 0f) {
                     controller.offsetPx -= delta
                     controller.clampOffset()
                     controller.positionMs = centerTime()
-                    val now = SystemClock.uptimeMillis()
-                    // Momentum tetap menggerakkan timeline tiap frame animasi,
-                    // tetapi decoder hanya diminta preview sekitar 15 FPS.
-                    if (lastFlingPreviewUpdateMs == 0L || now - lastFlingPreviewUpdateMs >= 67L) {
-                        lastFlingPreviewUpdateMs = now
-                        onChange(controller.positionMs)
-                    }
+                    // Sama dengan area kosong: update posisi dan kirim target
+                    // setiap frame animasi. requestScrubSeek tetap melakukan coalescing.
+                    onChange(controller.positionMs)
                     invalidate()
                     onViewportChanged()
                 }
@@ -18021,7 +18018,7 @@ class TimelineView(
                         scrubFlingAnimator = null
                         onChange(controller.positionMs)
                         removeCallbacks(scrubSettleRunnable)
-                        postDelayed(scrubSettleRunnable, 450L)
+                        postDelayed(scrubSettleRunnable, 140L)
                     }
                 }
             })
@@ -19277,7 +19274,7 @@ class TimelineView(
                 // datang terlambat dan menggeser timeline kembali setelah jari lepas.
                 if (isScrubbingTimeline) {
                     removeCallbacks(scrubSettleRunnable)
-                    postDelayed(scrubSettleRunnable, 450L)
+                    postDelayed(scrubSettleRunnable, 140L)
                 }
                 removeCallbacks(dragLongPress)
 
