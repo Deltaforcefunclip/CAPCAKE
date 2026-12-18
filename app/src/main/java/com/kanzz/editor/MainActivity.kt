@@ -1782,9 +1782,6 @@ class MainActivity : AppCompatActivity() {
                     .setAllowSkippingKeyFrameReset(true)
                     .build()
             )
-            recordPlaybackDiagnostic(
-                "SCRUB_PARAMS_CONFIGURED ${scrubbingModeParameterSummary()}"
-            )
             // Semua efek visual preview dimulai dalam keadaan OFF.
             // updatePreviewVisualPipeline() hanya memasang shader saat diperlukan.
             setVideoEffects(emptyList())
@@ -1908,6 +1905,11 @@ class MainActivity : AppCompatActivity() {
                 }
             })
         }
+        // Log setelah assignment selesai: scrubbingModeParameterSummary()
+        // membaca properti player milik Activity.
+        recordPlaybackDiagnostic(
+            "SCRUB_PARAMS_CONFIGURED ${scrubbingModeParameterSummary()}"
+        )
 
         previewQualityShortSide = prefs.getInt("preview_quality_short_side", 720)
         previewProxyFps = prefs.getInt("preview_proxy_fps", 30)
