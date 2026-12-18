@@ -5112,24 +5112,11 @@ class MainActivity : AppCompatActivity() {
      */
     private fun bindMinuteFrameStepButton(button: View, direction: Int) {
         var holding = false
-        var stepPositionMs = 0L
-        val repeatStep = object : Runnable {
-            override fun run() {
-                if (!holding || !frameStepPreviewActive) return
-                stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
-                frameStepPositionMs = stepPositionMs
-                handler.postDelayed(this, frameStepRepeatIntervalMs(stepPositionMs))
-            }
-        }
         val longPressStart = Runnable {
             holding = true
-            // Snapshot posisi timeline yang terakhir dipilih pengguna sebelum menahan tombol.
-            // Selama frame-step, posisi ini menjadi clock visual; player utama memang sengaja pause.
-            stepPositionMs = timelineController.positionMs.coerceIn(0L, projectDurationMs())
-            frameStepPositionMs = stepPositionMs
+            frameStepPositionMs = timelineController.positionMs.coerceIn(0L, projectDurationMs())
             player.pause()
             pauseAutomaticScrubProxy("frame-step-hold")
-            // Batalkan hanya antrean scrub lama; jangan mengubah seek mode decoder utama.
             handler.removeCallbacks(scrubFinishRunnable)
             handler.removeCallbacks(scrubSeekRunnable)
             handler.removeCallbacks(scrubSettleRunnable)
@@ -5141,28 +5128,24 @@ class MainActivity : AppCompatActivity() {
             frameStepPreviewActive = true
             frameStepSessionId++
             frameStepDirection = direction
-            // Lepaskan decoder scrub dari PlayerView. Frame-step memakai reader
-            // mandiri dan ImageView cache; tidak mengirim seek berulang ke ExoPlayer.
             if (dedicatedScrubProxyActive) stopDedicatedScrubProxy()
             frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 96 * 1024 * 1024)
             scrubPreviewImageView?.apply {
                 setImageDrawable(null)
                 visibility = View.GONE
             }
+            val sessionId = frameStepSessionId
             recordPlaybackDiagnostic(
-                "FRAME_STEP_HOLD_START direction=$direction position=${stepPositionMs}ms " +
-                    "mode=ISOLATED_READER_LATEST_WINS"
+                "FRAME_STEP_HOLD_START direction=$direction position=${frameStepPositionMs}ms " +
+                    "mode=FRAME_READY_DRIVEN"
             )
-            stepPositionMs = stepTimelineFrame(stepPositionMs, direction)
-            frameStepPositionMs = stepPositionMs
-            handler.postDelayed(repeatStep, frameStepRepeatIntervalMs(stepPositionMs))
+            advanceFrameStep(sessionId, direction)
         }
         button.setOnTouchListener { view, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     holding = false
                     handler.removeCallbacks(longPressStart)
-                    handler.removeCallbacks(repeatStep)
                     handler.postDelayed(longPressStart, 350L)
                     true
                 }
@@ -5170,13 +5153,11 @@ class MainActivity : AppCompatActivity() {
                     handler.removeCallbacks(longPressStart)
                     if (holding) {
                         holding = false
-                        handler.removeCallbacks(repeatStep)
                         frameStepPreviewActive = false
                         frameStepSessionId++
                         frameStepReader?.cancelPending()
                         scrubPreviewRequestId++
                         recordPlaybackDiagnostic("FRAME_STEP_HOLD_END direction=$direction")
-                        // Pertahankan frame terakhir sampai player utama benar-benar merender target.
                         val finalPosition = frameStepPositionMs.coerceIn(0L, projectDurationMs())
                         frameStepAwaitingMainFrame = true
                         pendingScrubPositionMs = finalPosition
@@ -5187,6 +5168,7 @@ class MainActivity : AppCompatActivity() {
                         seekTimelinePosition(finalPosition)
                         scheduleAutomaticScrubProxyResume("frame-step-release")
                     } else {
+                        // Tap pendek tetap menjalankan aksi lama: lompat satu menit.
                         view.performClick()
                     }
                     true
@@ -5195,7 +5177,6 @@ class MainActivity : AppCompatActivity() {
                     val wasHolding = holding
                     holding = false
                     handler.removeCallbacks(longPressStart)
-                    handler.removeCallbacks(repeatStep)
                     if (wasHolding) {
                         frameStepPreviewActive = false
                         frameStepSessionId++
@@ -5234,31 +5215,16 @@ class MainActivity : AppCompatActivity() {
      * Interval pengulangan agar preview bergerak pada 0.75x kecepatan playback normal.
      * Satu langkah tetap tepat satu frame sumber; interval menyesuaikan FPS dan speed klip.
      */
-    private fun frameStepRepeatIntervalMs(positionMs: Long): Long {
-        val clips = videoClipManager.clips
-        val clip = clips.firstOrNull {
-            positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
-        }
-        val fps = clip?.let { frameStepSourceFps(it) } ?: 30.0
-        val clipSpeed = clip?.speed?.coerceIn(0.25f, 4f)?.toDouble() ?: 1.0
-        val effectiveFps = (fps * clipSpeed).coerceIn(1.0, 960.0)
-        return (1000.0 / (effectiveFps * 0.75))
-            .roundToLong().coerceIn(1L, 1000L)
-    }
-
     /**
-     * Melangkah berdasarkan indeks frame sumber, bukan menambah 33ms secara buta.
-     * Source start dan speed diperhitungkan sehingga trim/speed klip tetap akurat.
+     * Hitung target satu frame sumber berikutnya tanpa mengubah playhead/UI.
+     * Commit dilakukan hanya setelah frame target berhasil didekode.
      */
     private fun stepTimelineFrame(positionMs: Long, direction: Int): Long {
         val clips = videoClipManager.clips
         if (clips.isEmpty()) {
             val frameDurationMs = (1000.0 / 30.0).roundToLong().coerceAtLeast(1L)
-            val target = (positionMs + frameDurationMs * direction)
+            return (positionMs + frameDurationMs * direction)
                 .coerceIn(0L, projectDurationMs())
-            seekTimelinePosition(target)
-            updateTime()
-            return target
         }
 
         val position = positionMs.coerceIn(0L, videoClipManager.durationMs)
@@ -5295,39 +5261,54 @@ class MainActivity : AppCompatActivity() {
         } else if (direction > 0 && target >= clip.timelineEndMs && clipIndex < clips.lastIndex) {
             target = clips[clipIndex + 1].timelineStartMs
         }
+        return target.coerceIn(0L, videoClipManager.durationMs)
+    }
 
-        target = target.coerceIn(0L, videoClipManager.durationMs)
-        // Set authoritative frame-step clock BEFORE updateTime(); that method
-        // runs below and must never read the previous frame/player clock.
-        if (frameStepPreviewActive) frameStepPositionMs = target
-        timelineController.setPosition(target)
-        pendingScrubPositionMs = target
-        if (frameStepPreviewActive) {
-            recordPlaybackDiagnostic(
-                "FRAME_STEP_SEEK target=${target}ms proxy=$dedicatedScrubProxyActive"
-            )
+    private fun advanceFrameStep(sessionId: Long, direction: Int) {
+        if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return
+        val current = frameStepPositionMs
+        val target = stepTimelineFrame(current, direction)
+        if (target == current) {
+            frameStepPreviewActive = false
+            recordPlaybackDiagnostic("FRAME_STEP_REACHED_BOUNDARY position=${current}ms direction=$direction")
+            return
         }
-        if (frameStepPreviewActive) requestFrameStepPreview(target, direction)
-        else seekTimelinePosition(target)
+        requestFrameStepPreview(target, direction, sessionId)
+    }
+
+    private fun commitFrameStepPosition(positionMs: Long) {
+        frameStepPositionMs = positionMs.coerceIn(0L, projectDurationMs())
+        timelineController.setPosition(frameStepPositionMs)
+        pendingScrubPositionMs = frameStepPositionMs
         updateTime()
-        return target
+        timeline.invalidate()
     }
 
     /**
      * Ambil frame langsung dari URI sumber asli. Tidak ada transcode proxy,
      * pemotongan chunk, atau batas resolusi 540/960px.
      */
-    private fun requestFrameStepPreview(positionMs: Long, direction: Int) {
-        val imageView = scrubPreviewImageView ?: return
-        val clip = videoClipManager.clips.firstOrNull {
-            positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs && !it.isImage
-        } ?: run {
-            frameStepReader?.cancelPending()
-            imageView.setImageDrawable(null)
-            imageView.visibility = View.GONE
+    /**
+     * Decode frame dari URI asli. Request berikutnya baru dikirim setelah callback
+     * frame ini selesai, sehingga antrean latest-request-wins tidak membuang frame.
+     */
+    private fun requestFrameStepPreview(positionMs: Long, direction: Int, sessionId: Long) {
+        if (!frameStepPreviewActive || sessionId != frameStepSessionId) return
+        val imageView = scrubPreviewImageView ?: run {
+            frameStepPreviewActive = false
             return
         }
-        val sessionId = frameStepSessionId
+        val clip = videoClipManager.clips.firstOrNull {
+            positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
+        }
+        if (clip == null || clip.isImage) {
+            imageView.setImageDrawable(null)
+            imageView.visibility = View.GONE
+            commitFrameStepPosition(positionMs)
+            imageView.postOnAnimation { advanceFrameStep(sessionId, direction) }
+            return
+        }
+
         val fps = frameStepSourceFps(clip).coerceIn(1.0, 240.0)
         val speed = clip.speed.coerceIn(0.25f, 4f).toDouble()
         val timelineOffsetMs = (positionMs - clip.timelineStartMs).coerceAtLeast(0L)
@@ -5338,16 +5319,13 @@ class MainActivity : AppCompatActivity() {
         val sourceFrameTimeMs = (sourceFrameIndex * 1000.0 / fps).roundToLong()
         scrubPreviewRequestId++
         frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 96 * 1024 * 1024)
-        frameStepReader?.request(
-            sourceUri = clip.sourceUri,
-            timeMs = sourceFrameTimeMs
-        ) { bitmap ->
-            // Decode yang sudah berjalan tetap boleh tampil pada sesi hold yang sama;
-            // reader akan langsung mengejar request terbaru setelah decode ini selesai.
+        frameStepReader?.request(clip.sourceUri, sourceFrameTimeMs) { bitmap ->
             if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return@request
             if (bitmap == null) {
+                frameStepPreviewActive = false
                 recordPlaybackDiagnostic(
-                    "FRAME_STEP_SOURCE_DECODE_MISS clip=${clip.id.take(8)} source=${sourceFrameTimeMs}ms fps=$fps"
+                    "FRAME_STEP_SOURCE_DECODE_MISS clip=${clip.id.take(8)} " +
+                        "source=${sourceFrameTimeMs}ms fps=$fps"
                 )
                 return@request
             }
@@ -5355,9 +5333,11 @@ class MainActivity : AppCompatActivity() {
             imageView.visibility = View.VISIBLE
             applyPreviewTransform()
             recordPlaybackDiagnostic(
-                "FRAME_STEP_SOURCE_FRAME clip=${clip.id.take(8)} source=${sourceFrameTimeMs}ms " +
-                    "fps=$fps size=${bitmap.width}x${bitmap.height}"
+                "FRAME_STEP_SOURCE_FRAME_READY clip=${clip.id.take(8)} " +
+                    "source=${sourceFrameTimeMs}ms fps=$fps size=${bitmap.width}x${bitmap.height}"
             )
+            commitFrameStepPosition(positionMs)
+            imageView.postOnAnimation { advanceFrameStep(sessionId, direction) }
         }
     }
 
