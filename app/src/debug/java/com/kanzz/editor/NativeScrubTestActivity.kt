@@ -6,7 +6,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.ParcelFileDescriptor
+import android.content.res.AssetFileDescriptor
 import android.view.Gravity
 import android.view.Surface
 import android.view.SurfaceHolder
@@ -35,7 +35,7 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var testStatusView: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var seekLabel: TextView
-    private var selectedFile: ParcelFileDescriptor? = null
+    private var selectedAsset: AssetFileDescriptor? = null
     private var decoderHandle = 0L
     private var durationUs = 0L
     private var isUserSeeking = false
@@ -133,11 +133,12 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
         if (requestCode != REQUEST_VIDEO || resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
         try {
-            val newDescriptor = contentResolver.openFileDescriptor(uri, "r")
-                ?: throw IllegalStateException("File descriptor tidak tersedia")
+            val asset = contentResolver.openAssetFileDescriptor(uri, "r")
+                ?: throw IllegalStateException("Asset descriptor tidak tersedia")
             closeDecoder()
-            selectedFile = newDescriptor
-            statusView.text = "Video dipilih. Menunggu Surface siap…"
+            selectedAsset = asset
+            val lengthInfo = if (asset.length > 0L) asset.length.toString() else "UNKNOWN"
+            statusView.text = "Video dipilih • offset=${asset.startOffset} • length=$lengthInfo • menunggu Surface…"
             if (surfaceView.holder.surface.isValid) startDecoderIfReady()
         } catch (error: Exception) {
             statusView.text = "Gagal membuka video: ${error.message}"
@@ -155,10 +156,13 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun startDecoderIfReady() {
-        val file = selectedFile ?: return
+        val asset = selectedAsset ?: return
         if (decoderHandle != 0L || !surfaceView.holder.surface.isValid) return
         try {
-            val created = NativeScrubDecoder.create(file, surfaceView.holder.surface)
+            val created = NativeScrubDecoder.create(
+                asset.parcelFileDescriptor, surfaceView.holder.surface,
+                asset.startOffset, asset.length
+            )
             if (created == 0L) throw IllegalStateException("Native decoder gagal dibuat")
             decoderHandle = created
             durationUs = parseStat(NativeScrubDecoder.nativeStats(created), "durationUs")
@@ -256,8 +260,8 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
         if (handle != 0L) {
             try { NativeScrubDecoder.nativeRelease(handle) } catch (_: Exception) { }
         }
-        selectedFile?.close()
-        selectedFile = null
+        try { selectedAsset?.close() } catch (_: Exception) { }
+        selectedAsset = null
         durationUs = 0L
         latestGeneration.set(0L)
     }
