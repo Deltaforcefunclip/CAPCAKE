@@ -1229,12 +1229,10 @@ class MainActivity : AppCompatActivity() {
                     } else -1L
                     dedicatedScrubExpectedFramePositionMs = -1L
                     seekTimelinePosition(target)
-                    // Jadwalkan sampling berikutnya tanpa menunggu metadata frame.
-                    // Jika jari masih bergerak, target baru akan menggantikan target ini.
-                    if (!scrubSeekScheduled && isTimelineScrubbing && !scrubFinishing) {
-                        scrubSeekScheduled = true
-                        handler.postDelayed(scrubSeekRunnable, interval)
-                    }
+                    // Seek berikutnya hanya dijadwalkan setelah frame diterima
+                    // atau watchdog membuka slot. Ini menjaga single in-flight
+                    // tanpa polling 16ms yang dapat membuat target lama mendahului
+                    // target terakhir ketika jari berhenti.
                 }
             }
         }
@@ -5891,11 +5889,21 @@ class MainActivity : AppCompatActivity() {
         lastScrubInputPositionMs = target
         lastScrubInputElapsedMs = now
 
-        if (!scrubSeekScheduled) {
+        // Selama satu seek masih menunggu frame, jangan polling atau mengirim
+        // seek tambahan. pendingScrubPositionMs terus diperbarui ke posisi jari
+        // terbaru; callback frame/watchdog akan menjadwalkan tepat satu seek
+        // berikutnya memakai target terbaru. Berlaku sama untuk track utama
+        // maupun area kosong yang memakai requestScrubSeek().
+        if (!scrubSeekInFlight && !scrubSeekScheduled) {
             scrubSeekScheduled = true
             val waitMs = (scrubFrameIntervalMs - (now - lastScrubSeekElapsedMs))
                 .coerceAtLeast(0L)
             handler.postDelayed(scrubSeekRunnable, waitMs)
+        } else if (scrubSeekInFlight) {
+            recordPlaybackDiagnostic(
+                "SCRUB_TARGET_COALESCED target=${target}ms " +
+                    "inFlightSerial=$scrubSeekRequestSerial"
+            )
         }
     }
 
