@@ -863,6 +863,7 @@ class MainActivity : AppCompatActivity() {
     private var scrubFrameIntervalMs = 16L
     private var lastScrubVelocity = 0f
     private var scrubForceExactNextSeek = false
+    private var lastScrubDispatchedTargetMs = -1L
     private var scrubPreviousPlayerVolume = 1f
     private var scrubWasPlayingBeforeGesture = false
     // Precision hanya diaktifkan oleh tekan-tahan + geser pada area kosong bawah timeline.
@@ -1190,10 +1191,11 @@ class MainActivity : AppCompatActivity() {
                 handler.postDelayed(scrubSeekRunnable, interval - elapsed)
             } else {
                 val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-                        if (scrubForceExactNextSeek ||
-                    kotlin.math.abs(currentTimelinePosition() - target) > 16L
+                        if (scrubForceExactNextSeek || lastScrubDispatchedTargetMs < 0L ||
+                    kotlin.math.abs(target - lastScrubDispatchedTargetMs) > 16L
                 ) {
                     lastScrubSeekElapsedMs = now
+                    lastScrubDispatchedTargetMs = target
                     scrubSeekInFlight = true
                     scrubSeekRequestSerial++
                     handler.removeCallbacks(scrubSeekWatchdogRunnable)
@@ -1213,9 +1215,6 @@ class MainActivity : AppCompatActivity() {
                     val targetClip = videoClipManager.clips.firstOrNull {
                         target >= it.timelineStartMs && target < it.timelineEndMs && !it.isImage
                     }
-                    dedicatedScrubExpectedFramePositionMs = targetClip?.let {
-                        scrubProxyChunkLocalPositionMs(it, target)
-                    } ?: -1L
                     normalScrubExpectedFramePositionMs = if (targetClip != null) {
                         expectedMainPlayerFramePositionMs(target)
                     } else -1L
@@ -5725,6 +5724,7 @@ class MainActivity : AppCompatActivity() {
         player.volume = 0f
         lastScrubVelocity = 0f
         scrubForceExactNextSeek = false
+        lastScrubDispatchedTargetMs = -1L
         isTimelineScrubbing = true
         hideScrubPreviewFrame()
         lastScrubSeekElapsedMs = 0L
