@@ -1241,6 +1241,7 @@ class MainActivity : AppCompatActivity() {
 
     private val scrubFinishRunnable: Runnable = Runnable {
         if (isTimelineScrubbing) {
+            handler.removeCallbacks(scrubExactHoverRunnable)
             scrubFinishing = true
             handler.removeCallbacks(scrubSeekRunnable)
             scrubSeekScheduled = false
