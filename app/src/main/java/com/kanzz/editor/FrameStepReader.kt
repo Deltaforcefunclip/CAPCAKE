@@ -62,6 +62,7 @@ class FrameStepReader(
 
     // Accessed only from the single decoder worker.
     private var activeSource: String? = null
+    @Volatile private var forceReopenOnNextRequest = false
     private var extractor: MediaExtractor? = null
     private var codec: MediaCodec? = null
     private var inputEos = false
@@ -127,8 +128,10 @@ class FrameStepReader(
     }
 
     private fun decodeTarget(request: Request): Bitmap? {
-        if (activeSource != request.sourceUri || codec == null || extractor == null) {
+        if (forceReopenOnNextRequest || activeSource != request.sourceUri || codec == null || extractor == null) {
+            Log.d(TAG, "Reopening decoder: reset=$forceReopenOnNextRequest sourceChanged=${activeSource != request.sourceUri}")
             if (!openDecoder(request.sourceUri, request.timeUs)) return null
+            forceReopenOnNextRequest = false
         }
 
         // Reverse requests are served from the rolling cache without touching
@@ -377,6 +380,15 @@ class FrameStepReader(
             }
         }
         return Bitmap.createBitmap(pixels, outWidth, outHeight, Bitmap.Config.ARGB_8888)
+    }
+
+    /** Batalkan pekerjaan sesi lama dan paksa decoder dibangun ulang pada request berikutnya. */
+    fun resetForNewSession() {
+        generation.incrementAndGet()
+        sequence.incrementAndGet()
+        synchronized(lock) { pending = null }
+        forceReopenOnNextRequest = true
+        Log.d(TAG, "Frame-step decoder reset scheduled for next request")
     }
 
     fun cancelPending() {
