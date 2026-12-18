@@ -910,6 +910,11 @@ class MainActivity : AppCompatActivity() {
     private var dedicatedScrubExpectedFramePositionMs = -1L
     // PTS yang diharapkan dari decoder player utama (koordinat lokal MediaItem).
     private var normalScrubExpectedFramePositionMs = -1L
+    // Finalisasi hanya selesai setelah metadata frame yang cocok dengan target akhir
+    // benar-benar mencapai renderer. Retry dibatasi satu kali agar tidak mengunci UI.
+    private var scrubFinalTargetMs = -1L
+    private var scrubFinalFrameConfirmed = false
+    private var scrubFinalSeekRetryCount = 0
     // Frame-step memakai decoder proxy khusus agar seek sumber asli tidak menghambat scrubbing.
     private var frameStepPreviewActive = false
     // Identitas sesi hold; callback decode lama tidak boleh muncul setelah dilepas.
@@ -1023,6 +1028,18 @@ class MainActivity : AppCompatActivity() {
                     if (isTimelineScrubbing && !dedicatedScrubProxyActive && scrubSeekInFlight &&
                         callbackSeekSerial == scrubSeekRequestSerial
                     ) {
+                        // Selama finalisasi, frame antara dari seek lama tidak boleh
+                        // dianggap sebagai landing. Tunggu PTS yang sesuai target akhir.
+                        val finalFrameMatches = !scrubFinishing || expectedMs < 0L ||
+                            kotlin.math.abs(frameMs - expectedMs) <= 80L
+                        if (!finalFrameMatches) {
+                            recordPlaybackDiagnostic(
+                                "SCRUB_FINAL_FRAME_WAIT target=${scrubFinalTargetMs}ms " +
+                                    "pts=${frameMs}ms expected=${expectedMs}ms"
+                            )
+                            return@post
+                        }
+                        if (scrubFinishing) scrubFinalFrameConfirmed = true
                         scrubSeekInFlight = false
                         scrubConsecutiveSeekTimeouts = 0
                         handler.removeCallbacks(scrubSeekWatchdogRunnable)
@@ -1102,8 +1119,8 @@ class MainActivity : AppCompatActivity() {
                                     "target=${expectedMs}ms"
                             )
                             if (scrubFinishing) {
-                                // Ketika jari dilepas, pastikan frame terakhir yang diminta
-                                // benar-benar selesai sebelum sesi scrub ditutup.
+                                // Callback proxy menandakan frame akhir sudah masuk renderer.
+                                scrubFinalFrameConfirmed = true
                                 handler.removeCallbacks(scrubSettleRunnable)
                                 scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
                                 handler.postDelayed(scrubSettleRunnable, 150L)
@@ -1166,10 +1183,35 @@ class MainActivity : AppCompatActivity() {
             } else runCatching {
                 currentTimelinePosition()
             }.getOrDefault(timelineController.positionMs)
+            val finalFramePending = isMainVideoTarget && !dedicatedScrubProxyActive &&
+                !scrubFinalFrameConfirmed
             val playerStillCatchingUp = isMainVideoTarget && !dedicatedScrubProxyActive && (
-                player.playbackState == Player.STATE_BUFFERING ||
+                finalFramePending ||
+                    player.playbackState == Player.STATE_BUFFERING ||
                     kotlin.math.abs(actualTimelinePosition - target) > 220L
                 )
+
+            // Bila frame final belum tiba, lakukan satu retry exact setelah memberi
+            // decoder kesempatan. Ini hanya jalur landing; dispatch saat gesture
+            // dan seluruh parameter kecepatannya tetap tidak berubah.
+            if (finalFramePending && !scrubSeekInFlight &&
+                scrubFinalSeekRetryCount < 1 && elapsed >= 500L
+            ) {
+                scrubFinalSeekRetryCount++
+                scrubSeekInFlight = true
+                scrubSeekRequestSerial++
+                lastScrubDispatchedTargetMs = target
+                normalScrubExpectedFramePositionMs = expectedMainPlayerFramePositionMs(target)
+                player.setSeekParameters(SeekParameters.EXACT)
+                handler.removeCallbacks(scrubSeekWatchdogRunnable)
+                handler.postDelayed(scrubSeekWatchdogRunnable, 900L)
+                recordPlaybackDiagnostic(
+                    "SCRUB_FINAL_SEEK_RETRY target=${target}ms " +
+                        "expectedPts=${normalScrubExpectedFramePositionMs}ms"
+                )
+                seekTimelinePosition(target)
+                return
+            }
 
             if (playerStillCatchingUp && elapsed < 2_500L) {
                 if (elapsed < 250L || elapsed / 500L != (elapsed - 100L).coerceAtLeast(0L) / 500L) {
@@ -1185,7 +1227,8 @@ class MainActivity : AppCompatActivity() {
             if (playerStillCatchingUp) {
                 recordPlaybackDiagnostic(
                     "SCRUB_SETTLE_TIMEOUT target=${target}ms actual=${actualTimelinePosition}ms " +
-                        "state=${player.playbackState} elapsed=${elapsed}ms"
+                        "state=${player.playbackState} finalFrameConfirmed=${scrubFinalFrameConfirmed} " +
+                        "elapsed=${elapsed}ms"
                 )
             } else {
                 recordPlaybackDiagnostic(
@@ -1195,6 +1238,9 @@ class MainActivity : AppCompatActivity() {
             isTimelineScrubbing = false
             scrubFinishing = false
             scrubSeekInFlight = false
+            scrubFinalTargetMs = -1L
+            scrubFinalFrameConfirmed = false
+            scrubFinalSeekRetryCount = 0
             handler.removeCallbacks(scrubExactHoverRunnable)
             player.volume = scrubPreviousPlayerVolume
             scrubVolumeTemporarilyMuted = false
@@ -1288,6 +1334,9 @@ class MainActivity : AppCompatActivity() {
             scrubSeekScheduled = false
 
             val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+            scrubFinalTargetMs = finalTarget
+            scrubFinalFrameConfirmed = false
+            scrubFinalSeekRetryCount = 0
             if (hadQueuedScrubSeek && !scrubSeekInFlight) {
                 recordPlaybackDiagnostic(
                     "SCRUB_FINAL_CANCEL_PENDING_SEEK target=${finalTarget}ms " +
@@ -1356,6 +1405,7 @@ class MainActivity : AppCompatActivity() {
 
                 if (finalFrameAlreadyReady) {
                     waitingForFinalProxyFrame = false
+                    scrubFinalFrameConfirmed = true
                     scrubSeekInFlight = false
                     handler.removeCallbacks(scrubSeekWatchdogRunnable)
                     recordPlaybackDiagnostic(
@@ -1385,6 +1435,9 @@ class MainActivity : AppCompatActivity() {
                         )
                         waitingForFinalProxyFrame = true
                     }
+                }
+                if (finalClip == null || normalScrubExpectedFramePositionMs < 0L) {
+                    scrubFinalFrameConfirmed = true
                 }
             }
 
@@ -5813,6 +5866,9 @@ class MainActivity : AppCompatActivity() {
         scrubForceExactNextSeek = false
         lastScrubDispatchedTargetMs = -1L
         isTimelineScrubbing = true
+        scrubFinalTargetMs = -1L
+        scrubFinalFrameConfirmed = false
+        scrubFinalSeekRetryCount = 0
         hideScrubPreviewFrame()
         lastScrubSeekElapsedMs = 0L
         lastScrubInputPositionMs = pendingScrubPositionMs
