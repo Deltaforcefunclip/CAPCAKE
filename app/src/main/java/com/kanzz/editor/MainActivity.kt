@@ -3428,15 +3428,12 @@ class MainActivity : AppCompatActivity() {
             updateToolMenu()
 
             if (player.isPlaying) {
-                // Saat playback dijeda, pindahkan tampilan ke decoder Proxy dan
-                // pertahankan decoder itu aktif untuk seluruh sesi editing.
+                // Saat playback dijeda, PlayerView tetap terhubung ke main player.
                 player.pause()
+                playerView.player = player
                 val pausedAt = currentTimelinePosition().coerceIn(0L, projectDurationMs())
                 timelineController.setPosition(pausedAt)
                 pendingScrubPositionMs = pausedAt
-                if (pausedAt < videoClipManager.durationMs) {
-                    startDedicatedScrubProxy(pausedAt)
-                }
                 updateTime()
             } else if (isLayerTailPlaying) {
                 pauseLayerTailPlayback()
