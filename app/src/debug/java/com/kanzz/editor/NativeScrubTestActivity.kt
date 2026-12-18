@@ -97,7 +97,7 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
         mainLayout.addView(seekBar, matchWrap())
 
         val stressButton = Button(this).apply {
-            text = "Uji 1 seek (diagnostik)"
+            text = "Uji kirim seek saja"
             setOnClickListener { startStressTest() }
         }
         mainLayout.addView(stressButton, matchWrap())
@@ -190,12 +190,9 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
         if (!monitorRunning.compareAndSet(false, true)) return
         monitorExecutor.execute {
             while (monitorRunning.get() && decoderHandle == handle) {
+                // Stats-only monitor: deliberately never calls nativeWaitForFrame().
+                // This isolates seek command/decoder processing from the JNI wait path.
                 val generation = latestGeneration.get()
-                val completed = if (generation > 0L) {
-                    try {
-                        NativeScrubDecoder.nativeWaitForFrame(handle, generation, 250L)
-                    } catch (_: Exception) { false }
-                } else false
                 val stats = try {
                     NativeScrubDecoder.nativeStats(handle)
                 } catch (error: Exception) {
@@ -206,16 +203,18 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
                         if (decoderHandle == handle) {
                             val pts = parseStat(stats, "lastRenderedPtsUs") / 1000
                             val error = parseStat(stats, "workerError")
+                            val renderedGeneration = parseStat(stats, "lastRenderedGeneration")
                             val state = when {
                                 error != 0L -> "NATIVE ERROR • code $error"
-                                completed -> "FRAME TAMPIL • gen $generation • PTS $pts ms"
+                                renderedGeneration == generation && generation > 0L ->
+                                    "FRAME TAMPIL • gen $generation • PTS $pts ms"
                                 else -> "MENUNGGU FRAME • gen $generation"
                             }
                             statusView.text = "$state\n$stats"
                         }
                     }
                 }
-                if (generation <= 0L) Thread.sleep(50L)
+                Thread.sleep(250L)
             }
         }
     }
@@ -228,24 +227,24 @@ class NativeScrubTestActivity : Activity(), SurfaceHolder.Callback {
         }
         stressRunId++
         val run = stressRunId
-        val position = durationUs / 2000L // one midpoint seek; no overlapping requests
-        testStatusView.text = "UJI TUNGGAL: mengirim satu seek ke " + position + " ms…"
+        val position = durationUs / 2000L
+        testStatusView.text = "UJI ISOLASI: mengirim satu perintah seek…"
         testExecutor.execute {
-            val generation = try { NativeScrubDecoder.nativeSeek(handle, position) } catch (_: Exception) { 0L }
+            // Send one command only. Neither this test nor the monitor waits for a frame.
+            val generation = try {
+                NativeScrubDecoder.nativeSeek(handle, position)
+            } catch (_: Exception) { 0L }
             if (generation > 0L) latestGeneration.set(generation)
-            val completed = if (generation > 0L) {
-                try { NativeScrubDecoder.nativeWaitForFrame(handle, generation, 8000L) } catch (_: Exception) { false }
-            } else false
             val stats = try { NativeScrubDecoder.nativeStats(handle) } catch (error: Exception) {
                 "stats unavailable: ${error.message}"
             }
             mainHandler.post {
                 if (run != stressRunId || decoderHandle != handle) return@post
                 seekLabel.text = "Posisi diminta: " + position + " ms • gen " + generation
-                testStatusView.text = if (completed) {
-                    "SEEK TUNGGAL BERHASIL • frame diterima\n" + stats
+                testStatusView.text = if (generation > 0L) {
+                    "PERINTAH SEEK TERKIRIM • tanpa menunggu frame\n" + stats
                 } else {
-                    "SEEK TUNGGAL GAGAL / TIMEOUT\n" + stats
+                    "PERINTAH SEEK GAGAL DIKIRIM\n" + stats
                 }
             }
         }
