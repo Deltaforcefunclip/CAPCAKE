@@ -860,7 +860,9 @@ class MainActivity : AppCompatActivity() {
     private var lastScrubSeekElapsedMs = 0L
     private var lastScrubInputPositionMs = 0L
     private var lastScrubInputElapsedMs = 0L
-    private var scrubFrameIntervalMs = 100L
+    private var scrubFrameIntervalMs = 16L
+    private var lastScrubVelocity = 0f
+    private var scrubForceExactNextSeek = false
     // Precision hanya diaktifkan oleh tekan-tahan + geser pada area kosong bawah timeline.
     // Gesture di atas track tetap memakai klasifikasi NORMAL/FLICK yang stabil.
     private var scrubGestureForcedPrecision = false
@@ -890,6 +892,17 @@ class MainActivity : AppCompatActivity() {
     private var frameStepProxyManager: FrameStepProxyManager? = null
 
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
+    private val scrubExactHoverRunnable: Runnable = Runnable {
+        if (!isTimelineScrubbing || scrubFinishing) return@Runnable
+        scrubForceExactNextSeek = true
+        player.setSeekParameters(SeekParameters.EXACT)
+        if (!scrubSeekInFlight && !scrubSeekScheduled) {
+            scrubSeekScheduled = true
+            handler.post(scrubSeekRunnable)
+        }
+        recordPlaybackDiagnostic("SCRUB_HOVER_EXACT target=${pendingScrubPositionMs}ms")
+    }
+
     private val scrubSeekWatchdogRunnable: Runnable = Runnable {
         if (isTimelineScrubbing && scrubSeekInFlight) {
             val proxy = if (dedicatedScrubProxyActive) dedicatedScrubPlayer else null
@@ -1174,7 +1187,15 @@ class MainActivity : AppCompatActivity() {
                     // 650ms terlalu cepat pada decoder MediaTek: watchdog sebelumnya
                     // melepas slot lalu mengirim seek baru sebelum frame tersedia.
                     handler.postDelayed(scrubSeekWatchdogRunnable, 1400L)
-                    recordPlaybackDiagnostic("SCRUB_SEEK_DISPATCH target=${target}ms")
+                    recordPlaybackDiagnostic("SCRUB_SEEK_DISPATCH target=${target}ms velocity=${lastScrubVelocity}")
+                    player.setSeekParameters(
+                        if (scrubForceExactNextSeek || lastScrubVelocity <= 4f) {
+                            SeekParameters.EXACT
+                        } else {
+                            SeekParameters.CLOSEST_SYNC
+                        }
+                    )
+                    scrubForceExactNextSeek = false
                     val targetClip = videoClipManager.clips.firstOrNull {
                         target >= it.timelineStartMs && target < it.timelineEndMs && !it.isImage
                     }
@@ -1184,10 +1205,8 @@ class MainActivity : AppCompatActivity() {
                     normalScrubExpectedFramePositionMs = if (targetClip != null) {
                         expectedMainPlayerFramePositionMs(target)
                     } else -1L
-                    if (!seekDedicatedScrubProxy(target)) {
-                        dedicatedScrubExpectedFramePositionMs = -1L
-                        seekTimelinePosition(target)
-                    }
+                    dedicatedScrubExpectedFramePositionMs = -1L
+                    seekTimelinePosition(target)
                     // Jadwalkan sampling berikutnya tanpa menunggu metadata frame.
                     // Jika jari masih bergerak, target baru akan menggantikan target ini.
                     if (!scrubSeekScheduled && isTimelineScrubbing && !scrubFinishing) {
@@ -4845,15 +4864,11 @@ class MainActivity : AppCompatActivity() {
         val groups = mutableListOf<PlaybackGroup>()
 
         for (clip in videoClipManager.clips) {
-            val cachedProxy = if (!clip.isImage && previewQualityShortSide > 0) {
-                previewProxyFile(clip, previewQualityShortSide, previewProxyFps)
-                    .takeIf { it.exists() && it.length() >= 1024L }
-            } else null
-
-            val mediaUri = cachedProxy?.let { Uri.fromFile(it).toString() } ?: clip.sourceUri
-            val usesProxy = cachedProxy != null
-            val mediaStart = if (usesProxy) 0L else clip.sourceStartMs
-            val mediaEnd = if (usesProxy) clip.durationMs else clip.sourceEndMs
+            // Main player uses original media; no 540p proxy is selected here.
+            val mediaUri = clip.sourceUri
+            val usesProxy = false
+            val mediaStart = clip.sourceStartMs
+            val mediaEnd = clip.sourceEndMs
             val previous = groups.lastOrNull()
             val previousClip = previous?.clips?.lastOrNull()
 
@@ -5446,6 +5461,8 @@ class MainActivity : AppCompatActivity() {
      * player utama tetap pause dan menjadi sumber final seek/audio.
      */
     private fun startDedicatedScrubProxy(positionMs: Long) {
+        // Scrubbing must stay on the main PlayerView and original media.
+        if (isTimelineScrubbing) return
         if (!::playerView.isInitialized || mainPreviewSuspendedForExport) return
         val clip = videoClipManager.clips.firstOrNull {
             positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs && !it.isImage
@@ -5838,7 +5855,11 @@ class MainActivity : AppCompatActivity() {
         val inputElapsed = (now - lastScrubInputElapsedMs).coerceAtLeast(1L)
         val inputDistance = kotlin.math.abs(target - lastScrubInputPositionMs)
         val timelineSpeed = inputDistance.toFloat() / inputElapsed.toFloat()
+        lastScrubVelocity = timelineSpeed
         pendingScrubPositionMs = target
+        scrubForceExactNextSeek = false
+        handler.removeCallbacks(scrubExactHoverRunnable)
+        if (isTimelineScrubbing) handler.postDelayed(scrubExactHoverRunnable, 120L)
 
         // Cek ulang ketersediaan chunk pada setiap perubahan posisi. Jika
         // transcoding selesai di tengah gesture, pindahkan PlayerView ke decoder
@@ -5867,15 +5888,11 @@ class MainActivity : AppCompatActivity() {
         // tekan-tahan lalu geser pada area kosong di bawah timeline.
         val scrubGestureMode = when {
             scrubGestureForcedPrecision -> "PRECISION"
-            timelineSpeed >= 6f -> "FLICK"
+            timelineSpeed > 4f -> "FLICK"
             else -> "NORMAL"
         }
         scrubSlowMode = scrubGestureMode == "PRECISION"
-        scrubFrameIntervalMs = when (scrubGestureMode) {
-            "FLICK" -> 85L
-            "NORMAL" -> 55L
-            else -> 50L
-        }
+        scrubFrameIntervalMs = 16L
         lastScrubInputPositionMs = target
         lastScrubInputElapsedMs = now
 
