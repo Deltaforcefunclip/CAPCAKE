@@ -240,6 +240,9 @@ class FrameStepReader(
                     format.setInteger(MediaFormat.KEY_PRIORITY, 0)
                 }
                 try {
+                    // Output Surface sengaja null: FrameStepReader mengambil Image/Bitmap
+                    // lewat getOutputImage(), sedangkan SurfaceView/TextureView tetap
+                    // dimiliki ExoPlayer. Kedua decoder tidak berbagi Surface.
                     newCodec.configure(format, null, null, 0)
                 } catch (_: Throwable) {
                     // Retry once without performance hints for vendor codecs
