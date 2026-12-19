@@ -104,6 +104,9 @@ class FrameStepReader(
     @Volatile private var reverseBackfillActive = false
     private var reverseBackfillAnchorUs = -1L
     private var lastReverseBackfillCachedPtsUs = -1L
+    // While a user request is waiting on reverse backfill, keep its matching
+    // decoded PTS pinned so newest-first eviction cannot immediately discard it.
+    private var protectedReverseTargetUs = -1L
 
     fun request(sourceUri: String, timeMs: Long, direction: Int = 1, callback: (Bitmap?, Long) -> Unit) {
         val requestGeneration = generation.get()
@@ -187,30 +190,35 @@ class FrameStepReader(
         if (!reverseBackfillActive || request.direction >= 0) return null
         val startedAt = SystemClock.elapsedRealtime()
         val timeoutMs = REVERSE_GOP_DECODE_TIMEOUT_MS
-        trace("FRAME_STEP_REVERSE_BACKFILL_WAIT_START targetUs=${request.timeUs} timeoutMs=$timeoutMs anchorUs=$reverseBackfillAnchorUs lastCachedPtsUs=$lastReverseBackfillCachedPtsUs")
         val toleranceUs = max((frameDurationUs * 3L) / 2L + 2_000L, 2_000L)
-        while (reverseBackfillActive &&
-            request.generation == generation.get() &&
-            !isClosed() &&
-            SystemClock.elapsedRealtime() - startedAt < timeoutMs
-        ) {
-            val candidateExists = synchronized(frameCache) {
-                frameCache.keys.any { pts ->
-                    pts <= request.timeUs + REVERSE_PTS_ROUNDING_TOLERANCE_US &&
-                        abs(pts - request.timeUs) <= toleranceUs
+        protectedReverseTargetUs = request.timeUs
+        trace("FRAME_STEP_REVERSE_BACKFILL_WAIT_START targetUs=${request.timeUs} timeoutMs=$timeoutMs anchorUs=$reverseBackfillAnchorUs lastCachedPtsUs=$lastReverseBackfillCachedPtsUs")
+        try {
+            while (reverseBackfillActive &&
+                request.generation == generation.get() &&
+                !isClosed() &&
+                SystemClock.elapsedRealtime() - startedAt < timeoutMs
+            ) {
+                val candidateExists = synchronized(frameCache) {
+                    frameCache.keys.any { pts ->
+                        pts <= request.timeUs + REVERSE_PTS_ROUNDING_TOLERANCE_US &&
+                            abs(pts - request.timeUs) <= toleranceUs
+                    }
                 }
-            }
-            if (candidateExists) {
-                val frame = findCachedFrame(request.timeUs, reverse = true)
-                if (frame != null) {
-                    trace("FRAME_STEP_REVERSE_BACKFILL_HANDOFF targetUs=${request.timeUs} actualPtsUs=${frame.ptsUs} elapsedMs=${SystemClock.elapsedRealtime() - startedAt}", warning = true)
-                    return frame
+                if (candidateExists) {
+                    val frame = findCachedFrame(request.timeUs, reverse = true)
+                    if (frame != null) {
+                        trace("FRAME_STEP_REVERSE_BACKFILL_HANDOFF targetUs=${request.timeUs} actualPtsUs=${frame.ptsUs} elapsedMs=${SystemClock.elapsedRealtime() - startedAt}", warning = true)
+                        return frame
+                    }
                 }
+                if (!performReverseBackfillStep()) break
             }
-            if (!performReverseBackfillStep()) break
+            trace("FRAME_STEP_REVERSE_BACKFILL_HANDOFF_MISS targetUs=${request.timeUs} active=$reverseBackfillActive elapsedMs=${SystemClock.elapsedRealtime() - startedAt}", warning = true)
+            return null
+        } finally {
+            protectedReverseTargetUs = -1L
         }
-        trace("FRAME_STEP_REVERSE_BACKFILL_HANDOFF_MISS targetUs=${request.timeUs} active=$reverseBackfillActive elapsedMs=${SystemClock.elapsedRealtime() - startedAt}", warning = true)
-        return null
     }
 
     private fun decodeTarget(request: Request): DecodedFrame? {
@@ -827,9 +835,29 @@ class FrameStepReader(
             cachedBytes += raw.byteCount
             while (frameCache.size > maxCachedFrames || cachedBytes > maxCacheBytes) {
                 if (reverseBackfillActive) {
-                    val newestPts = frameCache.keys.maxOrNull() ?: break
-                    val removed = frameCache.remove(newestPts) ?: break
+                    val protectedPts = protectedReverseTargetUs.takeIf { it >= 0L }
+                    val protectedEntryPts = protectedPts?.let { target ->
+                        frameCache.keys
+                            .asSequence()
+                            .filter { pts ->
+                                pts <= target + REVERSE_PTS_ROUNDING_TOLERANCE_US &&
+                                    abs(pts - target) <= max(frameDurationUs * 3L / 2L + 2_000L, 2_000L)
+                            }
+                            .minByOrNull { abs(it - target) }
+                    }
+                    // Evict the newest unprotected frame. If the target is the
+                    // only cached frame, fall back to it rather than exceed the
+                    // hard cache budget indefinitely.
+                    val newestUnprotectedPts = frameCache.keys
+                        .asSequence()
+                        .filter { it != protectedEntryPts }
+                        .maxOrNull()
+                    val evictPts = newestUnprotectedPts ?: frameCache.keys.maxOrNull() ?: break
+                    val removed = frameCache.remove(evictPts) ?: break
                     cachedBytes -= removed.byteCount
+                    if (evictPts == protectedEntryPts) {
+                        trace("FRAME_STEP_REVERSE_TARGET_PIN_EVICTED targetUs=$protectedPts ptsUs=$evictPts reason=cache-budget", warning = true)
+                    }
                 } else {
                     val iterator = frameCache.entries.iterator()
                     if (!iterator.hasNext()) break
