@@ -132,9 +132,13 @@ class FrameStepReader(
                     break
                 }
 
+                val decodeStartedAt = SystemClock.elapsedRealtime()
                 val decoded = if (request.generation == generation.get() && !isClosed()) {
                     decodeTarget(request)
                 } else null
+                if (request.direction < 0) {
+                    Log.d(TAG, "FRAME_STEP_REVERSE_REQUEST_DONE targetUs=${request.timeUs} actualPtsUs=${decoded?.ptsUs ?: -1L} elapsedMs=${SystemClock.elapsedRealtime() - decodeStartedAt} backfillActive=$reverseBackfillActive")
+                }
 
                 if (request.generation == generation.get() && !isClosed()) {
                     main.post {
@@ -202,8 +206,17 @@ class FrameStepReader(
                 maybeStartReverseBackfill(request.timeUs)
                 return it
             }
+            // Record whether the miss interrupted GOP backfill. This distinguishes
+            // a cache-window edge from a decoder/GOP reconstruction timeout.
+            val missRange = synchronized(frameCache) {
+                "${frameCache.keys.minOrNull() ?: -1L}..${frameCache.keys.maxOrNull() ?: -1L}"
+            }
+            Log.w(TAG, "FRAME_STEP_REVERSE_CACHE_MISS_HANDOFF targetUs=${request.timeUs} range=$missRange backfillActive=$reverseBackfillActive backfillAnchorUs=$reverseBackfillAnchorUs lastBackfillPtsUs=$lastReverseBackfillCachedPtsUs")
             // A cache miss takes ownership of the decoder; abandon any idle
             // backfill state before seeking to the newly requested GOP.
+            if (reverseBackfillActive) {
+                Log.w(TAG, "FRAME_STEP_REVERSE_BACKFILL_ABORT reason=reverse-cache-miss targetUs=${request.timeUs} anchorUs=$reverseBackfillAnchorUs lastCachedPtsUs=$lastReverseBackfillCachedPtsUs")
+            }
             reverseBackfillActive = false
             // A reverse miss means the requested PTS is older than the cached
             // window. Keeping newer cached frames while appending an older GOP
@@ -615,6 +628,7 @@ class FrameStepReader(
         if (oldestPts <= 0L || targetUs < oldestPts) return
         val runwayUs = targetUs - oldestPts
         if (runwayUs > REVERSE_BACKFILL_TRIGGER_US) return
+        Log.d(TAG, "FRAME_STEP_REVERSE_BACKFILL_CONSIDER targetUs=$targetUs oldestUs=$oldestPts runwayUs=$runwayUs triggerUs=$REVERSE_BACKFILL_TRIGGER_US")
         try {
             val activeExtractor = extractor ?: return
             val activeCodec = codec ?: return
