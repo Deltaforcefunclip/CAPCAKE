@@ -5306,16 +5306,23 @@ class MainActivity : AppCompatActivity() {
             scrubFinishing = false
             isTimelineScrubbing = false
             frameStepPreviewActive = false
-            frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024)
-            // Reverse stepping owns a separate persistent codec and GOP cache.
-            // Never let reverse seek/flush operations touch the forward decoder.
-            if (direction < 0) {
+            // Keep only one 160 MiB frame-step cache/codec alive at a time.
+            // Reverse and forward use different reader instances, so reverse GOP
+            // rewinds can never disturb the forward sequential decoder.
+            val activeReader = if (direction < 0) {
+                frameStepReader?.close()
+                frameStepReader = null
                 reverseFrameStepReader = reverseFrameStepReader
                     ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024)
+                reverseFrameStepReader
+            } else {
+                reverseFrameStepReader?.close()
+                reverseFrameStepReader = null
+                frameStepReader = frameStepReader
+                    ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024)
+                frameStepReader
             }
-            frameStepReader?.cancelPending()
-            reverseFrameStepReader?.cancelPending()
-            val activeReader = if (direction < 0) reverseFrameStepReader else frameStepReader
+            activeReader?.cancelPending()
             activeReader?.resetForNewSession()
             pauseAutomaticScrubProxy("frame-step-hold")
             player.pause()
