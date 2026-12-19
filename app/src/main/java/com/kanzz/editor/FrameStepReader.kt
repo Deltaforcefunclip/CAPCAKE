@@ -179,9 +179,10 @@ class FrameStepReader(
             // Drop only frames newer than the target, then rebuild the window
             // around this earlier position.
             trimCacheAfter(request.timeUs)
-            if (!decoderOpenedForRequest &&
-                !openDecoder(request.sourceUri, request.timeUs, preserveCache = true)
-            ) return null
+            if (!decoderOpenedForRequest && !rewindDecoderPreservingCache(request.timeUs)) {
+                // Fallback only if the existing codec cannot be repositioned.
+                if (!openDecoder(request.sourceUri, request.timeUs, preserveCache = true)) return null
+            }
             reverseCacheWarmup = true
         } else if (request.timeUs <= lastDecodedPtsUs) {
             // The forward prefetcher may already have advanced the decoder past
@@ -216,6 +217,28 @@ class FrameStepReader(
             true
         } catch (error: Throwable) {
             Log.w(TAG, "FRAME_STEP_RESYNC_FAILED targetUs=$targetUs", error)
+            false
+        }
+    }
+
+    /**
+     * Reposition the existing decoder to the preceding sync sample without
+     * destroying/recreating the hardware codec. This avoids codec startup cost
+     * on every reverse cache boundary.
+     */
+    private fun rewindDecoderPreservingCache(targetUs: Long): Boolean {
+        val activeExtractor = extractor ?: return false
+        val activeCodec = codec ?: return false
+        return try {
+            activeExtractor.seekTo(targetUs.coerceAtLeast(0L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            activeCodec.flush()
+            inputEos = false
+            outputEos = false
+            lastDecodedPtsUs = -1L
+            Log.d(TAG, "FRAME_STEP_REWIND_REUSE_CODEC targetUs=$targetUs codecRecreated=false cacheCount=${frameCache.size}")
+            true
+        } catch (error: Throwable) {
+            Log.w(TAG, "FRAME_STEP_REWIND_REUSE_FAILED targetUs=$targetUs", error)
             false
         }
     }
@@ -377,6 +400,9 @@ class FrameStepReader(
         var closestFrame: DecodedFrame? = null
         var closestDistanceUs = Long.MAX_VALUE
         var firstOutputImageLogged = false
+        // Measure reverse refill cadence from actual output PTS, not nominal FPS metadata.
+        var lastReverseCachedPtsUs = -1L
+        var observedSourceIntervalUs = frameDurationUs
         // Cold start/resync decodes forward from the previous sync sample.
         // Allow the initial GOP to decode; keep the warm sequential path bounded.
         val coldStart = lastDecodedPtsUs < 0L
@@ -418,6 +444,9 @@ class FrameStepReader(
                     val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                     var bitmap: Bitmap? = null
                     val ptsUs = info.presentationTimeUs
+                    if (lastOutputPtsUs >= 0L && ptsUs > lastOutputPtsUs) {
+                        observedSourceIntervalUs = (ptsUs - lastOutputPtsUs).coerceIn(1_000L, 1_000_000L)
+                    }
                     // MediaCodec may need to decode an entire GOP after seekTo().
                     // Converting every intermediate 1080p YUV frame to ARGB is
                     // expensive and can exhaust the cold-start window. Only materialize
@@ -427,11 +456,14 @@ class FrameStepReader(
                     // requested by Frame Step (about 30fps for a 60fps source).
                     // This nearly doubles the useful reverse window without lowering
                     // preview resolution or allocating Bitmaps for unused 60fps frames.
-                    val reverseCadenceFrame = reverseCacheAnchorUs?.let { anchor ->
-                        val cadenceUs = (frameDurationUs * 2L).coerceAtLeast(1L)
-                        val phase = Math.floorMod(ptsUs - anchor, cadenceUs)
-                        min(phase, cadenceUs - phase) <= (frameDurationUs / 2L)
-                    } ?: false
+                    val reverseCadenceFrame = if (reverseCacheAnchorUs != null) {
+                        val cadenceUs = 33_333L
+                        val due = lastReverseCachedPtsUs < 0L ||
+                            ptsUs - lastReverseCachedPtsUs >=
+                            (cadenceUs - observedSourceIntervalUs / 2L).coerceAtLeast(1L)
+                        if (due) lastReverseCachedPtsUs = ptsUs
+                        due
+                    } else false
                     val shouldConvert = info.size > 0 && (
                         (cacheAllFrames && reverseCadenceFrame) ||
                         (!cacheAllFrames && (candidateDistance <= NEAREST_FRAME_TOLERANCE_US ||
