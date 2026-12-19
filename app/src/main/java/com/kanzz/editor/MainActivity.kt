@@ -5302,7 +5302,7 @@ class MainActivity : AppCompatActivity() {
             scrubFinishing = false
             isTimelineScrubbing = false
             frameStepPreviewActive = false
-            frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 96 * 1024 * 1024)
+            frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024)
             frameStepReader?.cancelPending()
             frameStepReader?.resetForNewSession()
             pauseAutomaticScrubProxy("frame-step-hold")
@@ -5518,7 +5518,7 @@ class MainActivity : AppCompatActivity() {
             .roundToLong().coerceAtLeast(0L)
         val sourceFrameTimeMs = (sourceFrameIndex * 1000.0 / fps).roundToLong()
         scrubPreviewRequestId++
-        frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 96 * 1024 * 1024)
+        frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024)
         frameStepReader?.request(clip.sourceUri, sourceFrameTimeMs, direction) { bitmap, actualPtsUs ->
             if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return@request
             frameStepDecodeInFlight = false
