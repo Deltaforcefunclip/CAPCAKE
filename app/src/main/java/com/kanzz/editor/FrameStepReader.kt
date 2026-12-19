@@ -254,10 +254,18 @@ class FrameStepReader(
         }
 
         if (reverseRequest) {
+            // Keep the next user-visible reverse target pinned while background
+            // GOP backfill is running. Pinning only after a cache miss is too late:
+            // newest-first eviction may already have discarded the next frame.
+            if (reverseBackfillActive) protectedReverseTargetUs = request.timeUs
+
             // Reverse uses only frames at/before the requested PTS. On a miss,
             // rebuild from the preceding sync sample and retain the decoded GOP
             // so subsequent reverse steps can be served from memory.
             findCachedFrame(request.timeUs, reverse = true)?.let {
+                if (reverseBackfillActive) {
+                    protectedReverseTargetUs = (request.timeUs - frameDurationUs).coerceAtLeast(0L)
+                }
                 maybeStartReverseBackfill(request.timeUs)
                 return it
             }
@@ -701,6 +709,9 @@ class FrameStepReader(
             lastDecodedPtsUs = -1L
             reverseBackfillAnchorUs = oldestPts
             lastReverseBackfillCachedPtsUs = -1L
+            // The frame just returned is already displayed; protect the next
+            // reverse target before background decoding starts evicting newer PTS.
+            protectedReverseTargetUs = (targetUs - frameDurationUs).coerceAtLeast(0L)
             reverseBackfillActive = true
             trace("FRAME_STEP_REVERSE_BACKFILL_START targetUs=" + targetUs + " oldestUs=" + oldestPts + " runwayUs=" + runwayUs)
         } catch (error: Throwable) {
