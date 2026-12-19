@@ -305,11 +305,14 @@ class FrameStepReader(
         var closestFrame: DecodedFrame? = null
         var closestDistanceUs = Long.MAX_VALUE
         var firstOutputImageLogged = false
+        // Cold start/resync decodes forward from the previous sync sample.
+        // Allow the initial GOP to decode; keep the warm sequential path bounded.
+        val coldStart = lastDecodedPtsUs < 0L
+        val decodeTimeoutMs = if (coldStart) INITIAL_DECODE_TIMEOUT_MS else MAX_DECODE_TIMEOUT_MS
+        val maxIterations = if (coldStart) INITIAL_DECODE_ITERATIONS else MAX_DECODE_ITERATIONS
 
-        // A codec that stops producing output must not occupy the single worker
-        // indefinitely; otherwise every later frame-step request remains queued.
-        while (!outputEos && iterations++ < MAX_DECODE_ITERATIONS &&
-            SystemClock.elapsedRealtime() - startedAt < MAX_DECODE_TIMEOUT_MS
+        while (!outputEos && iterations++ < maxIterations &&
+            SystemClock.elapsedRealtime() - startedAt < decodeTimeoutMs
         ) {
             if (requestGeneration != generation.get() || isClosed()) return null
 
@@ -587,10 +590,12 @@ class FrameStepReader(
     companion object {
         private const val TAG = "CupcakeFrameStep"
         private const val CODEC_DEQUEUE_TIMEOUT_US = 10_000L
-        private const val MAX_DECODE_ITERATIONS = 160
-        private const val MAX_DECODE_TIMEOUT_MS = 100L
+        private const val INITIAL_DECODE_ITERATIONS = 600
+        private const val INITIAL_DECODE_TIMEOUT_MS = 2_500L
+        private const val MAX_DECODE_ITERATIONS = 100
+        private const val MAX_DECODE_TIMEOUT_MS = 350L
         private const val NEAREST_FRAME_TOLERANCE_US = 100_000L
-        private const val PREFETCH_TIMEOUT_MS = 50L
-        private const val PREFETCH_MAX_ITERATIONS = 12
+        private const val PREFETCH_TIMEOUT_MS = 100L
+        private const val PREFETCH_MAX_ITERATIONS = 32
     }
 }
