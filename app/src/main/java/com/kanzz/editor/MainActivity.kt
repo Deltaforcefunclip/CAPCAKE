@@ -5445,8 +5445,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun expectedFrameStepIntervalUs(clip: VideoClip, direction: Int): Long {
-        val metadataIntervalUs = (1_000_000.0 / frameStepSourceFps(clip)).roundToLong().coerceAtLeast(1L)
-        return maxOf(33_333L, observedFrameStepIntervalUs(clip, direction) ?: metadataIntervalUs)
+        // Use the source's nominal cadence, capped at the 30fps stepping grid.
+        // Do not learn the next target interval from the spacing of frames that
+        // this same stepper already presented: a slow/missed decode otherwise
+        // feeds back into the next target (e.g. 33ms -> 66ms -> 100ms), causing
+        // progressively larger timeline jumps and making the cadence self-slow.
+        // Actual PTS is still recorded for diagnostics and used to place the
+        // playhead after decoding; it must not redefine the requested cadence.
+        val metadataIntervalUs = (1_000_000.0 / frameStepSourceFps(clip)).roundToLong()
+            .coerceAtLeast(1L)
+        return maxOf(33_333L, metadataIntervalUs)
     }
 
     /**
