@@ -79,6 +79,13 @@ class FrameStepReader(
     private var frameDurationUs = 33_333L
     private var activeMime: String? = null
 
+    // Reusable conversion buffers. Frame Step runs on one decoder worker, so
+    // these scratch arrays are never accessed concurrently.
+    private var yScratch = ByteArray(0)
+    private var uScratch = ByteArray(0)
+    private var vScratch = ByteArray(0)
+    private var pixelScratch = IntArray(0)
+
     fun request(sourceUri: String, timeMs: Long, direction: Int = 1, callback: (Bitmap?, Long) -> Unit) {
         val requestGeneration = generation.get()
         val requestSequence = sequence.incrementAndGet()
@@ -630,60 +637,70 @@ class FrameStepReader(
             Log.w(TAG, "FRAME_STEP_INVALID_PLANE_COUNT count=${planes.size} format=${image.format}")
             return null
         }
+
         val yPlane = planes[0]
         val uPlane = planes[1]
         val vPlane = planes[2]
         val yBuffer = yPlane.buffer.duplicate()
         val uBuffer = uPlane.buffer.duplicate()
         val vBuffer = vPlane.buffer.duplicate()
-        val yBytes = ByteArray(yBuffer.remaining()).also { yBuffer.get(it) }
-        val uBytes = ByteArray(uBuffer.remaining()).also { uBuffer.get(it) }
-        val vBytes = ByteArray(vBuffer.remaining()).also { vBuffer.get(it) }
+        val ySize = yBuffer.remaining()
+        val uSize = uBuffer.remaining()
+        val vSize = vBuffer.remaining()
+
+        if (yScratch.size < ySize) yScratch = ByteArray(ySize)
+        if (uScratch.size < uSize) uScratch = ByteArray(uSize)
+        if (vScratch.size < vSize) vScratch = ByteArray(vSize)
+        yBuffer.get(yScratch, 0, ySize)
+        uBuffer.get(uScratch, 0, uSize)
+        vBuffer.get(vScratch, 0, vSize)
+
+        val crop = image.cropRect
+        val outWidth = crop.width()
+        val outHeight = crop.height()
+        if (outWidth <= 0 || outHeight <= 0) return null
+        val pixelCount = outWidth * outHeight
+        if (pixelScratch.size < pixelCount) pixelScratch = IntArray(pixelCount)
+
         val yRowStride = yPlane.rowStride
         val uRowStride = uPlane.rowStride
         val vRowStride = vPlane.rowStride
         val yPixelStride = yPlane.pixelStride
         val uPixelStride = uPlane.pixelStride
         val vPixelStride = vPlane.pixelStride
-        val crop = image.cropRect
-        val outWidth = crop.width()
-        val outHeight = crop.height()
-        if (outWidth <= 0 || outHeight <= 0) return null
-        val pixels = IntArray(outWidth * outHeight)
-        // Precompute luma contribution once per row and chroma contribution once
-        // per chroma sample. This avoids repeated ByteBuffer absolute reads and
-        // expensive multiply/divide work for every output pixel.
-        val luma = IntArray(outWidth)
-        val uRow = IntArray((outWidth + 1) / 2)
-        val vRow = IntArray((outWidth + 1) / 2)
+
         var out = 0
         for (row in crop.top until crop.bottom) {
             val yBase = row * yRowStride
             val chromaRow = row shr 1
             val uBase = chromaRow * uRowStride
             val vBase = chromaRow * vRowStride
-            for (x in 0 until outWidth) {
-                val y = yBytes[yBase + (crop.left + x) * yPixelStride].toInt() and 0xff
-                luma[x] = 298 * max(0, y - 16)
-            }
             var chromaIndex = -1
             var lastU = 0
             var lastV = 0
             for (x in 0 until outWidth) {
-                val chromaCol = (crop.left + x) shr 1
+                val sourceX = crop.left + x
+                val yIndex = yBase + sourceX * yPixelStride
+                val chromaCol = sourceX shr 1
+                val uIndex = uBase + chromaCol * uPixelStride
+                val vIndex = vBase + chromaCol * vPixelStride
+                if (yIndex !in 0 until ySize || uIndex !in 0 until uSize || vIndex !in 0 until vSize) {
+                    return null
+                }
                 if (chromaCol != chromaIndex) {
                     chromaIndex = chromaCol
-                    lastU = (uBytes[uBase + chromaCol * uPixelStride].toInt() and 0xff) - 128
-                    lastV = (vBytes[vBase + chromaCol * vPixelStride].toInt() and 0xff) - 128
+                    lastU = (uScratch[uIndex].toInt() and 0xff) - 128
+                    lastV = (vScratch[vIndex].toInt() and 0xff) - 128
                 }
-                val yy = luma[x]
-                val r = ((yy + 409 * lastV + 128) shr 8).coerceIn(0, 255)
-                val g = ((yy - 100 * lastU - 208 * lastV + 128) shr 8).coerceIn(0, 255)
-                val b = ((yy + 516 * lastU + 128) shr 8).coerceIn(0, 255)
-                pixels[out++] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
+                val y = yScratch[yIndex].toInt() and 0xff
+                val yy = 298 * max(0, y - 16)
+                val red = ((yy + 409 * lastV + 128) shr 8).coerceIn(0, 255)
+                val green = ((yy - 100 * lastU - 208 * lastV + 128) shr 8).coerceIn(0, 255)
+                val blue = ((yy + 516 * lastU + 128) shr 8).coerceIn(0, 255)
+                pixelScratch[out++] = (0xff shl 24) or (red shl 16) or (green shl 8) or blue
             }
         }
-        return Bitmap.createBitmap(pixels, outWidth, outHeight, Bitmap.Config.ARGB_8888)
+        return Bitmap.createBitmap(pixelScratch, 0, outWidth, outWidth, outHeight, Bitmap.Config.ARGB_8888)
     }
 
     /** Batalkan pekerjaan sesi lama dan paksa decoder dibangun ulang pada request berikutnya. */
