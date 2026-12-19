@@ -921,7 +921,8 @@ class MainActivity : AppCompatActivity() {
     private var frameStepSessionId = 0L
     private var frameStepPositionMs = 0L
     private var frameStepDirection = 1
-    // Waktu frame terakhir dipasang ke preview; satu frame berikutnya boleh didekode lebih awal.
+    // Deadline presentasi berurutan: decode berikutnya berjalan saat frame saat ini menunggu.
+    private var frameStepNextPresentationAtMs = 0L
     private var frameStepLastPresentedAtMs = 0L
     // Tahan bitmap frame-step sampai player utama merender frame pada posisi akhir.
     private var frameStepAwaitingMainFrame = false
@@ -5273,6 +5274,7 @@ class MainActivity : AppCompatActivity() {
                 .getOrDefault(timelineController.positionMs)
                 .coerceIn(0L, projectDurationMs())
             frameStepLastPresentedAtMs = 0L
+            frameStepNextPresentationAtMs = 0L
 
             // Batalkan seluruh pekerjaan async scrub sebelumnya sebelum sesi baru.
             if (::timeline.isInitialized) timeline.cancelScrubMotionForFrameStep()
@@ -5500,16 +5502,25 @@ class MainActivity : AppCompatActivity() {
             }
             // Pertahankan tampilan sekitar 30 frame/detik: sumber 60 fps
             // menampilkan setiap frame kedua (33 ms), sumber 30 fps tiap frame.
-            val frameIntervalMs = (maxOf(33.0, 1_000.0 / fps) / speed)
+            val baseIntervalMs = (maxOf(33.0, 1_000.0 / fps) / speed)
                 .roundToLong().coerceAtLeast(1L)
+            // Reverse tidak boleh melampaui 30 presentasi/detik, walaupun decoder
+            // menyelesaikan banyak frame sekaligus. Gunakan deadline absolut agar
+            // waktu tunggu frame aktif bisa dipakai decoder menyiapkan frame berikutnya.
+            val frameIntervalMs = if (direction < 0) maxOf(34L, baseIntervalMs) else baseIntervalMs
             val now = SystemClock.uptimeMillis()
-            val elapsed = if (frameStepLastPresentedAtMs == 0L) frameIntervalMs
-                else (now - frameStepLastPresentedAtMs).coerceAtLeast(0L)
-            val waitMs = (frameIntervalMs - elapsed).coerceAtLeast(0L)
+            val presentationAt = if (frameStepNextPresentationAtMs == 0L) now
+                else maxOf(now, frameStepNextPresentationAtMs)
+            frameStepNextPresentationAtMs = presentationAt + frameIntervalMs
+            val waitMs = (presentationAt - now).coerceAtLeast(0L)
             recordPlaybackDiagnostic(
                 "FRAME_STEP_PREFETCH_READY clip=${clip.id.take(8)} requested=${sourceFrameTimeMs}ms actualPts=${actualPtsUs}us " +
                     "fps=$fps interval=${frameIntervalMs}ms wait=${waitMs}ms"
             )
+            val actualSourceMs = if (actualPtsUs >= 0L) actualPtsUs / 1_000L else sourceFrameTimeMs
+            val actualTimelineMs = (clip.timelineStartMs +
+                ((actualSourceMs - clip.sourceStartMs).coerceAtLeast(0L) / speed).roundToLong())
+                .coerceIn(clip.timelineStartMs, clip.timelineEndMs)
             val presentFrame = Runnable {
                 if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return@Runnable
                 imageView.setImageBitmap(bitmap)
@@ -5518,17 +5529,20 @@ class MainActivity : AppCompatActivity() {
                 frameStepLastPresentedAtMs = SystemClock.uptimeMillis()
                 recordPlaybackDiagnostic(
                     "FRAME_STEP_SOURCE_FRAME_READY clip=${clip.id.take(8)} " +
-                        "sourcePts=${actualPtsUs}us fps=$fps size=${bitmap.width}x${bitmap.height}"
+                        "sourcePts=${actualPtsUs}us fps=$fps size=${bitmap.width}x${bitmap.height} " +
+                        "scheduledAt=$presentationAt"
                 )
-                val actualSourceMs = if (actualPtsUs >= 0L) actualPtsUs / 1_000L else sourceFrameTimeMs
-                val actualTimelineMs = clip.timelineStartMs +
-                    ((actualSourceMs - clip.sourceStartMs).coerceAtLeast(0L) / speed).roundToLong()
-                commitFrameStepPosition(actualTimelineMs.coerceIn(clip.timelineStartMs, clip.timelineEndMs))
-                // Frame berikutnya sudah diprefetch oleh FrameStepReader saat jeda tampilan.
-                advanceFrameStep(sessionId, direction)
+                commitFrameStepPosition(actualTimelineMs)
             }
             if (waitMs > 0L) handler.postDelayed(presentFrame, waitMs)
             else presentFrame.run()
+
+            // Pipeline satu frame ke depan sekarang, bukan menunggu presentasi.
+            // Reader tetap serial sehingga urutan PTS/callback tidak berubah.
+            val nextTarget = stepTimelineFrame(actualTimelineMs, direction)
+            if (nextTarget != actualTimelineMs) {
+                requestFrameStepPreview(nextTarget, direction, sessionId)
+            }
         }
     }
 
