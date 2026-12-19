@@ -94,7 +94,7 @@ class FrameStepReader(
     private var pixelScratch = IntArray(0)
 
     // Reverse GOP preparation is performed only while no user request is waiting.
-    private var reverseBackfillActive = false
+    @Volatile private var reverseBackfillActive = false
     private var reverseBackfillAnchorUs = -1L
     private var lastReverseBackfillCachedPtsUs = -1L
 
@@ -849,6 +849,7 @@ class FrameStepReader(
         sequence.incrementAndGet()
         synchronized(lock) { pending = null }
         needsResync = true
+        reverseBackfillActive = false
         forceReopenOnNextRequest = false
         lastRequestedTargetUs = -1L
         lastRequestWasReverse = false
@@ -858,6 +859,7 @@ class FrameStepReader(
     fun cancelPending() {
         generation.incrementAndGet()
         sequence.incrementAndGet()
+        reverseBackfillActive = false
         synchronized(lock) { pending = null }
     }
 
@@ -887,6 +889,7 @@ class FrameStepReader(
         }
         generation.incrementAndGet()
         sequence.incrementAndGet()
+        reverseBackfillActive = false
         worker.shutdownNow()
         releaseDecoder()
         synchronized(frameCache) {
