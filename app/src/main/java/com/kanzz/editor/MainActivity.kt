@@ -5275,6 +5275,7 @@ class MainActivity : AppCompatActivity() {
             frameStepLastPresentedAtMs = 0L
 
             // Batalkan seluruh pekerjaan async scrub sebelumnya sebelum sesi baru.
+            if (::timeline.isInitialized) timeline.cancelScrubMotionForFrameStep()
             handler.removeCallbacks(scrubFinishRunnable)
             handler.removeCallbacks(scrubSeekRunnable)
             handler.removeCallbacks(scrubSettleRunnable)
@@ -18004,6 +18005,15 @@ class TimelineView(
     private var scrubVelocityTracker: VelocityTracker? = null
     private var scrubFlingAnimator: ValueAnimator? = null
     private var lastFlingPreviewUpdateMs = 0L
+
+    /** Hentikan animasi/settle gesture timeline sebelum frame-step mengambil alih. */
+    fun cancelScrubMotionForFrameStep() {
+        scrubFlingAnimator?.cancel()
+        scrubFlingAnimator = null
+        removeCallbacks(scrubSettleRunnable)
+        scrubVelocityTracker?.recycle()
+        scrubVelocityTracker = null
+    }
 
     private fun startTimelineFling(velocityX: Float) {
         // Samakan momentum timeline utama dengan applyPanDelta()/startPanFling()
