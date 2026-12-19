@@ -5401,13 +5401,14 @@ class MainActivity : AppCompatActivity() {
         val sourcePositionMs = clip.sourceStartMs +
             ((position - clip.timelineStartMs).coerceAtLeast(0L) * speed).toLong()
         val currentFrameIndex = (sourcePositionMs * fps / 1000.0).roundToLong()
-        val nextFrameIndex = (currentFrameIndex + direction).coerceAtLeast(0L)
+        val frameStride = (fps / 30.0).roundToLong().coerceAtLeast(1L)
+        val nextFrameIndex = (currentFrameIndex + direction * frameStride).coerceAtLeast(0L)
         val nextSourcePositionMs = (nextFrameIndex * 1000.0 / fps).roundToLong()
         var target = clip.timelineStartMs +
             ((nextSourcePositionMs - clip.sourceStartMs).toDouble() / speed).roundToLong()
 
         if (direction < 0 && target >= position && position > clip.timelineStartMs) {
-            val frameTimelineMs = (1000.0 / fps / speed).roundToLong().coerceAtLeast(1L)
+            val frameTimelineMs = (maxOf(33.0, 1000.0 / fps) / speed).roundToLong().coerceAtLeast(1L)
             target = (position - frameTimelineMs).coerceAtLeast(clip.timelineStartMs)
         }
 
