@@ -422,7 +422,9 @@ class FrameStepReader(
         val started = SystemClock.elapsedRealtime()
         val info = MediaCodec.BufferInfo()
         var iterations = 0
-        while (iterations++ < PREFETCH_MAX_ITERATIONS &&
+        var preparedFrames = 0
+        val framesToPrepare = (33_333L / frameDurationUs.coerceAtLeast(1L)).toInt().coerceAtLeast(1)
+        while (preparedFrames < framesToPrepare && iterations++ < PREFETCH_MAX_ITERATIONS &&
             SystemClock.elapsedRealtime() - started < PREFETCH_TIMEOUT_MS &&
             requestGeneration == generation.get() && !isClosed() && !outputEos
         ) {
@@ -453,10 +455,10 @@ class FrameStepReader(
                 if (bitmap != null) {
                     lastDecodedPtsUs = pts
                     putCachedFrame(pts, bitmap)
-                    Log.d(TAG, "FRAME_STEP_PREFETCH_BUFFERED ptsUs=$pts")
+                    preparedFrames++
+                    Log.d(TAG, "FRAME_STEP_PREFETCH_BUFFERED ptsUs=$pts prepared=$preparedFrames/$framesToPrepare")
                 }
                 if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputEos = true
-                return
             }
             if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
         }
@@ -588,7 +590,7 @@ class FrameStepReader(
         private const val MAX_DECODE_ITERATIONS = 160
         private const val MAX_DECODE_TIMEOUT_MS = 100L
         private const val NEAREST_FRAME_TOLERANCE_US = 100_000L
-        private const val PREFETCH_TIMEOUT_MS = 25L
+        private const val PREFETCH_TIMEOUT_MS = 50L
         private const val PREFETCH_MAX_ITERATIONS = 12
     }
 }
