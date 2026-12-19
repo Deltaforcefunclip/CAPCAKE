@@ -64,6 +64,7 @@ class FrameStepReader(
     // Accessed only from the single decoder worker.
     private var activeSource: String? = null
     @Volatile private var forceReopenOnNextRequest = false
+    @Volatile private var needsResync = true
     private var extractor: MediaExtractor? = null
     private var codec: MediaCodec? = null
     private var inputEos = false
@@ -133,6 +134,13 @@ class FrameStepReader(
             Log.d(TAG, "Reopening decoder: reset=$forceReopenOnNextRequest sourceChanged=${activeSource != request.sourceUri}")
             if (!openDecoder(request.sourceUri, request.timeUs)) return null
             forceReopenOnNextRequest = false
+            needsResync = false // Decoder baru sudah dimulai dari sync sample target.
+        } else if (needsResync) {
+            if (!resyncDecoder(request.timeUs)) {
+                Log.w(TAG, "Resync failed; rebuilding decoder at targetUs=${request.timeUs}")
+                if (!openDecoder(request.sourceUri, request.timeUs)) return null
+            }
+            needsResync = false
         }
 
         // Reverse requests are served from the rolling cache without touching
@@ -145,6 +153,32 @@ class FrameStepReader(
         // A forward request on the warm path only dequeues the next decoded
         // output. There is deliberately no seekTo() or flush() here.
         return decodeForwardUntil(request.timeUs, request.generation)
+    }
+
+    /**
+     * Sinkronisasi satu kali setelah ExoPlayer playback/seek/scrub berubah.
+     * Extractor diarahkan ke sync sample, codec di-flush, dan GOP cache lama dibuang.
+     * Setelah ini jalur maju kembali sequential tanpa seek/flush.
+     */
+    private fun resyncDecoder(targetUs: Long): Boolean {
+        val activeExtractor = extractor ?: return false
+        val activeCodec = codec ?: return false
+        return try {
+            activeExtractor.seekTo(targetUs.coerceAtLeast(0L), MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            activeCodec.flush()
+            inputEos = false
+            outputEos = false
+            lastDecodedPtsUs = -1L
+            synchronized(frameCache) {
+                frameCache.clear()
+                cachedBytes = 0L
+            }
+            Log.d(TAG, "FRAME_STEP_RESYNC_DONE targetUs=$targetUs codecFlush=true cacheCleared=true")
+            true
+        } catch (error: Throwable) {
+            Log.w(TAG, "FRAME_STEP_RESYNC_FAILED targetUs=$targetUs", error)
+            false
+        }
     }
 
     private fun findCachedFrame(targetUs: Long): Bitmap? {
@@ -260,7 +294,7 @@ class FrameStepReader(
             if (requestGeneration != generation.get() || isClosed()) return null
 
             if (!inputEos) {
-                val inputIndex = activeCodec.dequeueInputBuffer(0)
+                val inputIndex = activeCodec.dequeueInputBuffer(CODEC_DEQUEUE_TIMEOUT_US)
                 if (inputIndex >= 0) {
                     val inputBuffer = activeCodec.getInputBuffer(inputIndex)
                     if (inputBuffer == null) {
@@ -283,7 +317,7 @@ class FrameStepReader(
                 }
             }
 
-            val outputIndex = activeCodec.dequeueOutputBuffer(info, 10_000L)
+            val outputIndex = activeCodec.dequeueOutputBuffer(info, CODEC_DEQUEUE_TIMEOUT_US)
             when {
                 outputIndex >= 0 -> {
                     val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
@@ -396,12 +430,19 @@ class FrameStepReader(
     }
 
     /** Batalkan pekerjaan sesi lama dan paksa decoder dibangun ulang pada request berikutnya. */
+    /** Dipanggil dari listener ExoPlayer setiap kali playback/posisi berubah. */
+    fun markNeedsResync(reason: String) {
+        needsResync = true
+        Log.d(TAG, "FRAME_STEP_RESYNC_REQUIRED reason=$reason")
+    }
+
     fun resetForNewSession() {
         generation.incrementAndGet()
         sequence.incrementAndGet()
         synchronized(lock) { pending = null }
-        forceReopenOnNextRequest = true
-        Log.d(TAG, "Frame-step decoder reset scheduled for next request")
+        needsResync = true
+        forceReopenOnNextRequest = false
+        Log.d(TAG, "Frame-step session reset; next request performs one resync")
     }
 
     fun cancelPending() {
@@ -443,7 +484,8 @@ class FrameStepReader(
 
     companion object {
         private const val TAG = "CupcakeFrameStep"
-        private const val MAX_DECODE_ITERATIONS = 20_000
+        private const val CODEC_DEQUEUE_TIMEOUT_US = 10_000L
+        private const val MAX_DECODE_ITERATIONS = 160
         private const val MAX_DECODE_TIMEOUT_MS = 1_500L
     }
 }
