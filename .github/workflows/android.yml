@@ -22,10 +22,6 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.13
-      - name: Install Android NDK and CMake
-        run: |
-          yes | ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null || true
-          ${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager "platforms;android-37.0" "build-tools;37.0.0" "cmake;3.22.1" "ndk;26.1.10909125"
       - name: Configure persistent APK signing
         env:
           CAPCAKE_KEYSTORE_BASE64: ${{ secrets.CAPCAKE_KEYSTORE_BASE64 }}
