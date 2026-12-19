@@ -937,6 +937,10 @@ class MainActivity : AppCompatActivity() {
     private var frameStepLastPresentedAtMs = 0L
     // Tahan bitmap frame-step sampai player utama merender frame pada posisi akhir.
     private var frameStepAwaitingMainFrame = false
+    private var frameStepPrewarmSerial = 0L
+    private val frameStepPrewarmRunnable = Runnable {
+        prewarmFrameStepAtPlayhead(frameStepPrewarmSerial)
+    }
     // Decoder maju dan mundur dipisah agar seek/flush GOP reverse tidak mengganggu
     // state decoder sequential untuk step maju.
     private var frameStepReader: FrameStepReader? = null
@@ -4567,6 +4571,14 @@ class MainActivity : AppCompatActivity() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 updatePlayButton()
+                if (isPlaying) {
+                    handler.removeCallbacks(frameStepPrewarmRunnable)
+                    frameStepPrewarmSerial++
+                    frameStepReader?.cancelPending()
+                    reverseFrameStepReader?.cancelPending()
+                } else {
+                    scheduleFrameStepPrewarm("player-paused")
+                }
             }
         }
 
@@ -5410,6 +5422,80 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** FPS sumber asli, di-cache agar pembacaan metadata hanya terjadi sekali per file. */
+    /**
+     * Prepare directional frame-step decoders after the playhead has settled.
+     * Reverse GOP reconstruction runs first so the expensive first reverse step
+     * can be served from YUV cache instead of opening/seeking on button press.
+     */
+    private fun scheduleFrameStepPrewarm(reason: String) {
+        frameStepPrewarmSerial++
+        handler.removeCallbacks(frameStepPrewarmRunnable)
+        if (!::player.isInitialized || isDestroyed || isFinishing) return
+        handler.postDelayed(frameStepPrewarmRunnable, 220L)
+        recordPlaybackDiagnostic("FRAME_STEP_PREWARM_SCHEDULED reason=$reason delayMs=220")
+    }
+
+    private fun prewarmFrameStepAtPlayhead(serial: Long) {
+        if (serial != frameStepPrewarmSerial || !::player.isInitialized ||
+            isDestroyed || isFinishing || player.isPlaying || player.playWhenReady ||
+            player.playbackState != Player.STATE_READY || isTimelineScrubbing ||
+            scrubFinishing || frameStepPreviewActive || isLayerTailPlaying
+        ) return
+
+        val positionMs = runCatching { currentTimelinePosition() }
+            .getOrDefault(player.currentPosition)
+            .coerceIn(0L, videoClipManager.durationMs)
+        val clip = videoClipManager.clips.firstOrNull {
+            positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
+        } ?: return
+        if (clip.isImage) return
+
+        val speed = clip.speed.coerceIn(0.25f, 4f).toDouble()
+        val sourceOffsetMs = ((positionMs - clip.timelineStartMs).coerceAtLeast(0L) * speed)
+            .roundToLong().coerceIn(0L, (clip.durationMs - 1L).coerceAtLeast(0L))
+        val sourceTimeMs = clip.sourceStartMs + sourceOffsetMs
+        val expectedIntervalUs = expectedFrameStepIntervalUs(clip, -1)
+        val cacheBudget = 80 * 1024 * 1024
+
+        val reverseReader = reverseFrameStepReader ?: FrameStepReader(
+            this, cacheBytes = cacheBudget,
+            diagnostic = { message -> recordPlaybackDiagnostic(message) }
+        ).also { reverseFrameStepReader = it }
+        val forwardReader = frameStepReader ?: FrameStepReader(
+            this, cacheBytes = cacheBudget,
+            diagnostic = { message -> recordPlaybackDiagnostic(message) }
+        ).also { frameStepReader = it }
+
+        reverseReader.cancelPending()
+        forwardReader.cancelPending()
+        recordPlaybackDiagnostic(
+            "FRAME_STEP_PREWARM_START clip=${clip.id.take(8)} timeline=${positionMs}ms " +
+                "source=${sourceTimeMs}ms directions=reverse,forward"
+        )
+        reverseReader.request(
+            clip.sourceUri, sourceTimeMs, direction = -1,
+            expectedFrameIntervalUs = expectedIntervalUs
+        ) { bitmap, ptsUs ->
+            bitmap?.let { runCatching { it.recycle() } }
+            if (serial != frameStepPrewarmSerial || isDestroyed || isFinishing ||
+                player.isPlaying || player.playWhenReady || frameStepPreviewActive
+            ) return@request
+            recordPlaybackDiagnostic(
+                "FRAME_STEP_PREWARM_REVERSE_READY clip=${clip.id.take(8)} ptsUs=${ptsUs}"
+            )
+            forwardReader.request(clip.sourceUri, sourceTimeMs, direction = 1) { forwardBitmap, forwardPtsUs ->
+                forwardBitmap?.let { runCatching { it.recycle() } }
+                if (serial == frameStepPrewarmSerial && !isDestroyed && !isFinishing &&
+                    !player.isPlaying && !player.playWhenReady && !frameStepPreviewActive
+                ) {
+                    recordPlaybackDiagnostic(
+                        "FRAME_STEP_PREWARM_FORWARD_READY clip=${clip.id.take(8)} ptsUs=${forwardPtsUs}"
+                    )
+                }
+            }
+        }
+    }
+
     private fun frameStepSourceFps(clip: VideoClip): Double {
         if (clip.isImage) return 30.0
         return frameStepFpsCache.getOrPut(clip.sourceUri) {
