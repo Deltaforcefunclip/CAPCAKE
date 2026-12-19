@@ -123,14 +123,9 @@ class FrameStepReader(
                         }
                     }
                 }
-                // Prepare one following frame while the UI holds the current frame.
-                // The next request can consume it from the PTS cache immediately.
-                val hasPendingRequest = synchronized(lock) { pending != null }
-                if (decoded != null && !lastRequestWasReverse && !hasPendingRequest &&
-                    request.generation == generation.get() && !isClosed()
-                ) {
-                    prefetchOneOutput(request.generation)
-                }
+                // Do not synchronously convert speculative frames here.
+                // The next user target is queued by the UI immediately after presentation;
+                // doing CPU YUV->ARGB work ahead of it blocks that target on this single worker.
             }
         } finally {
             val restart = synchronized(lock) {
@@ -470,6 +465,7 @@ class FrameStepReader(
                             ptsUs >= targetUs - (frameDurationUs / 2L)))
                     )
                     if (shouldConvert) {
+                        val conversionStartedAt = SystemClock.elapsedRealtime()
                         val image = runCatching { activeCodec.getOutputImage(outputIndex) }.getOrNull()
                         if (image != null) {
                             if (!firstOutputImageLogged) {
@@ -495,6 +491,7 @@ class FrameStepReader(
                         if (image != null && bitmap == null) {
                             Log.w(TAG, "FRAME_STEP_IMAGE_REJECTED ptsUs=${info.presentationTimeUs} imageFormat=${image.format} width=${image.width} height=${image.height} planes=${image.planes.size}")
                         }
+                        Log.d(TAG, "FRAME_STEP_CONVERT_COST ptsUs=$ptsUs durationMs=${SystemClock.elapsedRealtime() - conversionStartedAt} size=${bitmap?.width ?: 0}x${bitmap?.height ?: 0}")
                     }
                     activeCodec.releaseOutputBuffer(outputIndex, false)
                     lastOutputPtsUs = ptsUs
@@ -503,7 +500,11 @@ class FrameStepReader(
 
                     if (bitmap != null) {
                         putCachedFrame(ptsUs, bitmap)
-                        if (candidateDistance < closestDistanceUs) {
+                        // Reverse targets must never resolve to a frame newer than
+                        // the requested source PTS. Keep the nearest eligible frame
+                        // while decoding forward from the preceding sync sample.
+                        val eligibleForTarget = reverseCacheAnchorUs == null || ptsUs <= targetUs
+                        if (eligibleForTarget && candidateDistance < closestDistanceUs) {
                             closestDistanceUs = candidateDistance
                             closestFrame = DecodedFrame(ptsUs, bitmap)
                         }
