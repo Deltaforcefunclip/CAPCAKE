@@ -417,8 +417,21 @@ class FrameStepReader(
         // Cold start/resync decodes forward from the previous sync sample.
         // Allow the initial GOP to decode; keep the warm sequential path bounded.
         val coldStart = lastDecodedPtsUs < 0L
-        val decodeTimeoutMs = if (coldStart) INITIAL_DECODE_TIMEOUT_MS else MAX_DECODE_TIMEOUT_MS
-        val maxIterations = if (coldStart) INITIAL_DECODE_ITERATIONS else MAX_DECODE_ITERATIONS
+        // Reverse cache misses must decode forward from a preceding sync sample.
+        // A 2.5s cold-start budget was too short on long GOPs at 1080p: the
+        // dedicated reverse decoder timed out before reaching its first target.
+        // Give reverse GOP reconstruction a bounded but realistic window.
+        val reverseRefill = reverseCacheAnchorUs != null
+        val decodeTimeoutMs = when {
+            coldStart && reverseRefill -> REVERSE_GOP_DECODE_TIMEOUT_MS
+            coldStart -> INITIAL_DECODE_TIMEOUT_MS
+            else -> MAX_DECODE_TIMEOUT_MS
+        }
+        val maxIterations = when {
+            coldStart && reverseRefill -> REVERSE_GOP_DECODE_ITERATIONS
+            coldStart -> INITIAL_DECODE_ITERATIONS
+            else -> MAX_DECODE_ITERATIONS
+        }
 
         while (!outputEos && iterations++ < maxIterations &&
             SystemClock.elapsedRealtime() - startedAt < decodeTimeoutMs
@@ -772,6 +785,8 @@ class FrameStepReader(
         private const val CODEC_DEQUEUE_TIMEOUT_US = 10_000L
         private const val INITIAL_DECODE_ITERATIONS = 600
         private const val INITIAL_DECODE_TIMEOUT_MS = 2_500L
+        private const val REVERSE_GOP_DECODE_TIMEOUT_MS = 8_000L
+        private const val REVERSE_GOP_DECODE_ITERATIONS = 2_400
         private const val MAX_DECODE_ITERATIONS = 100
         private const val MAX_DECODE_TIMEOUT_MS = 350L
         private const val NEAREST_FRAME_TOLERANCE_US = 100_000L
