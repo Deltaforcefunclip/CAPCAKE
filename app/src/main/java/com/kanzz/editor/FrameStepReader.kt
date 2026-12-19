@@ -72,6 +72,9 @@ class FrameStepReader(
     private var inputEos = false
     private var outputEos = false
     private var lastDecodedPtsUs = -1L
+    // Direction is based on consecutive user targets, never decoder/prefetch progress.
+    private var lastRequestedTargetUs = -1L
+    private var lastRequestWasReverse = false
     private var frameDurationUs = 33_333L
     private var activeMime: String? = null
 
@@ -120,7 +123,10 @@ class FrameStepReader(
                 }
                 // Prepare one following frame while the UI holds the current frame.
                 // The next request can consume it from the PTS cache immediately.
-                if (decoded != null && request.generation == generation.get() && !isClosed()) {
+                val hasPendingRequest = synchronized(lock) { pending != null }
+                if (decoded != null && !lastRequestWasReverse && !hasPendingRequest &&
+                    request.generation == generation.get() && !isClosed()
+                ) {
                     prefetchOneOutput(request.generation)
                 }
             }
@@ -137,11 +143,18 @@ class FrameStepReader(
     }
 
     private fun decodeTarget(request: Request): DecodedFrame? {
-        if (forceReopenOnNextRequest || activeSource != request.sourceUri || codec == null || extractor == null) {
-            Log.d(TAG, "Reopening decoder: reset=$forceReopenOnNextRequest sourceChanged=${activeSource != request.sourceUri}")
+        val sameSource = activeSource == request.sourceUri
+        val reverseRequest = sameSource && lastRequestedTargetUs >= 0L &&
+            request.timeUs < lastRequestedTargetUs
+        lastRequestWasReverse = reverseRequest
+        lastRequestedTargetUs = request.timeUs
+        var reverseCacheWarmup = false
+
+        if (forceReopenOnNextRequest || !sameSource || codec == null || extractor == null) {
+            Log.d(TAG, "Reopening decoder: reset=$forceReopenOnNextRequest sourceChanged=${!sameSource}")
             if (!openDecoder(request.sourceUri, request.timeUs)) return null
             forceReopenOnNextRequest = false
-            needsResync = false // Decoder baru sudah dimulai dari sync sample target.
+            needsResync = false
         } else if (needsResync) {
             if (!resyncDecoder(request.timeUs)) {
                 Log.w(TAG, "Resync failed; rebuilding decoder at targetUs=${request.timeUs}")
@@ -150,16 +163,22 @@ class FrameStepReader(
             needsResync = false
         }
 
-        // Reverse requests are served from the rolling cache without touching
-        // MediaExtractor. A miss requires one deliberate GOP seek/restart.
-        if (request.timeUs <= lastDecodedPtsUs) {
+        if (reverseRequest) {
+            // Reverse uses only frames at/before the requested PTS. On a miss,
+            // rebuild from the preceding sync sample and retain the decoded GOP
+            // so subsequent reverse steps can be served from memory.
+            findCachedFrame(request.timeUs)?.let { return it }
+            if (!openDecoder(request.sourceUri, request.timeUs)) return null
+            reverseCacheWarmup = true
+        } else if (request.timeUs <= lastDecodedPtsUs) {
+            // The forward prefetcher may already have advanced the decoder past
+            // the next target. Reuse the matching future cache frame if present;
+            // otherwise reposition instead of misclassifying this as reverse.
             findCachedFrame(request.timeUs)?.let { return it }
             if (!openDecoder(request.sourceUri, request.timeUs)) return null
         }
 
-        // A forward request on the warm path only dequeues the next decoded
-        // output. There is deliberately no seekTo() or flush() here.
-        return decodeForwardUntil(request.timeUs, request.generation)
+        return decodeForwardUntil(request.timeUs, request.generation, reverseCacheWarmup)
     }
 
     /**
@@ -302,7 +321,7 @@ class FrameStepReader(
         }
     }
 
-    private fun decodeForwardUntil(targetUs: Long, requestGeneration: Long): DecodedFrame? {
+    private fun decodeForwardUntil(targetUs: Long, requestGeneration: Long, cacheAllFrames: Boolean = false): DecodedFrame? {
         val activeCodec = codec ?: return null
         val activeExtractor = extractor ?: return null
         val info = MediaCodec.BufferInfo()
@@ -358,9 +377,9 @@ class FrameStepReader(
                     // expensive and can exhaust the cold-start window. Only materialize
                     // frames close enough to be a valid target/nearest-frame candidate.
                     val candidateDistance = abs(ptsUs - targetUs)
-                    val shouldConvert = info.size > 0 &&
-                        (candidateDistance <= NEAREST_FRAME_TOLERANCE_US ||
-                            ptsUs >= targetUs - (frameDurationUs / 2L))
+                    val shouldConvert = info.size > 0 && (cacheAllFrames ||
+                        candidateDistance <= NEAREST_FRAME_TOLERANCE_US ||
+                        ptsUs >= targetUs - (frameDurationUs / 2L))
                     if (shouldConvert) {
                         val image = runCatching { activeCodec.getOutputImage(outputIndex) }.getOrNull()
                         if (image != null) {
@@ -605,6 +624,8 @@ class FrameStepReader(
         inputEos = false
         outputEos = false
         lastDecodedPtsUs = -1L
+        lastRequestedTargetUs = -1L
+        lastRequestWasReverse = false
     }
 
     override fun close() {
