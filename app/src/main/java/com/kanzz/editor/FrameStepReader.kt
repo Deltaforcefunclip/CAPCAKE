@@ -162,9 +162,16 @@ class FrameStepReader(
             forceReopenOnNextRequest = false
             needsResync = false
         } else if (needsResync) {
-            if (!resyncDecoder(request.timeUs)) {
+            if (reverseRequest) {
+                // Reverse path performs its own single seek+flush below when it
+                // rewinds to the preceding sync sample. Resyncing here as well
+                // would flush the codec twice before the first reverse decode.
+                // That double-flush was causing the initial reverse request to
+                // time out without delivering a frame.
+                Log.d(TAG, "FRAME_STEP_REVERSE_RESYNC_DEFERRED targetUs=${request.timeUs}")
+            } else if (!resyncDecoder(request.timeUs)) {
                 Log.w(TAG, "Resync failed; rebuilding decoder at targetUs=${request.timeUs}")
-                if (!openDecoder(request.sourceUri, request.timeUs, preserveCache = reverseRequest)) return null
+                if (!openDecoder(request.sourceUri, request.timeUs, preserveCache = false)) return null
                 decoderOpenedForRequest = true
             }
             needsResync = false
