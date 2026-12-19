@@ -33,7 +33,8 @@ import kotlin.math.min
  */
 class FrameStepReader(
     context: Context,
-    cacheBytes: Int = 160 * 1024 * 1024
+    cacheBytes: Int = 160 * 1024 * 1024,
+    diagnostic: ((String) -> Unit)? = null
 ) : AutoCloseable {
     private data class Request(
         val sourceUri: String,
@@ -57,11 +58,17 @@ class FrameStepReader(
     private data class DecodedFrame(val ptsUs: Long, val bitmap: Bitmap)
 
     private val appContext = context.applicationContext
+    private val diagnosticSink = diagnostic
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val generation = AtomicLong(0L)
     private val sequence = AtomicLong(0L)
     @Volatile private var lastDeliveredSequence = 0L
+
+    private fun trace(message: String, warning: Boolean = false) {
+        if (warning) Log.w(TAG, message) else Log.d(TAG, message)
+        runCatching { diagnosticSink?.invoke(message) }
+    }
 
     private val maxCacheBytes = cacheBytes.coerceAtLeast(8 * 1024 * 1024)
     // Raw YUV 4:2:0 uses about 1.5 bytes/pixel versus 4 bytes/pixel ARGB.
@@ -137,7 +144,7 @@ class FrameStepReader(
                     decodeTarget(request)
                 } else null
                 if (request.direction < 0) {
-                    Log.d(TAG, "FRAME_STEP_REVERSE_REQUEST_DONE targetUs=${request.timeUs} actualPtsUs=${decoded?.ptsUs ?: -1L} elapsedMs=${SystemClock.elapsedRealtime() - decodeStartedAt} backfillActive=$reverseBackfillActive")
+                    trace("FRAME_STEP_REVERSE_REQUEST_DONE targetUs=${request.timeUs} actualPtsUs=${decoded?.ptsUs ?: -1L} elapsedMs=${SystemClock.elapsedRealtime() - decodeStartedAt} backfillActive=$reverseBackfillActive")
                 }
 
                 if (request.generation == generation.get() && !isClosed()) {
@@ -180,6 +187,7 @@ class FrameStepReader(
         if (!reverseBackfillActive || request.direction >= 0) return null
         val startedAt = SystemClock.elapsedRealtime()
         val timeoutMs = REVERSE_GOP_DECODE_TIMEOUT_MS
+        trace("FRAME_STEP_REVERSE_BACKFILL_WAIT_START targetUs=${request.timeUs} timeoutMs=$timeoutMs anchorUs=$reverseBackfillAnchorUs lastCachedPtsUs=$lastReverseBackfillCachedPtsUs")
         val toleranceUs = max((frameDurationUs * 3L) / 2L + 2_000L, 2_000L)
         while (reverseBackfillActive &&
             request.generation == generation.get() &&
@@ -195,13 +203,13 @@ class FrameStepReader(
             if (candidateExists) {
                 val frame = findCachedFrame(request.timeUs, reverse = true)
                 if (frame != null) {
-                    Log.w(TAG, "FRAME_STEP_REVERSE_BACKFILL_HANDOFF targetUs=${request.timeUs} actualPtsUs=${frame.ptsUs} elapsedMs=${SystemClock.elapsedRealtime() - startedAt}")
+                    trace("FRAME_STEP_REVERSE_BACKFILL_HANDOFF targetUs=${request.timeUs} actualPtsUs=${frame.ptsUs} elapsedMs=${SystemClock.elapsedRealtime() - startedAt}", warning = true)
                     return frame
                 }
             }
             if (!performReverseBackfillStep()) break
         }
-        Log.w(TAG, "FRAME_STEP_REVERSE_BACKFILL_HANDOFF_MISS targetUs=${request.timeUs} active=$reverseBackfillActive elapsedMs=${SystemClock.elapsedRealtime() - startedAt}")
+        trace("FRAME_STEP_REVERSE_BACKFILL_HANDOFF_MISS targetUs=${request.timeUs} active=$reverseBackfillActive elapsedMs=${SystemClock.elapsedRealtime() - startedAt}", warning = true)
         return null
     }
 
@@ -256,11 +264,11 @@ class FrameStepReader(
             val missRange = synchronized(frameCache) {
                 "${frameCache.keys.minOrNull() ?: -1L}..${frameCache.keys.maxOrNull() ?: -1L}"
             }
-            Log.w(TAG, "FRAME_STEP_REVERSE_CACHE_MISS_HANDOFF targetUs=${request.timeUs} range=$missRange backfillActive=$reverseBackfillActive backfillAnchorUs=$reverseBackfillAnchorUs lastBackfillPtsUs=$lastReverseBackfillCachedPtsUs")
+            trace("FRAME_STEP_REVERSE_CACHE_MISS_HANDOFF targetUs=${request.timeUs} range=$missRange backfillActive=$reverseBackfillActive backfillAnchorUs=$reverseBackfillAnchorUs lastBackfillPtsUs=$lastReverseBackfillCachedPtsUs", warning = true)
             // A cache miss takes ownership of the decoder; abandon any idle
             // backfill state before seeking to the newly requested GOP.
             if (reverseBackfillActive) {
-                Log.w(TAG, "FRAME_STEP_REVERSE_BACKFILL_ABORT reason=reverse-cache-miss targetUs=${request.timeUs} anchorUs=$reverseBackfillAnchorUs lastCachedPtsUs=$lastReverseBackfillCachedPtsUs")
+                trace("FRAME_STEP_REVERSE_BACKFILL_ABORT reason=reverse-cache-miss targetUs=${request.timeUs} anchorUs=$reverseBackfillAnchorUs lastCachedPtsUs=$lastReverseBackfillCachedPtsUs", warning = true)
             }
             reverseBackfillActive = false
             // A reverse miss means the requested PTS is older than the cached
@@ -673,7 +681,7 @@ class FrameStepReader(
         if (oldestPts <= 0L || targetUs < oldestPts) return
         val runwayUs = targetUs - oldestPts
         if (runwayUs > REVERSE_BACKFILL_TRIGGER_US) return
-        Log.d(TAG, "FRAME_STEP_REVERSE_BACKFILL_CONSIDER targetUs=$targetUs oldestUs=$oldestPts runwayUs=$runwayUs triggerUs=$REVERSE_BACKFILL_TRIGGER_US")
+        trace("FRAME_STEP_REVERSE_BACKFILL_CONSIDER targetUs=$targetUs oldestUs=$oldestPts runwayUs=$runwayUs triggerUs=$REVERSE_BACKFILL_TRIGGER_US")
         try {
             val activeExtractor = extractor ?: return
             val activeCodec = codec ?: return
@@ -686,7 +694,7 @@ class FrameStepReader(
             reverseBackfillAnchorUs = oldestPts
             lastReverseBackfillCachedPtsUs = -1L
             reverseBackfillActive = true
-            Log.d(TAG, "FRAME_STEP_REVERSE_BACKFILL_START targetUs=" + targetUs + " oldestUs=" + oldestPts + " runwayUs=" + runwayUs)
+            trace("FRAME_STEP_REVERSE_BACKFILL_START targetUs=" + targetUs + " oldestUs=" + oldestPts + " runwayUs=" + runwayUs)
         } catch (error: Throwable) {
             reverseBackfillActive = false
             Log.w(TAG, "FRAME_STEP_REVERSE_BACKFILL_START_FAILED", error)
@@ -727,7 +735,7 @@ class FrameStepReader(
                     if (ptsUs >= reverseBackfillAnchorUs) {
                         activeCodec.releaseOutputBuffer(outputIndex, false)
                         reverseBackfillActive = false
-                        Log.d(TAG, "FRAME_STEP_REVERSE_BACKFILL_READY anchorUs=" + reverseBackfillAnchorUs + " reachedPtsUs=" + ptsUs)
+                        trace("FRAME_STEP_REVERSE_BACKFILL_READY anchorUs=" + reverseBackfillAnchorUs + " reachedPtsUs=" + ptsUs)
                         return false
                     }
                     val cadenceDue = lastReverseBackfillCachedPtsUs < 0L ||
