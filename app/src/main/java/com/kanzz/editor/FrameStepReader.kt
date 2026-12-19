@@ -206,26 +206,40 @@ class FrameStepReader(
         protectedReverseTargetUs = request.timeUs
         protectedReverseIntervalUs = expectedIntervalUs
         trace("FRAME_STEP_REVERSE_BACKFILL_WAIT_START targetUs=${request.timeUs} timeoutMs=$timeoutMs anchorUs=$reverseBackfillAnchorUs lastCachedPtsUs=$lastReverseBackfillCachedPtsUs")
+        fun findRequestedFrame(): DecodedFrame? {
+            val candidateExists = synchronized(frameCache) {
+                frameCache.keys.any { pts ->
+                    pts <= request.timeUs + REVERSE_PTS_ROUNDING_TOLERANCE_US &&
+                        abs(pts - request.timeUs) <= toleranceUs
+                }
+            }
+            return if (candidateExists) findCachedFrame(request.timeUs, reverse = true) else null
+        }
         try {
-            while (reverseBackfillActive &&
-                request.generation == generation.get() &&
+            // Check the cache before and after every backfill step. In particular,
+            // the step that reaches the anchor also marks backfill inactive; the old
+            // loop exited immediately and skipped the final cache lookup. That sent
+            // an already-decoded target through a costly GOP rewind (multi-second stall).
+            while (request.generation == generation.get() &&
                 !isClosed() &&
                 SystemClock.elapsedRealtime() - startedAt < timeoutMs
             ) {
-                val candidateExists = synchronized(frameCache) {
-                    frameCache.keys.any { pts ->
-                        pts <= request.timeUs + REVERSE_PTS_ROUNDING_TOLERANCE_US &&
-                            abs(pts - request.timeUs) <= toleranceUs
-                    }
+                findRequestedFrame()?.let { frame ->
+                    trace("FRAME_STEP_REVERSE_BACKFILL_HANDOFF targetUs=${request.timeUs} actualPtsUs=${frame.ptsUs} elapsedMs=${SystemClock.elapsedRealtime() - startedAt}", warning = true)
+                    return frame
                 }
-                if (candidateExists) {
-                    val frame = findCachedFrame(request.timeUs, reverse = true)
-                    if (frame != null) {
-                        trace("FRAME_STEP_REVERSE_BACKFILL_HANDOFF targetUs=${request.timeUs} actualPtsUs=${frame.ptsUs} elapsedMs=${SystemClock.elapsedRealtime() - startedAt}", warning = true)
-                        return frame
-                    }
+                if (!reverseBackfillActive) break
+                if (!performReverseBackfillStep()) {
+                    // performReverseBackfillStep may finish the GOP and clear the
+                    // active flag while also caching the last eligible output.
+                    break
                 }
-                if (!performReverseBackfillStep()) break
+            }
+            // Mandatory final lookup after backfill becomes inactive/EOS or reaches
+            // its anchor. Never rebuild the GOP until this cache lookup has failed.
+            findRequestedFrame()?.let { frame ->
+                trace("FRAME_STEP_REVERSE_BACKFILL_HANDOFF_AFTER_COMPLETE targetUs=${request.timeUs} actualPtsUs=${frame.ptsUs} elapsedMs=${SystemClock.elapsedRealtime() - startedAt}", warning = true)
+                return frame
             }
             trace("FRAME_STEP_REVERSE_BACKFILL_HANDOFF_MISS targetUs=${request.timeUs} active=$reverseBackfillActive elapsedMs=${SystemClock.elapsedRealtime() - startedAt}", warning = true)
             return null
