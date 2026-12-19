@@ -167,14 +167,14 @@ class FrameStepReader(
             // Reverse uses only frames at/before the requested PTS. On a miss,
             // rebuild from the preceding sync sample and retain the decoded GOP
             // so subsequent reverse steps can be served from memory.
-            findCachedFrame(request.timeUs)?.let { return it }
+            findCachedFrame(request.timeUs, reverse = true)?.let { return it }
             if (!openDecoder(request.sourceUri, request.timeUs)) return null
             reverseCacheWarmup = true
         } else if (request.timeUs <= lastDecodedPtsUs) {
             // The forward prefetcher may already have advanced the decoder past
             // the next target. Reuse the matching future cache frame if present;
             // otherwise reposition instead of misclassifying this as reverse.
-            findCachedFrame(request.timeUs)?.let { return it }
+            findCachedFrame(request.timeUs, reverse = false)?.let { return it }
             if (!openDecoder(request.sourceUri, request.timeUs)) return null
         }
 
@@ -207,17 +207,16 @@ class FrameStepReader(
         }
     }
 
-    private fun findCachedFrame(targetUs: Long): DecodedFrame? {
+    private fun findCachedFrame(targetUs: Long, reverse: Boolean): DecodedFrame? {
         if (frameCache.isEmpty()) return null
         var best: DecodedFrame? = null
         var bestDistance = Long.MAX_VALUE
         // Never return a frame from the wrong side of the requested timestamp.
         // Otherwise reverse stepping can repeatedly select the same "nearby"
         // future frame (e.g. request 4500ms -> return 4533ms forever).
-        val reverseRequest = targetUs < lastDecodedPtsUs
         for ((pts, bitmap) in frameCache) {
-            if (reverseRequest && pts > targetUs) continue
-            if (!reverseRequest && pts < targetUs) continue
+            if (reverse && pts > targetUs) continue
+            if (!reverse && pts < targetUs) continue
             val distance = abs(pts - targetUs)
             if (distance < bestDistance) {
                 bestDistance = distance
