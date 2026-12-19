@@ -5477,12 +5477,14 @@ class MainActivity : AppCompatActivity() {
         val timelineOffsetMs = (positionMs - clip.timelineStartMs).coerceAtLeast(0L)
         val sourceOffsetMs = (timelineOffsetMs * speed).roundToLong()
             .coerceIn(0L, (clip.durationMs - 1L).coerceAtLeast(0L))
+        // Target hanya titik pencarian; FrameStepReader mengembalikan PTS aktual
+        // dari frame yang benar-benar tersedia (termasuk sumber variable-frame-rate).
         val sourceFrameIndex = ((clip.sourceStartMs + sourceOffsetMs) * fps / 1000.0)
             .roundToLong().coerceAtLeast(0L)
         val sourceFrameTimeMs = (sourceFrameIndex * 1000.0 / fps).roundToLong()
         scrubPreviewRequestId++
         frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 96 * 1024 * 1024)
-        frameStepReader?.request(clip.sourceUri, sourceFrameTimeMs) { bitmap ->
+        frameStepReader?.request(clip.sourceUri, sourceFrameTimeMs) { bitmap, actualPtsUs ->
             if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return@request
             if (bitmap == null) {
                 frameStepPreviewActive = false
@@ -5492,16 +5494,16 @@ class MainActivity : AppCompatActivity() {
                 )
                 return@request
             }
-            // Frame-step berjalan pada cadence sumber penuh (target 30 FPS
-            // untuk video 30 FPS), disesuaikan dengan kecepatan klip.
-            val frameIntervalMs = ((1_000.0 / fps) / speed)
+            // Pertahankan tampilan sekitar 30 frame/detik: sumber 60 fps
+            // menampilkan setiap frame kedua (33 ms), sumber 30 fps tiap frame.
+            val frameIntervalMs = (maxOf(33.0, 1_000.0 / fps) / speed)
                 .roundToLong().coerceAtLeast(1L)
             val now = SystemClock.uptimeMillis()
             val elapsed = if (frameStepLastPresentedAtMs == 0L) frameIntervalMs
                 else (now - frameStepLastPresentedAtMs).coerceAtLeast(0L)
             val waitMs = (frameIntervalMs - elapsed).coerceAtLeast(0L)
             recordPlaybackDiagnostic(
-                "FRAME_STEP_PREFETCH_READY clip=${clip.id.take(8)} source=${sourceFrameTimeMs}ms " +
+                "FRAME_STEP_PREFETCH_READY clip=${clip.id.take(8)} requested=${sourceFrameTimeMs}ms actualPts=${actualPtsUs}us " +
                     "fps=$fps interval=${frameIntervalMs}ms wait=${waitMs}ms"
             )
             val presentFrame = Runnable {
@@ -5512,10 +5514,13 @@ class MainActivity : AppCompatActivity() {
                 frameStepLastPresentedAtMs = SystemClock.uptimeMillis()
                 recordPlaybackDiagnostic(
                     "FRAME_STEP_SOURCE_FRAME_READY clip=${clip.id.take(8)} " +
-                        "source=${sourceFrameTimeMs}ms fps=$fps size=${bitmap.width}x${bitmap.height}"
+                        "sourcePts=${actualPtsUs}us fps=$fps size=${bitmap.width}x${bitmap.height}"
                 )
-                commitFrameStepPosition(positionMs)
-                // Mulai decode frame berikutnya sekarang; hanya satu request cadangan.
+                val actualSourceMs = if (actualPtsUs >= 0L) actualPtsUs / 1_000L else sourceFrameTimeMs
+                val actualTimelineMs = clip.timelineStartMs +
+                    ((actualSourceMs - clip.sourceStartMs).coerceAtLeast(0L) / speed).roundToLong()
+                commitFrameStepPosition(actualTimelineMs.coerceIn(clip.timelineStartMs, clip.timelineEndMs))
+                // Frame berikutnya sudah diprefetch oleh FrameStepReader saat jeda tampilan.
                 advanceFrameStep(sessionId, direction)
             }
             if (waitMs > 0L) handler.postDelayed(presentFrame, waitMs)
