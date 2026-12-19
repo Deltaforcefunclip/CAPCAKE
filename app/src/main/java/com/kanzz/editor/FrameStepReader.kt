@@ -459,8 +459,15 @@ class FrameStepReader(
                         if (due) lastReverseCachedPtsUs = ptsUs
                         due
                     } else false
+                    // During reverse GOP refill, cadence sampling is only for the
+                    // rolling cache. Never let that sampling skip the one frame closest
+                    // to the requested target: otherwise the first output at/after the
+                    // target can terminate the decode with closestFrame still null.
+                    val reverseTargetCandidate = reverseCacheAnchorUs != null &&
+                        ptsUs <= targetUs &&
+                        candidateDistance <= NEAREST_FRAME_TOLERANCE_US
                     val shouldConvert = info.size > 0 && (
-                        (cacheAllFrames && reverseCadenceFrame) ||
+                        (cacheAllFrames && (reverseCadenceFrame || reverseTargetCandidate)) ||
                         (!cacheAllFrames && (candidateDistance <= NEAREST_FRAME_TOLERANCE_US ||
                             ptsUs >= targetUs - (frameDurationUs / 2L)))
                     )
