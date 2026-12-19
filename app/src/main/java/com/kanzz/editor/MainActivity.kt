@@ -5316,11 +5316,11 @@ class MainActivity : AppCompatActivity() {
 
             val activeReader = if (direction < 0) {
                 reverseFrameStepReader = reverseFrameStepReader
-                    ?: FrameStepReader(this, cacheBytes = cacheBudgetPerDirection)
+                    ?: FrameStepReader(this, cacheBytes = cacheBudgetPerDirection, diagnostic = { message -> recordPlaybackDiagnostic(message) })
                 reverseFrameStepReader
             } else {
                 frameStepReader = frameStepReader
-                    ?: FrameStepReader(this, cacheBytes = cacheBudgetPerDirection)
+                    ?: FrameStepReader(this, cacheBytes = cacheBudgetPerDirection, diagnostic = { message -> recordPlaybackDiagnostic(message) })
                 frameStepReader
             }
             activeReader?.cancelPending()
@@ -5541,11 +5541,11 @@ class MainActivity : AppCompatActivity() {
         val sourceFrameTimeMs = (sourceFrameIndex * 1000.0 / fps).roundToLong()
         scrubPreviewRequestId++
         val activeReader = if (direction < 0) {
-            reverseFrameStepReader ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024).also {
+            reverseFrameStepReader ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024, diagnostic = { message -> recordPlaybackDiagnostic(message) }).also {
                 reverseFrameStepReader = it
             }
         } else {
-            frameStepReader ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024).also {
+            frameStepReader ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024, diagnostic = { message -> recordPlaybackDiagnostic(message) }).also {
                 frameStepReader = it
             }
         }
