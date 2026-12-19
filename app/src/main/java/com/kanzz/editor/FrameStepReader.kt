@@ -166,6 +166,7 @@ class FrameStepReader(
         val sameSource = activeSource == request.sourceUri
         // Explicit hold direction also classifies the first request of a reverse session.
         val reverseRequest = request.direction < 0
+        if (!reverseRequest) reverseBackfillActive = false
         lastRequestWasReverse = reverseRequest
         lastRequestedTargetUs = request.timeUs
         var reverseCacheWarmup = false
@@ -201,6 +202,9 @@ class FrameStepReader(
                 maybeStartReverseBackfill(request.timeUs)
                 return it
             }
+            // A cache miss takes ownership of the decoder; abandon any idle
+            // backfill state before seeking to the newly requested GOP.
+            reverseBackfillActive = false
             // A reverse miss means the requested PTS is older than the cached
             // window. Keeping newer cached frames while appending an older GOP
             // causes FIFO eviction to discard the very frames reverse needs.
