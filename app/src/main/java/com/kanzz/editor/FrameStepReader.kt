@@ -151,16 +151,19 @@ class FrameStepReader(
         lastRequestWasReverse = reverseRequest
         lastRequestedTargetUs = request.timeUs
         var reverseCacheWarmup = false
+        var decoderOpenedForRequest = false
 
         if (forceReopenOnNextRequest || !sameSource || codec == null || extractor == null) {
             Log.d(TAG, "Reopening decoder: reset=$forceReopenOnNextRequest sourceChanged=${!sameSource}")
             if (!openDecoder(request.sourceUri, request.timeUs)) return null
+            decoderOpenedForRequest = true
             forceReopenOnNextRequest = false
             needsResync = false
         } else if (needsResync) {
             if (!resyncDecoder(request.timeUs)) {
                 Log.w(TAG, "Resync failed; rebuilding decoder at targetUs=${request.timeUs}")
-                if (!openDecoder(request.sourceUri, request.timeUs)) return null
+                if (!openDecoder(request.sourceUri, request.timeUs, preserveCache = reverseRequest)) return null
+                decoderOpenedForRequest = true
             }
             needsResync = false
         }
@@ -170,7 +173,9 @@ class FrameStepReader(
             // rebuild from the preceding sync sample and retain the decoded GOP
             // so subsequent reverse steps can be served from memory.
             findCachedFrame(request.timeUs, reverse = true)?.let { return it }
-            if (!openDecoder(request.sourceUri, request.timeUs, preserveCache = true)) return null
+            if (!decoderOpenedForRequest &&
+                !openDecoder(request.sourceUri, request.timeUs, preserveCache = true)
+            ) return null
             reverseCacheWarmup = true
         } else if (request.timeUs <= lastDecodedPtsUs) {
             // The forward prefetcher may already have advanced the decoder past
