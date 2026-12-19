@@ -173,6 +173,12 @@ class FrameStepReader(
             // rebuild from the preceding sync sample and retain the decoded GOP
             // so subsequent reverse steps can be served from memory.
             findCachedFrame(request.timeUs, reverse = true)?.let { return it }
+            // A reverse miss means the requested PTS is older than the cached
+            // window. Keeping newer cached frames while appending an older GOP
+            // causes FIFO eviction to discard the very frames reverse needs.
+            // Drop only frames newer than the target, then rebuild the window
+            // around this earlier position.
+            trimCacheAfter(request.timeUs)
             if (!decoderOpenedForRequest &&
                 !openDecoder(request.sourceUri, request.timeUs, preserveCache = true)
             ) return null
@@ -214,8 +220,27 @@ class FrameStepReader(
         }
     }
 
+    private fun trimCacheAfter(targetUs: Long) {
+        synchronized(frameCache) {
+            val iterator = frameCache.entries.iterator()
+            var removed = 0
+            while (iterator.hasNext()) {
+                val entry = iterator.next()
+                if (entry.key > targetUs) {
+                    cachedBytes -= entry.value.byteCount.toLong()
+                    iterator.remove()
+                    removed++
+                }
+            }
+            Log.d(TAG, "FRAME_STEP_CACHE_TRIM_AFTER targetUs=$targetUs removed=$removed count=${frameCache.size} bytes=$cachedBytes range=${frameCache.keys.minOrNull() ?: -1L}..${frameCache.keys.maxOrNull() ?: -1L}")
+        }
+    }
+
     private fun findCachedFrame(targetUs: Long, reverse: Boolean): DecodedFrame? {
-        if (frameCache.isEmpty()) return null
+        if (frameCache.isEmpty()) {
+            Log.d(TAG, "FRAME_STEP_CACHE_MISS direction=${if (reverse) "REV" else "FWD"} targetUs=$targetUs count=0 range=empty")
+            return null
+        }
         var best: DecodedFrame? = null
         var bestDistance = Long.MAX_VALUE
         // Never return a frame from the wrong side of the requested timestamp.
