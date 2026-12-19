@@ -40,6 +40,7 @@ class FrameStepReader(
         val timeUs: Long,
         val generation: Long,
         val sequence: Long,
+        val direction: Int,
         val callback: (Bitmap?, Long) -> Unit
     )
 
@@ -78,7 +79,7 @@ class FrameStepReader(
     private var frameDurationUs = 33_333L
     private var activeMime: String? = null
 
-    fun request(sourceUri: String, timeMs: Long, callback: (Bitmap?, Long) -> Unit) {
+    fun request(sourceUri: String, timeMs: Long, direction: Int = 1, callback: (Bitmap?, Long) -> Unit) {
         val requestGeneration = generation.get()
         val requestSequence = sequence.incrementAndGet()
         val request = Request(
@@ -86,6 +87,7 @@ class FrameStepReader(
             timeUs = timeMs.coerceAtLeast(0L) * 1_000L,
             generation = requestGeneration,
             sequence = requestSequence,
+            direction = if (direction < 0) -1 else 1,
             callback = callback
         )
         synchronized(lock) {
@@ -144,8 +146,8 @@ class FrameStepReader(
 
     private fun decodeTarget(request: Request): DecodedFrame? {
         val sameSource = activeSource == request.sourceUri
-        val reverseRequest = sameSource && lastRequestedTargetUs >= 0L &&
-            request.timeUs < lastRequestedTargetUs
+        // Explicit hold direction also classifies the first request of a reverse session.
+        val reverseRequest = request.direction < 0
         lastRequestWasReverse = reverseRequest
         lastRequestedTargetUs = request.timeUs
         var reverseCacheWarmup = false
@@ -168,7 +170,7 @@ class FrameStepReader(
             // rebuild from the preceding sync sample and retain the decoded GOP
             // so subsequent reverse steps can be served from memory.
             findCachedFrame(request.timeUs, reverse = true)?.let { return it }
-            if (!openDecoder(request.sourceUri, request.timeUs)) return null
+            if (!openDecoder(request.sourceUri, request.timeUs, preserveCache = true)) return null
             reverseCacheWarmup = true
         } else if (request.timeUs <= lastDecodedPtsUs) {
             // The forward prefetcher may already have advanced the decoder past
@@ -224,10 +226,18 @@ class FrameStepReader(
             }
         }
         val tolerance = max(frameDurationUs / 2L, 2_000L)
-        return if (bestDistance <= tolerance) best else null
+        val hit = bestDistance <= tolerance
+        val rangeStart = frameCache.keys.minOrNull() ?: -1L
+        val rangeEnd = frameCache.keys.maxOrNull() ?: -1L
+        Log.d(TAG, "FRAME_STEP_CACHE_" + (if (hit) "HIT" else "MISS") +
+            " direction=" + (if (reverse) "REV" else "FWD") +
+            " targetUs=" + targetUs + " nearestUs=" + (best?.ptsUs ?: -1L) +
+            " deltaUs=" + bestDistance + " count=" + frameCache.size +
+            " range=" + rangeStart + ".." + rangeEnd)
+        return if (hit) best else null
     }
 
-    private fun openDecoder(source: String, targetUs: Long): Boolean {
+    private fun openDecoder(source: String, targetUs: Long, preserveCache: Boolean = false): Boolean {
         releaseDecoder()
         return try {
             val newExtractor = MediaExtractor()
@@ -308,10 +318,13 @@ class FrameStepReader(
             inputEos = false
             outputEos = false
             lastDecodedPtsUs = -1L
-            synchronized(frameCache) {
-                frameCache.clear()
-                cachedBytes = 0L
+            if (!preserveCache) {
+                synchronized(frameCache) {
+                    frameCache.clear()
+                    cachedBytes = 0L
+                }
             }
+            Log.d(TAG, "FRAME_STEP_DECODER_OPEN targetUs=" + targetUs + " preserveCache=" + preserveCache + " cache=" + frameCache.size)
             true
         } catch (error: Throwable) {
             Log.w(TAG, "Frame-step source open failed", error)
