@@ -280,11 +280,13 @@ class FrameStepReader(
                 best = DecodedFrame(pts, bitmap)
             }
         }
-        // Reverse refill retains roughly 30fps even when the source is 60fps.
-        // Allow 1.5 source-frame intervals so small PTS phase/VFR drift does not
-        // turn an already-cached neighboring frame into a costly GOP rebuild.
-        // The side check above still guarantees reverse never returns a future frame.
-        val tolerance = max((frameDurationUs * 3L) / 2L, 2_000L)
+        // Reverse refill intentionally samples the cache at about 30fps.
+        // On a 60fps source, adjacent cached frames can therefore be 2-3
+        // source-frame intervals apart depending on the decoder's PTS phase.
+        // A 1.5-frame tolerance caused needless GOP rewinds whenever the nearest
+        // eligible cached frame was ~33-50ms behind the target. Widen only the
+        // distance check; the side check above still forbids future frames.
+        val tolerance = max(frameDurationUs * 3L + 2_000L, 2_000L)
         val hit = bestDistance <= tolerance
         val rangeStart = frameCache.keys.minOrNull() ?: -1L
         val rangeEnd = frameCache.keys.maxOrNull() ?: -1L
