@@ -520,7 +520,7 @@ class FrameStepReader(
                                 firstOutputImageLogged = true
                                 Log.d(TAG, "FRAME_STEP_IMAGE_INFO ptsUs=${info.presentationTimeUs} imageFormat=${image.format} width=${image.width} height=${image.height} planes=${image.planes.size} crop=${image.cropRect} strides=${image.planes.joinToString { "${it.rowStride}/${it.pixelStride}" }}")
                             }
-                            bitmap = try {
+                            rawFrame = try {
                                 imageToRaw(image)
                             } catch (error: Throwable) {
                                 Log.w(TAG, "FRAME_STEP_IMAGE_CONVERSION_EXCEPTION ptsUs=${info.presentationTimeUs} imageFormat=${image.format}", error)
@@ -536,7 +536,7 @@ class FrameStepReader(
                             } ?: -1
                             Log.w(TAG, "FRAME_STEP_OUTPUT_IMAGE_NULL ptsUs=${info.presentationTimeUs} size=${info.size} colorFormat=$colorFormat format=$outputFormat")
                         }
-                        if (image != null && bitmap == null) {
+                        if (image != null && rawFrame == null) {
                             Log.w(TAG, "FRAME_STEP_IMAGE_REJECTED ptsUs=${info.presentationTimeUs} imageFormat=${image.format} width=${image.width} height=${image.height} planes=${image.planes.size}")
                         }
                         Log.d(TAG, "FRAME_STEP_RAW_COPY_COST ptsUs=$ptsUs durationMs=${SystemClock.elapsedRealtime() - conversionStartedAt} bytes=${rawFrame?.byteCount ?: 0L}")
@@ -651,7 +651,7 @@ class FrameStepReader(
                 val iterator = frameCache.entries.iterator()
                 if (!iterator.hasNext()) break
                 val oldest = iterator.next()
-                cachedBytes -= oldest.value.byteCount.toLong()
+                cachedBytes -= oldest.value.byteCount
                 iterator.remove()
             }
         }
