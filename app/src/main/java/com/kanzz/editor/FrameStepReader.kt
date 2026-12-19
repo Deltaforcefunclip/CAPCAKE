@@ -33,7 +33,7 @@ import kotlin.math.min
  */
 class FrameStepReader(
     context: Context,
-    cacheBytes: Int = 96 * 1024 * 1024
+    cacheBytes: Int = 128 * 1024 * 1024
 ) : AutoCloseable {
     private data class Request(
         val sourceUri: String,
@@ -57,7 +57,7 @@ class FrameStepReader(
     private val maxCacheBytes = cacheBytes.coerceAtLeast(8 * 1024 * 1024)
     private val frameCache = LinkedHashMap<Long, Bitmap>(40, 0.75f, false)
     private var cachedBytes = 0L
-    private val maxCachedFrames = 30
+    private val maxCachedFrames = 36
 
     private val lock = Any()
     private var pending: Request? = null
