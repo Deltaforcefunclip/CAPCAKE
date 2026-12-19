@@ -1876,6 +1876,9 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    // FrameStepReader memakai decoder terpisah; perubahan status player
+                    // membuat posisi/cache GOP sebelumnya tidak lagi dapat dipercaya.
+                    frameStepReader?.markNeedsResync("exo-is-playing-changed:${isPlaying}")
                     recordPlaybackDiagnostic(
                         "IS_PLAYING value=$isPlaying playWhenReady=$playWhenReady state=$playbackState " +
                             "item=$currentMediaItemIndex position=${currentPosition}ms"
@@ -1893,6 +1896,7 @@ class MainActivity : AppCompatActivity() {
                     newPosition: Player.PositionInfo,
                     reason: Int
                 ) {
+                    frameStepReader?.markNeedsResync("exo-position-discontinuity:${reason}")
                     recordPlaybackDiagnostic(
                         "POSITION_JUMP reason=$reason fromItem=${oldPosition.mediaItemIndex} " +
                             "from=${oldPosition.positionMs}ms toItem=${newPosition.mediaItemIndex} " +
@@ -5263,21 +5267,33 @@ class MainActivity : AppCompatActivity() {
         var holding = false
         val longPressStart = Runnable {
             holding = true
-            frameStepPositionMs = timelineController.positionMs.coerceIn(0L, projectDurationMs())
+            // Ambil posisi timeline terbaru yang dipetakan dari ExoPlayer sebelum
+            // decoder frame-step mengambil alih preview.
+            frameStepPositionMs = runCatching { currentTimelinePosition() }
+                .getOrDefault(timelineController.positionMs)
+                .coerceIn(0L, projectDurationMs())
             frameStepLastPresentedAtMs = 0L
-            player.pause()
-            pauseAutomaticScrubProxy("frame-step-hold")
+
+            // Batalkan seluruh pekerjaan async scrub sebelumnya sebelum sesi baru.
             handler.removeCallbacks(scrubFinishRunnable)
             handler.removeCallbacks(scrubSeekRunnable)
             handler.removeCallbacks(scrubSettleRunnable)
             handler.removeCallbacks(scrubSeekWatchdogRunnable)
+            handler.removeCallbacks(scrubExactHoverRunnable)
+            handler.removeCallbacks(scrubResumeRunnable)
+            scrubPreviewRequestId++
+            scrubSeekRequestSerial++
             scrubSeekScheduled = false
             scrubSeekInFlight = false
             scrubFinishing = false
             isTimelineScrubbing = false
-            frameStepPreviewActive = true
+            frameStepPreviewActive = false
             frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 96 * 1024 * 1024)
+            frameStepReader?.cancelPending()
             frameStepReader?.resetForNewSession()
+            pauseAutomaticScrubProxy("frame-step-hold")
+            player.pause()
+            frameStepPreviewActive = true
             frameStepSessionId++
             frameStepDirection = direction
             if (dedicatedScrubProxyActive) stopDedicatedScrubProxy()
@@ -5843,6 +5859,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Mulai scrubbing dengan preview adaptif mengikuti kecepatan gerakan jari. */
     private fun beginTimelineScrubbing() {
+        // Scrub timeline mengubah posisi acuan; frame-step berikutnya wajib resync.
+        frameStepReader?.markNeedsResync("timeline-scrub-start")
         // Gesture scrub memakai satu PlayerView dan satu ExoPlayer utama.
         // Callback sesi lama dibatalkan sebelum menerima posisi baru.
         val resumeWasPending = scrubResumeAfterSettle
