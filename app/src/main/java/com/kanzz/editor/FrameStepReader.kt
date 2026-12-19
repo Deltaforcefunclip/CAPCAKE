@@ -42,6 +42,7 @@ class FrameStepReader(
         val generation: Long,
         val sequence: Long,
         val direction: Int,
+        val expectedFrameIntervalUs: Long,
         val callback: (Bitmap?, Long) -> Unit
     )
 
@@ -107,8 +108,15 @@ class FrameStepReader(
     // While a user request is waiting on reverse backfill, keep its matching
     // decoded PTS pinned so newest-first eviction cannot immediately discard it.
     private var protectedReverseTargetUs = -1L
+    private var protectedReverseIntervalUs = -1L
 
-    fun request(sourceUri: String, timeMs: Long, direction: Int = 1, callback: (Bitmap?, Long) -> Unit) {
+    fun request(
+        sourceUri: String,
+        timeMs: Long,
+        direction: Int = 1,
+        expectedFrameIntervalUs: Long = -1L,
+        callback: (Bitmap?, Long) -> Unit
+    ) {
         val requestGeneration = generation.get()
         val requestSequence = sequence.incrementAndGet()
         val request = Request(
@@ -117,6 +125,7 @@ class FrameStepReader(
             generation = requestGeneration,
             sequence = requestSequence,
             direction = if (direction < 0) -1 else 1,
+            expectedFrameIntervalUs = expectedFrameIntervalUs,
             callback = callback
         )
         synchronized(lock) {
@@ -190,8 +199,12 @@ class FrameStepReader(
         if (!reverseBackfillActive || request.direction >= 0) return null
         val startedAt = SystemClock.elapsedRealtime()
         val timeoutMs = REVERSE_GOP_DECODE_TIMEOUT_MS
-        val toleranceUs = max((frameDurationUs * 3L) / 2L + 2_000L, 2_000L)
+        val expectedIntervalUs = request.expectedFrameIntervalUs
+            .takeIf { it > 0L } ?: frameDurationUs
+        val toleranceUs = max((expectedIntervalUs * 3L) / 4L + 2_000L,
+            (frameDurationUs * 3L) / 2L + 2_000L)
         protectedReverseTargetUs = request.timeUs
+        protectedReverseIntervalUs = expectedIntervalUs
         trace("FRAME_STEP_REVERSE_BACKFILL_WAIT_START targetUs=${request.timeUs} timeoutMs=$timeoutMs anchorUs=$reverseBackfillAnchorUs lastCachedPtsUs=$lastReverseBackfillCachedPtsUs")
         try {
             while (reverseBackfillActive &&
@@ -218,6 +231,7 @@ class FrameStepReader(
             return null
         } finally {
             protectedReverseTargetUs = -1L
+            protectedReverseIntervalUs = -1L
         }
     }
 
@@ -263,10 +277,13 @@ class FrameStepReader(
             // rebuild from the preceding sync sample and retain the decoded GOP
             // so subsequent reverse steps can be served from memory.
             findCachedFrame(request.timeUs, reverse = true)?.let {
+                val intervalUs = request.expectedFrameIntervalUs
+                    .takeIf { it > 0L } ?: frameDurationUs
                 if (reverseBackfillActive) {
-                    protectedReverseTargetUs = (request.timeUs - frameDurationUs).coerceAtLeast(0L)
+                    protectedReverseTargetUs = (it.ptsUs - intervalUs).coerceAtLeast(0L)
+                    protectedReverseIntervalUs = intervalUs
                 }
-                maybeStartReverseBackfill(request.timeUs)
+                maybeStartReverseBackfill(request.timeUs, intervalUs)
                 return it
             }
             // If a cooperative backfill is already running, let it finish
@@ -691,7 +708,7 @@ class FrameStepReader(
         return null
     }
 
-    private fun maybeStartReverseBackfill(targetUs: Long) {
+    private fun maybeStartReverseBackfill(targetUs: Long, expectedIntervalUs: Long) {
         if (reverseBackfillActive || codec == null || extractor == null) return
         val oldestPts = synchronized(frameCache) { frameCache.keys.minOrNull() ?: -1L }
         if (oldestPts <= 0L || targetUs < oldestPts) return
@@ -711,7 +728,8 @@ class FrameStepReader(
             lastReverseBackfillCachedPtsUs = -1L
             // The frame just returned is already displayed; protect the next
             // reverse target before background decoding starts evicting newer PTS.
-            protectedReverseTargetUs = (targetUs - frameDurationUs).coerceAtLeast(0L)
+            protectedReverseTargetUs = (targetUs - expectedIntervalUs).coerceAtLeast(0L)
+            protectedReverseIntervalUs = expectedIntervalUs
             reverseBackfillActive = true
             trace("FRAME_STEP_REVERSE_BACKFILL_START targetUs=" + targetUs + " oldestUs=" + oldestPts + " runwayUs=" + runwayUs)
         } catch (error: Throwable) {
@@ -852,7 +870,10 @@ class FrameStepReader(
                             .asSequence()
                             .filter { pts ->
                                 pts <= target + REVERSE_PTS_ROUNDING_TOLERANCE_US &&
-                                    abs(pts - target) <= max(frameDurationUs * 3L / 2L + 2_000L, 2_000L)
+                                    abs(pts - target) <= max(
+                                        (protectedReverseIntervalUs.takeIf { it > 0L } ?: frameDurationUs) * 3L / 4L + 2_000L,
+                                        frameDurationUs * 3L / 2L + 2_000L
+                                    )
                             }
                             .minByOrNull { abs(it - target) }
                     }
