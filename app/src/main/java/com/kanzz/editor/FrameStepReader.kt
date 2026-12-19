@@ -192,14 +192,21 @@ class FrameStepReader(
         if (frameCache.isEmpty()) return null
         var best: DecodedFrame? = null
         var bestDistance = Long.MAX_VALUE
+        // Never return a frame from the wrong side of the requested timestamp.
+        // Otherwise reverse stepping can repeatedly select the same "nearby"
+        // future frame (e.g. request 4500ms -> return 4533ms forever).
+        val reverseRequest = targetUs < lastDecodedPtsUs
         for ((pts, bitmap) in frameCache) {
+            if (reverseRequest && pts > targetUs) continue
+            if (!reverseRequest && pts < targetUs) continue
             val distance = abs(pts - targetUs)
             if (distance < bestDistance) {
                 bestDistance = distance
                 best = DecodedFrame(pts, bitmap)
             }
         }
-        return if (bestDistance <= max(frameDurationUs * 3L, NEAREST_FRAME_TOLERANCE_US)) best else null
+        val tolerance = max(frameDurationUs / 2L, 2_000L)
+        return if (bestDistance <= tolerance) best else null
     }
 
     private fun openDecoder(source: String, targetUs: Long): Boolean {
@@ -513,6 +520,9 @@ class FrameStepReader(
         val yBuffer = yPlane.buffer.duplicate()
         val uBuffer = uPlane.buffer.duplicate()
         val vBuffer = vPlane.buffer.duplicate()
+        val yBytes = ByteArray(yBuffer.remaining()).also { yBuffer.get(it) }
+        val uBytes = ByteArray(uBuffer.remaining()).also { uBuffer.get(it) }
+        val vBytes = ByteArray(vBuffer.remaining()).also { vBuffer.get(it) }
         val yRowStride = yPlane.rowStride
         val uRowStride = uPlane.rowStride
         val vRowStride = vPlane.rowStride
@@ -524,18 +534,36 @@ class FrameStepReader(
         val outHeight = crop.height()
         if (outWidth <= 0 || outHeight <= 0) return null
         val pixels = IntArray(outWidth * outHeight)
+        // Precompute luma contribution once per row and chroma contribution once
+        // per chroma sample. This avoids repeated ByteBuffer absolute reads and
+        // expensive multiply/divide work for every output pixel.
+        val luma = IntArray(outWidth)
+        val uRow = IntArray((outWidth + 1) / 2)
+        val vRow = IntArray((outWidth + 1) / 2)
         var out = 0
         for (row in crop.top until crop.bottom) {
+            val yBase = row * yRowStride
             val chromaRow = row shr 1
-            for (col in crop.left until crop.right) {
-                val chromaCol = col shr 1
-                val y = (yBuffer.get(row * yRowStride + col * yPixelStride).toInt() and 0xff)
-                val u = (uBuffer.get(chromaRow * uRowStride + chromaCol * uPixelStride).toInt() and 0xff) - 128
-                val v = (vBuffer.get(chromaRow * vRowStride + chromaCol * vPixelStride).toInt() and 0xff) - 128
-                val c = max(0, y - 16)
-                val r = ((298 * c + 409 * v + 128) shr 8).coerceIn(0, 255)
-                val g = ((298 * c - 100 * u - 208 * v + 128) shr 8).coerceIn(0, 255)
-                val b = ((298 * c + 516 * u + 128) shr 8).coerceIn(0, 255)
+            val uBase = chromaRow * uRowStride
+            val vBase = chromaRow * vRowStride
+            for (x in 0 until outWidth) {
+                val y = yBytes[yBase + (crop.left + x) * yPixelStride].toInt() and 0xff
+                luma[x] = 298 * max(0, y - 16)
+            }
+            var chromaIndex = -1
+            var lastU = 0
+            var lastV = 0
+            for (x in 0 until outWidth) {
+                val chromaCol = (crop.left + x) shr 1
+                if (chromaCol != chromaIndex) {
+                    chromaIndex = chromaCol
+                    lastU = (uBytes[uBase + chromaCol * uPixelStride].toInt() and 0xff) - 128
+                    lastV = (vBytes[vBase + chromaCol * vPixelStride].toInt() and 0xff) - 128
+                }
+                val yy = luma[x]
+                val r = ((yy + 409 * lastV + 128) shr 8).coerceIn(0, 255)
+                val g = ((yy - 100 * lastU - 208 * lastV + 128) shr 8).coerceIn(0, 255)
+                val b = ((yy + 516 * lastU + 128) shr 8).coerceIn(0, 255)
                 pixels[out++] = (0xff shl 24) or (r shl 16) or (g shl 8) or b
             }
         }
