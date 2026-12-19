@@ -684,9 +684,10 @@ class MainActivity : AppCompatActivity() {
                 handoffScrubPreviewFrame()
                 recordPlaybackDiagnostic("SCRUB_CACHE_HANDOFF item=$index position=${player.currentPosition}ms")
             }
+            val frameStepHandoffDeltaMs = kotlin.math.abs(player.currentPosition - pendingScrubPositionMs)
             if (frameStepAwaitingMainFrame &&
                 groupIsVideo(index) &&
-                kotlin.math.abs(player.currentPosition - pendingScrubPositionMs) <= 250L
+                frameStepHandoffDeltaMs <= 50L
             ) {
                 frameStepAwaitingMainFrame = false
                 scrubPreviewImageView?.apply {
@@ -694,7 +695,8 @@ class MainActivity : AppCompatActivity() {
                     visibility = View.GONE
                 }
                 recordPlaybackDiagnostic(
-                    "FRAME_STEP_HANDOFF mainPosition=${player.currentPosition}ms target=${pendingScrubPositionMs}ms"
+                    "FRAME_STEP_HANDOFF mainPosition=${player.currentPosition}ms target=${pendingScrubPositionMs}ms " +
+                        "delta=${frameStepHandoffDeltaMs}ms"
                 )
             }
             if (groupIsVideo(index) && ::playerView.isInitialized) {
@@ -927,6 +929,8 @@ class MainActivity : AppCompatActivity() {
     // All state is touched on the main thread (FrameStepReader posts callbacks there).
     private var frameStepPendingPresentations = 0
     private var frameStepDecodeInFlight = false
+    // Target sudah dipesan agar dua pemicu advance tidak meminta frame yang sama.
+    private var frameStepLastRequestedPositionMs = -1L
     private var frameStepLastPresentedAtMs = 0L
     // Tahan bitmap frame-step sampai player utama merender frame pada posisi akhir.
     private var frameStepAwaitingMainFrame = false
@@ -5281,6 +5285,7 @@ class MainActivity : AppCompatActivity() {
             frameStepNextPresentationAtMs = 0L
             frameStepPendingPresentations = 0
             frameStepDecodeInFlight = false
+            frameStepLastRequestedPositionMs = -1L
 
             // Batalkan seluruh pekerjaan async scrub sebelumnya sebelum sesi baru.
             if (::timeline.isInitialized) timeline.cancelScrubMotionForFrameStep()
@@ -5444,7 +5449,15 @@ class MainActivity : AppCompatActivity() {
         if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return
         val current = frameStepPositionMs
         val target = stepTimelineFrame(current, direction)
+        // Callback decode dan callback presentasi sama-sama dapat membuka slot pipeline.
+        // Karena posisi baru di-commit saat presentasi, keduanya bisa menghitung target
+        // identik. Pesan target sebelum request agar tidak ada decode ganda/frame berulang.
+        if (target == frameStepLastRequestedPositionMs) {
+            recordPlaybackDiagnostic("FRAME_STEP_DUPLICATE_ADVANCE_IGNORED target=${target}ms direction=$direction")
+            return
+        }
         recordPlaybackDiagnostic("FRAME_STEP_TARGET current=${current}ms target=${target}ms direction=$direction")
+        frameStepLastRequestedPositionMs = target
         if (target == current) {
             frameStepPreviewActive = false
             recordPlaybackDiagnostic("FRAME_STEP_REACHED_BOUNDARY position=${current}ms direction=$direction")
