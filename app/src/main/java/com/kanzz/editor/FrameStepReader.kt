@@ -468,7 +468,7 @@ class FrameStepReader(
                     // This nearly doubles the useful reverse window without lowering
                     // preview resolution or allocating Bitmaps for unused 60fps frames.
                     val reverseCadenceFrame = if (reverseCacheAnchorUs != null) {
-                        val cadenceUs = 33_333L
+                        val cadenceUs = 50_000L
                         val due = lastReverseCachedPtsUs < 0L ||
                             ptsUs - lastReverseCachedPtsUs >=
                             (cadenceUs - observedSourceIntervalUs / 2L).coerceAtLeast(1L)
