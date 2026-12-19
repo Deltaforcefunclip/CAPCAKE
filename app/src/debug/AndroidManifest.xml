@@ -4,5 +4,6 @@
              but do not register it as a second launcher app. -->
         <activity
             android:name=".GlTransitionDiagnosticActivity"
-            android:exported="false" /></application>
+            android:exported="false" />
+    </application>
 </manifest>
