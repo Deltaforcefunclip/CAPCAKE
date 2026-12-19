@@ -923,6 +923,10 @@ class MainActivity : AppCompatActivity() {
     private var frameStepDirection = 1
     // Deadline presentasi berurutan: decode berikutnya berjalan saat frame saat ini menunggu.
     private var frameStepNextPresentationAtMs = 0L
+    // Bound reverse/forward decode-ahead to two not-yet-presented frames.
+    // All state is touched on the main thread (FrameStepReader posts callbacks there).
+    private var frameStepPendingPresentations = 0
+    private var frameStepDecodeInFlight = false
     private var frameStepLastPresentedAtMs = 0L
     // Tahan bitmap frame-step sampai player utama merender frame pada posisi akhir.
     private var frameStepAwaitingMainFrame = false
@@ -5275,6 +5279,8 @@ class MainActivity : AppCompatActivity() {
                 .coerceIn(0L, projectDurationMs())
             frameStepLastPresentedAtMs = 0L
             frameStepNextPresentationAtMs = 0L
+            frameStepPendingPresentations = 0
+            frameStepDecodeInFlight = false
 
             // Batalkan seluruh pekerjaan async scrub sebelumnya sebelum sesi baru.
             if (::timeline.isInitialized) timeline.cancelScrubMotionForFrameStep()
@@ -5461,7 +5467,11 @@ class MainActivity : AppCompatActivity() {
      */
     private fun requestFrameStepPreview(positionMs: Long, direction: Int, sessionId: Long) {
         if (!frameStepPreviewActive || sessionId != frameStepSessionId) return
+        // Never queue more than one decoder request at a time.
+        if (frameStepDecodeInFlight) return
+        frameStepDecodeInFlight = true
         val imageView = scrubPreviewImageView ?: run {
+            frameStepDecodeInFlight = false
             frameStepPreviewActive = false
             recordPlaybackDiagnostic("FRAME_STEP_ABORT reason=preview-image-view-missing target=${positionMs}ms")
             return
@@ -5470,11 +5480,17 @@ class MainActivity : AppCompatActivity() {
             positionMs >= it.timelineStartMs && positionMs < it.timelineEndMs
         }
         if (clip == null || clip.isImage) {
+            frameStepDecodeInFlight = false
             recordPlaybackDiagnostic("FRAME_STEP_SKIP_FRAME reason=${if (clip == null) "no-video-clip" else "image-clip"} target=${positionMs}ms")
             imageView.setImageDrawable(null)
             imageView.visibility = View.GONE
             commitFrameStepPosition(positionMs)
-            imageView.postOnAnimation { advanceFrameStep(sessionId, direction) }
+            imageView.postOnAnimation {
+                if (frameStepPreviewActive && sessionId == frameStepSessionId &&
+                    frameStepPendingPresentations < 2 && !frameStepDecodeInFlight) {
+                    advanceFrameStep(sessionId, direction)
+                }
+            }
             return
         }
 
@@ -5492,7 +5508,9 @@ class MainActivity : AppCompatActivity() {
         frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 96 * 1024 * 1024)
         frameStepReader?.request(clip.sourceUri, sourceFrameTimeMs, direction) { bitmap, actualPtsUs ->
             if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return@request
+            frameStepDecodeInFlight = false
             if (bitmap == null) {
+                frameStepPendingPresentations = 0
                 frameStepPreviewActive = false
                 recordPlaybackDiagnostic(
                     "FRAME_STEP_SOURCE_DECODE_MISS clip=${clip.id.take(8)} " +
@@ -5507,7 +5525,7 @@ class MainActivity : AppCompatActivity() {
             // Reverse tidak boleh melampaui 30 presentasi/detik, walaupun decoder
             // menyelesaikan banyak frame sekaligus. Gunakan deadline absolut agar
             // waktu tunggu frame aktif bisa dipakai decoder menyiapkan frame berikutnya.
-            val frameIntervalMs = if (direction < 0) maxOf(34L, baseIntervalMs) else baseIntervalMs
+            val frameIntervalMs = maxOf(33L, baseIntervalMs)
             val now = SystemClock.uptimeMillis()
             val presentationAt = if (frameStepNextPresentationAtMs == 0L) now
                 else maxOf(now, frameStepNextPresentationAtMs)
@@ -5521,8 +5539,13 @@ class MainActivity : AppCompatActivity() {
             val actualTimelineMs = (clip.timelineStartMs +
                 ((actualSourceMs - clip.sourceStartMs).coerceAtLeast(0L) / speed).roundToLong())
                 .coerceIn(clip.timelineStartMs, clip.timelineEndMs)
+            frameStepPendingPresentations = (frameStepPendingPresentations + 1).coerceAtMost(2)
+            recordPlaybackDiagnostic(
+                "FRAME_STEP_PIPELINE pending=${frameStepPendingPresentations} direction=$direction"
+            )
             val presentFrame = Runnable {
                 if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return@Runnable
+                frameStepPendingPresentations = (frameStepPendingPresentations - 1).coerceAtLeast(0)
                 imageView.setImageBitmap(bitmap)
                 imageView.visibility = View.VISIBLE
                 applyPreviewTransform()
@@ -5533,15 +5556,20 @@ class MainActivity : AppCompatActivity() {
                         "scheduledAt=$presentationAt"
                 )
                 commitFrameStepPosition(actualTimelineMs)
+                // Refill the single decode-ahead slot only when presentation frees
+                // capacity. This prevents a fast reverse decoder from building an
+                // unbounded queue of stale bitmaps behind the presentation clock.
+                if (frameStepPendingPresentations < 2 && !frameStepDecodeInFlight) {
+                    advanceFrameStep(sessionId, direction)
+                }
             }
             if (waitMs > 0L) handler.postDelayed(presentFrame, waitMs)
             else presentFrame.run()
 
-            // Pipeline satu frame ke depan sekarang, bukan menunggu presentasi.
-            // Reader tetap serial sehingga urutan PTS/callback tidak berubah.
-            val nextTarget = stepTimelineFrame(actualTimelineMs, direction)
-            if (nextTarget != actualTimelineMs) {
-                requestFrameStepPreview(nextTarget, direction, sessionId)
+            // Keep at most two frames pending presentation: the visible frame and
+            // one decoded-ahead frame. The next request is serialized by the reader.
+            if (frameStepPendingPresentations < 2 && !frameStepDecodeInFlight) {
+                advanceFrameStep(sessionId, direction)
             }
         }
     }
