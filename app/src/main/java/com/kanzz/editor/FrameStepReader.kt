@@ -191,7 +191,7 @@ class FrameStepReader(
             if (!openDecoder(request.sourceUri, request.timeUs)) return null
         }
 
-        return decodeForwardUntil(request.timeUs, request.generation, reverseCacheWarmup)
+        return decodeForwardUntil(request.timeUs, request.generation, reverseCacheWarmup, if (reverseCacheWarmup) request.timeUs else null)
     }
 
     /**
@@ -255,7 +255,9 @@ class FrameStepReader(
                 best = DecodedFrame(pts, bitmap)
             }
         }
-        val tolerance = max(frameDurationUs / 2L, 2_000L)
+        // Reverse refill stores every second source frame, matching the 33ms step cadence.
+        // Permit the nearest retained half-rate frame (at most one source-frame interval away).
+        val tolerance = max(frameDurationUs, 2_000L)
         val hit = bestDistance <= tolerance
         val rangeStart = frameCache.keys.minOrNull() ?: -1L
         val rangeEnd = frameCache.keys.maxOrNull() ?: -1L
@@ -363,7 +365,7 @@ class FrameStepReader(
         }
     }
 
-    private fun decodeForwardUntil(targetUs: Long, requestGeneration: Long, cacheAllFrames: Boolean = false): DecodedFrame? {
+    private fun decodeForwardUntil(targetUs: Long, requestGeneration: Long, cacheAllFrames: Boolean = false, reverseCacheAnchorUs: Long? = null): DecodedFrame? {
         val activeCodec = codec ?: return null
         val activeExtractor = extractor ?: return null
         val info = MediaCodec.BufferInfo()
@@ -419,9 +421,20 @@ class FrameStepReader(
                     // expensive and can exhaust the cold-start window. Only materialize
                     // frames close enough to be a valid target/nearest-frame candidate.
                     val candidateDistance = abs(ptsUs - targetUs)
-                    val shouldConvert = info.size > 0 && (cacheAllFrames ||
-                        candidateDistance <= NEAREST_FRAME_TOLERANCE_US ||
-                        ptsUs >= targetUs - (frameDurationUs / 2L))
+                    // During reverse cache refill, retain only the half-rate cadence
+                    // requested by Frame Step (about 30fps for a 60fps source).
+                    // This nearly doubles the useful reverse window without lowering
+                    // preview resolution or allocating Bitmaps for unused 60fps frames.
+                    val reverseCadenceFrame = reverseCacheAnchorUs?.let { anchor ->
+                        val cadenceUs = (frameDurationUs * 2L).coerceAtLeast(1L)
+                        val phase = Math.floorMod(ptsUs - anchor, cadenceUs)
+                        min(phase, cadenceUs - phase) <= (frameDurationUs / 2L)
+                    } ?: false
+                    val shouldConvert = info.size > 0 && (
+                        (cacheAllFrames && reverseCadenceFrame) ||
+                        (!cacheAllFrames && (candidateDistance <= NEAREST_FRAME_TOLERANCE_US ||
+                            ptsUs >= targetUs - (frameDurationUs / 2L)))
+                    )
                     if (shouldConvert) {
                         val image = runCatching { activeCodec.getOutputImage(outputIndex) }.getOrNull()
                         if (image != null) {
