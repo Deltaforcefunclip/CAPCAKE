@@ -337,7 +337,21 @@ class FrameStepReader(
             if (!openDecoder(request.sourceUri, request.timeUs)) return null
         }
 
-        return decodeForwardUntil(request.timeUs, request.generation, reverseCacheWarmup, if (reverseCacheWarmup) request.timeUs else null)
+        val decoded = decodeForwardUntil(
+            request.timeUs,
+            request.generation,
+            reverseCacheWarmup,
+            if (reverseCacheWarmup) request.timeUs else null
+        )
+        // Cold reverse preparation has filled the GOP through the playhead.
+        // Immediately extend its older runway while the user is idle.
+        if (reverseRequest && reverseCacheWarmup && decoded != null) {
+            val intervalUs = request.expectedFrameIntervalUs
+                .takeIf { it > 0L } ?: frameDurationUs
+            maybeStartReverseBackfill(request.timeUs, intervalUs)
+            trace("FRAME_STEP_REVERSE_PREWARM_READY targetUs=${request.timeUs} cacheCount=${frameCache.size}")
+        }
+        return decoded
     }
 
     /**
