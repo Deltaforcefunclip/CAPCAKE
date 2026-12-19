@@ -275,11 +275,12 @@ class FrameStepReader(
         }
         var best: DecodedFrame? = null
         var bestDistance = Long.MAX_VALUE
-        // Never return a frame from the wrong side of the requested timestamp.
-        // Otherwise reverse stepping can repeatedly select the same "nearby"
-        // future frame (e.g. request 4500ms -> return 4533ms forever).
+        // Reverse rejects genuinely newer frames, but allow a tiny timestamp-rounding
+        // margin: millisecond targets such as 5133ms can represent a real 60fps
+        // frame at 5133.333ms. Rejecting that 0.333ms difference selected the
+        // previous frame and produced alternating 33/50ms reverse PTS gaps.
         for ((pts, bitmap) in frameCache) {
-            if (reverse && pts > targetUs) continue
+            if (reverse && pts > targetUs + REVERSE_PTS_ROUNDING_TOLERANCE_US) continue
             if (!reverse && pts < targetUs) continue
             val distance = abs(pts - targetUs)
             if (distance < bestDistance) {
@@ -492,7 +493,7 @@ class FrameStepReader(
                     // to the requested target: otherwise the first output at/after the
                     // target can terminate the decode with closestFrame still null.
                     val reverseTargetCandidate = reverseCacheAnchorUs != null &&
-                        ptsUs <= targetUs &&
+                        ptsUs <= targetUs + REVERSE_PTS_ROUNDING_TOLERANCE_US &&
                         candidateDistance <= NEAREST_FRAME_TOLERANCE_US
                     val shouldConvert = info.size > 0 && (
                         (cacheAllFrames && (reverseCadenceFrame || reverseTargetCandidate)) ||
@@ -538,7 +539,8 @@ class FrameStepReader(
                         // Reverse targets must never resolve to a frame newer than
                         // the requested source PTS. Keep the nearest eligible frame
                         // while decoding forward from the preceding sync sample.
-                        val eligibleForTarget = reverseCacheAnchorUs == null || ptsUs <= targetUs
+                        val eligibleForTarget = reverseCacheAnchorUs == null ||
+                            ptsUs <= targetUs + REVERSE_PTS_ROUNDING_TOLERANCE_US
                         if (eligibleForTarget && candidateDistance < closestDistanceUs) {
                             closestDistanceUs = candidateDistance
                             closestFrame = DecodedFrame(ptsUs, bitmap)
@@ -789,6 +791,9 @@ class FrameStepReader(
         private const val MAX_DECODE_ITERATIONS = 100
         private const val MAX_DECODE_TIMEOUT_MS = 350L
         private const val NEAREST_FRAME_TOLERANCE_US = 100_000L
+        // Allow sub-frame PTS differences caused by converting 60fps timestamps
+        // to integer milliseconds for timeline targets (e.g. 5133.333ms -> 5133ms).
+        private const val REVERSE_PTS_ROUNDING_TOLERANCE_US = 2_000L
         private const val PREFETCH_TIMEOUT_MS = 100L
         private const val PREFETCH_MAX_ITERATIONS = 32
     }
