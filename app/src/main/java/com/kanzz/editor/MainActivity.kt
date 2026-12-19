@@ -5297,6 +5297,9 @@ class MainActivity : AppCompatActivity() {
             frameStepPreviewActive = true
             frameStepSessionId++
             frameStepDirection = direction
+            // Start each hold with a clean presentation clock. The same cadence
+            // limiter is used for forward and reverse; the first frame is immediate.
+            frameStepLastPresentedAtMs = 0L
             if (dedicatedScrubProxyActive) stopDedicatedScrubProxy()
             scrubPreviewImageView?.apply {
                 setImageDrawable(null)
