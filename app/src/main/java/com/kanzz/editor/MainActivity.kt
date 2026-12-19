@@ -5485,7 +5485,7 @@ class MainActivity : AppCompatActivity() {
         val sourceFrameTimeMs = (sourceFrameIndex * 1000.0 / fps).roundToLong()
         scrubPreviewRequestId++
         frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 96 * 1024 * 1024)
-        frameStepReader?.request(clip.sourceUri, sourceFrameTimeMs) { bitmap, actualPtsUs ->
+        frameStepReader?.request(clip.sourceUri, sourceFrameTimeMs, direction) { bitmap, actualPtsUs ->
             if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return@request
             if (bitmap == null) {
                 frameStepPreviewActive = false
