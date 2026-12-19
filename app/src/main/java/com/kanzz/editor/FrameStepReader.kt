@@ -255,9 +255,11 @@ class FrameStepReader(
                 best = DecodedFrame(pts, bitmap)
             }
         }
-        // Reverse refill stores every second source frame, matching the 33ms step cadence.
-        // Permit the nearest retained half-rate frame (at most one source-frame interval away).
-        val tolerance = max(frameDurationUs, 2_000L)
+        // Reverse refill retains roughly 30fps even when the source is 60fps.
+        // Allow 1.5 source-frame intervals so small PTS phase/VFR drift does not
+        // turn an already-cached neighboring frame into a costly GOP rebuild.
+        // The side check above still guarantees reverse never returns a future frame.
+        val tolerance = max((frameDurationUs * 3L) / 2L, 2_000L)
         val hit = bestDistance <= tolerance
         val rangeStart = frameCache.keys.minOrNull() ?: -1L
         val rangeEnd = frameCache.keys.maxOrNull() ?: -1L
