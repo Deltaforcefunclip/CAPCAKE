@@ -934,8 +934,10 @@ class MainActivity : AppCompatActivity() {
     private var frameStepLastPresentedAtMs = 0L
     // Tahan bitmap frame-step sampai player utama merender frame pada posisi akhir.
     private var frameStepAwaitingMainFrame = false
-    // Decoder/cache frame-step berdiri sendiri; jalur scrub normal tidak disentuh.
+    // Decoder maju dan mundur dipisah agar seek/flush GOP reverse tidak mengganggu
+    // state decoder sequential untuk step maju.
     private var frameStepReader: FrameStepReader? = null
+    private var reverseFrameStepReader: FrameStepReader? = null
 
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
     private val scrubResumeRunnable: Runnable = Runnable {
@@ -1888,6 +1890,7 @@ class MainActivity : AppCompatActivity() {
                     // FrameStepReader memakai decoder terpisah; perubahan status player
                     // membuat posisi/cache GOP sebelumnya tidak lagi dapat dipercaya.
                     frameStepReader?.markNeedsResync("exo-is-playing-changed:${isPlaying}")
+                    reverseFrameStepReader?.markNeedsResync("exo-is-playing-changed:${isPlaying}")
                     recordPlaybackDiagnostic(
                         "IS_PLAYING value=$isPlaying playWhenReady=$playWhenReady state=$playbackState " +
                             "item=$currentMediaItemIndex position=${currentPosition}ms"
@@ -1906,6 +1909,7 @@ class MainActivity : AppCompatActivity() {
                     reason: Int
                 ) {
                     frameStepReader?.markNeedsResync("exo-position-discontinuity:${reason}")
+                    reverseFrameStepReader?.markNeedsResync("exo-position-discontinuity:${reason}")
                     recordPlaybackDiagnostic(
                         "POSITION_JUMP reason=$reason fromItem=${oldPosition.mediaItemIndex} " +
                             "from=${oldPosition.positionMs}ms toItem=${newPosition.mediaItemIndex} " +
@@ -5303,8 +5307,16 @@ class MainActivity : AppCompatActivity() {
             isTimelineScrubbing = false
             frameStepPreviewActive = false
             frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024)
+            // Reverse stepping owns a separate persistent codec and GOP cache.
+            // Never let reverse seek/flush operations touch the forward decoder.
+            if (direction < 0) {
+                reverseFrameStepReader = reverseFrameStepReader
+                    ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024)
+            }
             frameStepReader?.cancelPending()
-            frameStepReader?.resetForNewSession()
+            reverseFrameStepReader?.cancelPending()
+            val activeReader = if (direction < 0) reverseFrameStepReader else frameStepReader
+            activeReader?.resetForNewSession()
             pauseAutomaticScrubProxy("frame-step-hold")
             player.pause()
             frameStepPreviewActive = true
@@ -5340,6 +5352,7 @@ class MainActivity : AppCompatActivity() {
                         frameStepPreviewActive = false
                         frameStepSessionId++
                         frameStepReader?.cancelPending()
+                        reverseFrameStepReader?.cancelPending()
                         scrubPreviewRequestId++
                         recordPlaybackDiagnostic("FRAME_STEP_HOLD_END direction=$direction")
                         val finalPosition = frameStepPositionMs.coerceIn(0L, projectDurationMs())
@@ -5365,6 +5378,7 @@ class MainActivity : AppCompatActivity() {
                         frameStepPreviewActive = false
                         frameStepSessionId++
                         frameStepReader?.cancelPending()
+                        reverseFrameStepReader?.cancelPending()
                         scrubPreviewRequestId++
                         val finalPosition = frameStepPositionMs.coerceIn(0L, projectDurationMs())
                         frameStepAwaitingMainFrame = true
@@ -5518,8 +5532,16 @@ class MainActivity : AppCompatActivity() {
             .roundToLong().coerceAtLeast(0L)
         val sourceFrameTimeMs = (sourceFrameIndex * 1000.0 / fps).roundToLong()
         scrubPreviewRequestId++
-        frameStepReader = frameStepReader ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024)
-        frameStepReader?.request(clip.sourceUri, sourceFrameTimeMs, direction) { bitmap, actualPtsUs ->
+        val activeReader = if (direction < 0) {
+            reverseFrameStepReader ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024).also {
+                reverseFrameStepReader = it
+            }
+        } else {
+            frameStepReader ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024).also {
+                frameStepReader = it
+            }
+        }
+        activeReader.request(clip.sourceUri, sourceFrameTimeMs, direction) { bitmap, actualPtsUs ->
             if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return@request
             frameStepDecodeInFlight = false
             if (bitmap == null) {
@@ -5930,6 +5952,7 @@ class MainActivity : AppCompatActivity() {
     private fun beginTimelineScrubbing() {
         // Scrub timeline mengubah posisi acuan; frame-step berikutnya wajib resync.
         frameStepReader?.markNeedsResync("timeline-scrub-start")
+        reverseFrameStepReader?.markNeedsResync("timeline-scrub-start")
         // Gesture scrub memakai satu PlayerView dan satu ExoPlayer utama.
         // Callback sesi lama dibatalkan sebelum menerima posisi baru.
         val resumeWasPending = scrubResumeAfterSettle
@@ -17905,6 +17928,8 @@ class MainActivity : AppCompatActivity() {
         scrubPreviewCacheIfCreated?.close()
         frameStepReader?.close()
         frameStepReader = null
+        reverseFrameStepReader?.close()
+        reverseFrameStepReader = null
         dedicatedScrubPlayer?.release()
         dedicatedScrubPlayer = null
 
