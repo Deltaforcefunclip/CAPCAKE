@@ -166,6 +166,45 @@ class FrameStepReader(
         }
     }
 
+    /**
+     * A newly arriving reverse request must not discard a backfill that is
+     * already decoding the GOP immediately before the cache window. The old
+     * behavior aborted that work on the first cache miss, flushed the codec,
+     * and rebuilt the same GOP repeatedly when the user held Reverse.
+     *
+     * Finish only the in-progress backfill, with a hard bound, until the
+     * requested real PTS is present. User requests still own the worker and
+     * stale generations are never allowed to continue decoding.
+     */
+    private fun completeReverseBackfillForTarget(request: Request): DecodedFrame? {
+        if (!reverseBackfillActive || request.direction >= 0) return null
+        val startedAt = SystemClock.elapsedRealtime()
+        val timeoutMs = REVERSE_GOP_DECODE_TIMEOUT_MS
+        val toleranceUs = max((frameDurationUs * 3L) / 2L + 2_000L, 2_000L)
+        while (reverseBackfillActive &&
+            request.generation == generation.get() &&
+            !isClosed() &&
+            SystemClock.elapsedRealtime() - startedAt < timeoutMs
+        ) {
+            val candidateExists = synchronized(frameCache) {
+                frameCache.keys.any { pts ->
+                    pts <= request.timeUs + REVERSE_PTS_ROUNDING_TOLERANCE_US &&
+                        abs(pts - request.timeUs) <= toleranceUs
+                }
+            }
+            if (candidateExists) {
+                val frame = findCachedFrame(request.timeUs, reverse = true)
+                if (frame != null) {
+                    Log.w(TAG, "FRAME_STEP_REVERSE_BACKFILL_HANDOFF targetUs=${request.timeUs} actualPtsUs=${frame.ptsUs} elapsedMs=${SystemClock.elapsedRealtime() - startedAt}")
+                    return frame
+                }
+            }
+            if (!performReverseBackfillStep()) break
+        }
+        Log.w(TAG, "FRAME_STEP_REVERSE_BACKFILL_HANDOFF_MISS targetUs=${request.timeUs} active=$reverseBackfillActive elapsedMs=${SystemClock.elapsedRealtime() - startedAt}")
+        return null
+    }
+
     private fun decodeTarget(request: Request): DecodedFrame? {
         val sameSource = activeSource == request.sourceUri
         // Explicit hold direction also classifies the first request of a reverse session.
@@ -205,6 +244,12 @@ class FrameStepReader(
             findCachedFrame(request.timeUs, reverse = true)?.let {
                 maybeStartReverseBackfill(request.timeUs)
                 return it
+            }
+            // If a cooperative backfill is already running, let it finish
+            // the preceding GOP for this request instead of flushing/rebuilding
+            // the same GOP on every second or third reverse step.
+            if (reverseBackfillActive) {
+                completeReverseBackfillForTarget(request)?.let { return it }
             }
             // Record whether the miss interrupted GOP backfill. This distinguishes
             // a cache-window edge from a decoder/GOP reconstruction timeout.
