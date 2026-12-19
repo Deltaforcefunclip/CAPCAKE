@@ -3,6 +3,7 @@ package com.kanzz.editor
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
@@ -216,7 +217,10 @@ class FrameStepReader(
                 return false
             }
 
-            val format = selectedFormat
+            // Request CPU-readable flexible YUV output. Without this hint some
+            // vendor decoders choose an opaque output layout for which getOutputImage()
+            // may return null even though dequeueOutputBuffer succeeds.
+            val format = MediaFormat(selectedFormat)
             val mime = format.getString(MediaFormat.KEY_MIME) ?: run {
                 newExtractor.release()
                 return false
@@ -232,6 +236,10 @@ class FrameStepReader(
 
             var newCodec: MediaCodec? = null
             try {
+                format.setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible
+                )
                 newCodec = MediaCodec.createDecoderByType(mime)
                 // Ask the hardware decoder to stay in a high-throughput mode.
                 // Some vendor codecs reject these hints, so retry without them.
@@ -337,7 +345,12 @@ class FrameStepReader(
                                 image.close()
                             }
                         } else {
-                            Log.w(TAG, "Decoder output image unavailable ptsUs=${info.presentationTimeUs} size=${info.size}")
+                            val outputFormat = runCatching { activeCodec.outputFormat }.getOrNull()
+                            val colorFormat = outputFormat?.let {
+                                if (it.containsKey(MediaFormat.KEY_COLOR_FORMAT))
+                                    it.getInteger(MediaFormat.KEY_COLOR_FORMAT) else -1
+                            } ?: -1
+                            Log.w(TAG, "FRAME_STEP_OUTPUT_IMAGE_NULL ptsUs=${info.presentationTimeUs} size=${info.size} colorFormat=$colorFormat format=$outputFormat")
                         }
                     }
                     val ptsUs = info.presentationTimeUs
@@ -356,7 +369,11 @@ class FrameStepReader(
                 }
                 outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                     val outputFormat = runCatching { activeCodec.outputFormat }.getOrNull()
-                    Log.d(TAG, "Decoder output format changed: $outputFormat")
+                    val colorFormat = outputFormat?.let {
+                        if (it.containsKey(MediaFormat.KEY_COLOR_FORMAT))
+                            it.getInteger(MediaFormat.KEY_COLOR_FORMAT) else -1
+                    } ?: -1
+                    Log.d(TAG, "FRAME_STEP_OUTPUT_FORMAT format=$outputFormat colorFormat=$colorFormat")
                 }
                 outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                     if (inputEos) {
@@ -366,7 +383,7 @@ class FrameStepReader(
             }
         }
         if (!outputEos && requestGeneration == generation.get() && !isClosed()) {
-            Log.w(TAG, "Frame-step decode timeout targetUs=$targetUs lastOutputPtsUs=$lastOutputPtsUs iterations=$iterations elapsedMs=${SystemClock.elapsedRealtime() - startedAt}")
+            Log.w(TAG, "FRAME_STEP_DECODE_TIMEOUT targetUs=$targetUs lastOutputPtsUs=$lastOutputPtsUs inputEos=$inputEos outputEos=$outputEos iterations=$iterations elapsedMs=${SystemClock.elapsedRealtime() - startedAt}")
         }
         return null
     }
