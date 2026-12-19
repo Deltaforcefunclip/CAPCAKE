@@ -8,6 +8,7 @@ import android.media.MediaFormat
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import java.nio.ByteBuffer
 import java.util.LinkedHashMap
@@ -248,8 +249,14 @@ class FrameStepReader(
         val activeExtractor = extractor ?: return null
         val info = MediaCodec.BufferInfo()
         var iterations = 0
+        val startedAt = SystemClock.elapsedRealtime()
+        var lastOutputPtsUs = -1L
 
-        while (!outputEos && iterations++ < MAX_DECODE_ITERATIONS) {
+        // A codec that stops producing output must not occupy the single worker
+        // indefinitely; otherwise every later frame-step request remains queued.
+        while (!outputEos && iterations++ < MAX_DECODE_ITERATIONS &&
+            SystemClock.elapsedRealtime() - startedAt < MAX_DECODE_TIMEOUT_MS
+        ) {
             if (requestGeneration != generation.get() || isClosed()) return null
 
             if (!inputEos) {
@@ -292,10 +299,13 @@ class FrameStepReader(
                             } finally {
                                 image.close()
                             }
+                        } else {
+                            Log.w(TAG, "Decoder output image unavailable ptsUs=${info.presentationTimeUs} size=${info.size}")
                         }
                     }
                     val ptsUs = info.presentationTimeUs
                     activeCodec.releaseOutputBuffer(outputIndex, false)
+                    lastOutputPtsUs = ptsUs
 
                     if (bitmap != null) {
                         lastDecodedPtsUs = ptsUs
@@ -308,8 +318,8 @@ class FrameStepReader(
                     }
                 }
                 outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                    // The decoder selected its output format; getOutputImage()
-                    // exposes the decoded YUV planes on supported hardware.
+                    val outputFormat = runCatching { activeCodec.outputFormat }.getOrNull()
+                    Log.d(TAG, "Decoder output format changed: $outputFormat")
                 }
                 outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> {
                     if (inputEos) {
@@ -317,6 +327,9 @@ class FrameStepReader(
                     }
                 }
             }
+        }
+        if (!outputEos && requestGeneration == generation.get() && !isClosed()) {
+            Log.w(TAG, "Frame-step decode timeout targetUs=$targetUs lastOutputPtsUs=$lastOutputPtsUs iterations=$iterations elapsedMs=${SystemClock.elapsedRealtime() - startedAt}")
         }
         return null
     }
@@ -431,5 +444,6 @@ class FrameStepReader(
     companion object {
         private const val TAG = "CupcakeFrameStep"
         private const val MAX_DECODE_ITERATIONS = 20_000
+        private const val MAX_DECODE_TIMEOUT_MS = 1_500L
     }
 }
