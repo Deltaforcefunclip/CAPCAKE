@@ -44,7 +44,16 @@ class FrameStepReader(
         val callback: (Bitmap?, Long) -> Unit
     )
 
-    private data class CachedFrame(val ptsUs: Long, val bitmap: Bitmap)
+    private data class RawFrame(
+        val y: ByteArray, val u: ByteArray, val v: ByteArray,
+        val width: Int, val height: Int,
+        val cropLeft: Int, val cropTop: Int, val cropRight: Int, val cropBottom: Int,
+        val yRowStride: Int, val uRowStride: Int, val vRowStride: Int,
+        val yPixelStride: Int, val uPixelStride: Int, val vPixelStride: Int
+    ) {
+        val byteCount: Long get() = y.size.toLong() + u.size.toLong() + v.size.toLong()
+    }
+    private data class CachedFrame(val ptsUs: Long, val raw: RawFrame)
     private data class DecodedFrame(val ptsUs: Long, val bitmap: Bitmap)
 
     private val appContext = context.applicationContext
@@ -55,9 +64,11 @@ class FrameStepReader(
     @Volatile private var lastDeliveredSequence = 0L
 
     private val maxCacheBytes = cacheBytes.coerceAtLeast(8 * 1024 * 1024)
-    private val frameCache = LinkedHashMap<Long, Bitmap>(40, 0.75f, false)
+    // Raw YUV 4:2:0 uses about 1.5 bytes/pixel versus 4 bytes/pixel ARGB.
+    // Retain a longer reverse runway within the existing bounded memory budget.
+    private val frameCache = LinkedHashMap<Long, RawFrame>(96, 0.75f, false)
     private var cachedBytes = 0L
-    private val maxCachedFrames = 48
+    private val maxCachedFrames = 96
 
     private val lock = Any()
     private var pending: Request? = null
@@ -79,11 +90,7 @@ class FrameStepReader(
     private var frameDurationUs = 33_333L
     private var activeMime: String? = null
 
-    // Reusable conversion buffers. Frame Step runs on one decoder worker, so
-    // these scratch arrays are never accessed concurrently.
-    private var yScratch = ByteArray(0)
-    private var uScratch = ByteArray(0)
-    private var vScratch = ByteArray(0)
+    // Reusable RGB conversion buffer. Cached YUV frames are converted only on display.
     private var pixelScratch = IntArray(0)
 
     fun request(sourceUri: String, timeMs: Long, direction: Int = 1, callback: (Bitmap?, Long) -> Unit) {
@@ -259,7 +266,7 @@ class FrameStepReader(
             while (iterator.hasNext()) {
                 val entry = iterator.next()
                 if (entry.key > targetUs) {
-                    cachedBytes -= entry.value.byteCount.toLong()
+                    cachedBytes -= entry.value.byteCount
                     iterator.remove()
                     removed++
                 }
@@ -273,19 +280,21 @@ class FrameStepReader(
             Log.d(TAG, "FRAME_STEP_CACHE_MISS direction=${if (reverse) "REV" else "FWD"} targetUs=$targetUs count=0 range=empty")
             return null
         }
-        var best: DecodedFrame? = null
+        var best: RawFrame? = null
+        var bestPtsUs = -1L
         var bestDistance = Long.MAX_VALUE
         // Reverse rejects genuinely newer frames, but allow a tiny timestamp-rounding
         // margin: millisecond targets such as 5133ms can represent a real 60fps
         // frame at 5133.333ms. Rejecting that 0.333ms difference selected the
         // previous frame and produced alternating 33/50ms reverse PTS gaps.
-        for ((pts, bitmap) in frameCache) {
+        for ((pts, raw) in frameCache) {
             if (reverse && pts > targetUs + REVERSE_PTS_ROUNDING_TOLERANCE_US) continue
             if (!reverse && pts < targetUs) continue
             val distance = abs(pts - targetUs)
             if (distance < bestDistance) {
                 bestDistance = distance
-                best = DecodedFrame(pts, bitmap)
+                bestPtsUs = pts
+                best = raw
             }
         }
         // Reverse cache is sampled at approximately 30fps. Keep cache hits
@@ -299,10 +308,13 @@ class FrameStepReader(
         val rangeEnd = frameCache.keys.maxOrNull() ?: -1L
         Log.d(TAG, "FRAME_STEP_CACHE_" + (if (hit) "HIT" else "MISS") +
             " direction=" + (if (reverse) "REV" else "FWD") +
-            " targetUs=" + targetUs + " nearestUs=" + (best?.ptsUs ?: -1L) +
+            " targetUs=" + targetUs + " nearestUs=" + bestPtsUs +
             " deltaUs=" + bestDistance + " count=" + frameCache.size +
             " range=" + rangeStart + ".." + rangeEnd)
-        return if (hit) best else null
+        if (!hit) return null
+        val selected = best ?: return null
+        val bitmap = rawToBitmap(selected)
+        return bitmap?.let { DecodedFrame(bestPtsUs, it) }
     }
 
     private fun openDecoder(source: String, targetUs: Long, preserveCache: Boolean = false): Boolean {
@@ -466,7 +478,7 @@ class FrameStepReader(
             when {
                 outputIndex >= 0 -> {
                     val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
-                    var bitmap: Bitmap? = null
+                    var rawFrame: RawFrame? = null
                     val ptsUs = info.presentationTimeUs
                     if (lastOutputPtsUs >= 0L && ptsUs > lastOutputPtsUs) {
                         observedSourceIntervalUs = (ptsUs - lastOutputPtsUs).coerceIn(1_000L, 1_000_000L)
@@ -509,7 +521,7 @@ class FrameStepReader(
                                 Log.d(TAG, "FRAME_STEP_IMAGE_INFO ptsUs=${info.presentationTimeUs} imageFormat=${image.format} width=${image.width} height=${image.height} planes=${image.planes.size} crop=${image.cropRect} strides=${image.planes.joinToString { "${it.rowStride}/${it.pixelStride}" }}")
                             }
                             bitmap = try {
-                                imageToBitmap(image)
+                                imageToRaw(image)
                             } catch (error: Throwable) {
                                 Log.w(TAG, "FRAME_STEP_IMAGE_CONVERSION_EXCEPTION ptsUs=${info.presentationTimeUs} imageFormat=${image.format}", error)
                                 null
@@ -527,23 +539,25 @@ class FrameStepReader(
                         if (image != null && bitmap == null) {
                             Log.w(TAG, "FRAME_STEP_IMAGE_REJECTED ptsUs=${info.presentationTimeUs} imageFormat=${image.format} width=${image.width} height=${image.height} planes=${image.planes.size}")
                         }
-                        Log.d(TAG, "FRAME_STEP_CONVERT_COST ptsUs=$ptsUs durationMs=${SystemClock.elapsedRealtime() - conversionStartedAt} size=${bitmap?.width ?: 0}x${bitmap?.height ?: 0}")
+                        Log.d(TAG, "FRAME_STEP_RAW_COPY_COST ptsUs=$ptsUs durationMs=${SystemClock.elapsedRealtime() - conversionStartedAt} bytes=${rawFrame?.byteCount ?: 0L}")
                     }
                     activeCodec.releaseOutputBuffer(outputIndex, false)
                     lastOutputPtsUs = ptsUs
                     // Track decoder progress even when intermediate images are skipped.
                     lastDecodedPtsUs = ptsUs
 
-                    if (bitmap != null) {
-                        putCachedFrame(ptsUs, bitmap)
-                        // Reverse targets must never resolve to a frame newer than
-                        // the requested source PTS. Keep the nearest eligible frame
-                        // while decoding forward from the preceding sync sample.
+                    if (rawFrame != null) {
+                        putCachedFrame(ptsUs, rawFrame)
+                        // Keep only the nearest eligible frame as a Bitmap; intermediate
+                        // reverse refill frames remain compact YUV cache entries.
                         val eligibleForTarget = reverseCacheAnchorUs == null ||
                             ptsUs <= targetUs + REVERSE_PTS_ROUNDING_TOLERANCE_US
                         if (eligibleForTarget && candidateDistance < closestDistanceUs) {
-                            closestDistanceUs = candidateDistance
-                            closestFrame = DecodedFrame(ptsUs, bitmap)
+                            val selectedBitmap = rawToBitmap(rawFrame)
+                            if (selectedBitmap != null) {
+                                closestDistanceUs = candidateDistance
+                                closestFrame = DecodedFrame(ptsUs, selectedBitmap)
+                            }
                         }
                         if (ptsUs >= targetUs - (frameDurationUs / 2L)) return closestFrame
                     }
@@ -614,11 +628,11 @@ class FrameStepReader(
             if (output >= 0) {
                 val pts = info.presentationTimeUs
                 val image = if (info.size > 0) runCatching { activeCodec.getOutputImage(output) }.getOrNull() else null
-                val bitmap = if (image != null) try { imageToBitmap(image) } finally { image.close() } else null
+                val rawFrame = if (image != null) try { imageToRaw(image) } finally { image.close() } else null
                 activeCodec.releaseOutputBuffer(output, false)
-                if (bitmap != null) {
+                if (rawFrame != null) {
                     lastDecodedPtsUs = pts
-                    putCachedFrame(pts, bitmap)
+                    putCachedFrame(pts, rawFrame)
                     preparedFrames++
                     Log.d(TAG, "FRAME_STEP_PREFETCH_BUFFERED ptsUs=$pts prepared=$preparedFrames/$framesToPrepare")
                 }
@@ -628,11 +642,11 @@ class FrameStepReader(
         }
     }
 
-    private fun putCachedFrame(ptsUs: Long, bitmap: Bitmap) {
+    private fun putCachedFrame(ptsUs: Long, raw: RawFrame) {
         synchronized(frameCache) {
-            val previous = frameCache.put(ptsUs, bitmap)
-            if (previous != null) cachedBytes -= previous.byteCount.toLong()
-            cachedBytes += bitmap.byteCount.toLong()
+            val previous = frameCache.put(ptsUs, raw)
+            if (previous != null) cachedBytes -= previous.byteCount
+            cachedBytes += raw.byteCount
             while (frameCache.size > maxCachedFrames || cachedBytes > maxCacheBytes) {
                 val iterator = frameCache.entries.iterator()
                 if (!iterator.hasNext()) break
@@ -644,78 +658,62 @@ class FrameStepReader(
     }
 
     /**
-     * Convert decoder Image YUV_420_888 planes to ARGB for the existing ImageView.
-     * Plane row/pixel strides are honored; no assumptions are made about NV12/NV21.
+     * Copy decoder output into compact immutable YUV planes. Intermediate GOP
+     * frames no longer pay the CPU cost of full YUV-to-ARGB conversion.
      */
-    private fun imageToBitmap(image: android.media.Image): Bitmap? {
+    private fun imageToRaw(image: android.media.Image): RawFrame? {
         if (image.format != android.graphics.ImageFormat.YUV_420_888) {
             Log.w(TAG, "FRAME_STEP_UNSUPPORTED_IMAGE_FORMAT format=${image.format} width=${image.width} height=${image.height}")
             return null
         }
-        val width = image.width
-        val height = image.height
-        if (width <= 0 || height <= 0) return null
         val planes = image.planes
-        if (planes.size < 3) {
-            Log.w(TAG, "FRAME_STEP_INVALID_PLANE_COUNT count=${planes.size} format=${image.format}")
-            return null
-        }
-
-        val yPlane = planes[0]
-        val uPlane = planes[1]
-        val vPlane = planes[2]
-        val yBuffer = yPlane.buffer.duplicate()
-        val uBuffer = uPlane.buffer.duplicate()
-        val vBuffer = vPlane.buffer.duplicate()
-        val ySize = yBuffer.remaining()
-        val uSize = uBuffer.remaining()
-        val vSize = vBuffer.remaining()
-
-        if (yScratch.size < ySize) yScratch = ByteArray(ySize)
-        if (uScratch.size < uSize) uScratch = ByteArray(uSize)
-        if (vScratch.size < vSize) vScratch = ByteArray(vSize)
-        yBuffer.get(yScratch, 0, ySize)
-        uBuffer.get(uScratch, 0, uSize)
-        vBuffer.get(vScratch, 0, vSize)
-
+        if (image.width <= 0 || image.height <= 0 || planes.size < 3) return null
+        val yBuffer = planes[0].buffer.duplicate()
+        val uBuffer = planes[1].buffer.duplicate()
+        val vBuffer = planes[2].buffer.duplicate()
+        if (!yBuffer.hasRemaining() || !uBuffer.hasRemaining() || !vBuffer.hasRemaining()) return null
+        val y = ByteArray(yBuffer.remaining()).also { yBuffer.get(it) }
+        val u = ByteArray(uBuffer.remaining()).also { uBuffer.get(it) }
+        val v = ByteArray(vBuffer.remaining()).also { vBuffer.get(it) }
         val crop = image.cropRect
-        val outWidth = crop.width()
-        val outHeight = crop.height()
+        if (crop.width() <= 0 || crop.height() <= 0) return null
+        return RawFrame(
+            y, u, v, image.width, image.height,
+            crop.left, crop.top, crop.right, crop.bottom,
+            planes[0].rowStride, planes[1].rowStride, planes[2].rowStride,
+            planes[0].pixelStride, planes[1].pixelStride, planes[2].pixelStride
+        )
+    }
+
+    /** Convert only the selected cached frame to ARGB for the existing ImageView. */
+    private fun rawToBitmap(frame: RawFrame): Bitmap? {
+        val outWidth = frame.cropRight - frame.cropLeft
+        val outHeight = frame.cropBottom - frame.cropTop
         if (outWidth <= 0 || outHeight <= 0) return null
         val pixelCount = outWidth * outHeight
         if (pixelScratch.size < pixelCount) pixelScratch = IntArray(pixelCount)
-
-        val yRowStride = yPlane.rowStride
-        val uRowStride = uPlane.rowStride
-        val vRowStride = vPlane.rowStride
-        val yPixelStride = yPlane.pixelStride
-        val uPixelStride = uPlane.pixelStride
-        val vPixelStride = vPlane.pixelStride
-
         var out = 0
-        for (row in crop.top until crop.bottom) {
-            val yBase = row * yRowStride
+        for (row in frame.cropTop until frame.cropBottom) {
+            val yBase = row * frame.yRowStride
             val chromaRow = row shr 1
-            val uBase = chromaRow * uRowStride
-            val vBase = chromaRow * vRowStride
+            val uBase = chromaRow * frame.uRowStride
+            val vBase = chromaRow * frame.vRowStride
             var chromaIndex = -1
             var lastU = 0
             var lastV = 0
             for (x in 0 until outWidth) {
-                val sourceX = crop.left + x
-                val yIndex = yBase + sourceX * yPixelStride
+                val sourceX = frame.cropLeft + x
+                val yIndex = yBase + sourceX * frame.yPixelStride
                 val chromaCol = sourceX shr 1
-                val uIndex = uBase + chromaCol * uPixelStride
-                val vIndex = vBase + chromaCol * vPixelStride
-                if (yIndex !in 0 until ySize || uIndex !in 0 until uSize || vIndex !in 0 until vSize) {
-                    return null
-                }
+                val uIndex = uBase + chromaCol * frame.uPixelStride
+                val vIndex = vBase + chromaCol * frame.vPixelStride
+                if (yIndex !in frame.y.indices || uIndex !in frame.u.indices || vIndex !in frame.v.indices) return null
                 if (chromaCol != chromaIndex) {
                     chromaIndex = chromaCol
-                    lastU = (uScratch[uIndex].toInt() and 0xff) - 128
-                    lastV = (vScratch[vIndex].toInt() and 0xff) - 128
+                    lastU = (frame.u[uIndex].toInt() and 0xff) - 128
+                    lastV = (frame.v[vIndex].toInt() and 0xff) - 128
                 }
-                val y = yScratch[yIndex].toInt() and 0xff
+                val y = frame.y[yIndex].toInt() and 0xff
                 val yy = 298 * max(0, y - 16)
                 val red = ((yy + 409 * lastV + 128) shr 8).coerceIn(0, 255)
                 val green = ((yy - 100 * lastU - 208 * lastV + 128) shr 8).coerceIn(0, 255)
