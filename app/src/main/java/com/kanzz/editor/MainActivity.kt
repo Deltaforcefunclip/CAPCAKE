@@ -5306,20 +5306,21 @@ class MainActivity : AppCompatActivity() {
             scrubFinishing = false
             isTimelineScrubbing = false
             frameStepPreviewActive = false
-            // Keep only one 160 MiB frame-step cache/codec alive at a time.
-            // Reverse and forward use different reader instances, so reverse GOP
-            // rewinds can never disturb the forward sequential decoder.
+            // Keep both directional decoders warm across direction changes.
+            // Split the previous 160 MiB cache budget between them so retaining
+            // both readers does not double the frame-cache memory ceiling.
+            val cacheBudgetPerDirection = 80 * 1024 * 1024
+            val inactiveReader = if (direction < 0) frameStepReader else reverseFrameStepReader
+            inactiveReader?.cancelPending()
+            inactiveReader?.resetForNewSession()
+
             val activeReader = if (direction < 0) {
-                frameStepReader?.close()
-                frameStepReader = null
                 reverseFrameStepReader = reverseFrameStepReader
-                    ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024)
+                    ?: FrameStepReader(this, cacheBytes = cacheBudgetPerDirection)
                 reverseFrameStepReader
             } else {
-                reverseFrameStepReader?.close()
-                reverseFrameStepReader = null
                 frameStepReader = frameStepReader
-                    ?: FrameStepReader(this, cacheBytes = 160 * 1024 * 1024)
+                    ?: FrameStepReader(this, cacheBytes = cacheBudgetPerDirection)
                 frameStepReader
             }
             activeReader?.cancelPending()
