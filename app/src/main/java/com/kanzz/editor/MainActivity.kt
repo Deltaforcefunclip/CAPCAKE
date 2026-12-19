@@ -5573,13 +5573,13 @@ class MainActivity : AppCompatActivity() {
             val frameIntervalMs = if (direction < 0) maxOf(50L, baseIntervalMs)
                 else maxOf(33L, baseIntervalMs)
             val now = SystemClock.uptimeMillis()
-            val presentationAt = if (frameStepNextPresentationAtMs == 0L) now
-                else maxOf(now, frameStepNextPresentationAtMs)
-            frameStepNextPresentationAtMs = presentationAt + frameIntervalMs
-            val waitMs = (presentationAt - now).coerceAtLeast(0L)
+            // Deadline ini hanya diperbarui saat bitmap benar-benar ditampilkan,
+            // bukan saat decode selesai. Jika main thread terlambat lalu beberapa
+            // callback menumpuk, setiap callback tetap harus menunggu interval penuh.
+            val waitMs = (frameStepNextPresentationAtMs - now).coerceAtLeast(0L)
             recordPlaybackDiagnostic(
                 "FRAME_STEP_PREFETCH_READY clip=${clip.id.take(8)} requested=${sourceFrameTimeMs}ms actualPts=${actualPtsUs}us " +
-                    "fps=$fps interval=${frameIntervalMs}ms wait=${waitMs}ms"
+                    "fps=$fps interval=${frameIntervalMs}ms wait=$waitMs"
             )
             val actualSourceMs = if (actualPtsUs >= 0L) actualPtsUs / 1_000L else sourceFrameTimeMs
             val actualTimelineMs = (clip.timelineStartMs +
@@ -5589,10 +5589,21 @@ class MainActivity : AppCompatActivity() {
             recordPlaybackDiagnostic(
                 "FRAME_STEP_PIPELINE pending=${frameStepPendingPresentations} direction=$direction"
             )
-            val presentFrame = Runnable {
-                if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return@Runnable
-                frameStepPendingPresentations = (frameStepPendingPresentations - 1).coerceAtLeast(0)
-                imageView.setImageBitmap(bitmap)
+            val presentFrame = object : Runnable {
+                override fun run() {
+                    if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return
+                    // Strict presentation throttle: late decode/UI callbacks never
+                    // receive a catch-up burst. Measure from the previous actual
+                    // presentation, then re-check when this runnable executes.
+                    val presentNow = SystemClock.uptimeMillis()
+                    val remainingMs = frameStepNextPresentationAtMs - presentNow
+                    if (remainingMs > 0L) {
+                        handler.postDelayed(this, remainingMs)
+                        return
+                    }
+                    frameStepNextPresentationAtMs = presentNow + frameIntervalMs
+                    frameStepPendingPresentations = (frameStepPendingPresentations - 1).coerceAtLeast(0)
+                    imageView.setImageBitmap(bitmap)
                 imageView.visibility = View.VISIBLE
                 applyPreviewTransform()
                 frameStepLastPresentedAtMs = SystemClock.uptimeMillis()
@@ -5605,12 +5616,13 @@ class MainActivity : AppCompatActivity() {
                 // Refill the single decode-ahead slot only when presentation frees
                 // capacity. This prevents a fast reverse decoder from building an
                 // unbounded queue of stale bitmaps behind the presentation clock.
-                if (frameStepPendingPresentations < 2 && !frameStepDecodeInFlight) {
-                    advanceFrameStep(sessionId, direction)
+                    if (frameStepPendingPresentations < 2 && !frameStepDecodeInFlight) {
+                        advanceFrameStep(sessionId, direction)
+                    }
                 }
             }
-            if (waitMs > 0L) handler.postDelayed(presentFrame, waitMs)
-            else presentFrame.run()
+            // Runnable itself enforces the deadline at execution time.
+            presentFrame.run()
 
             // Keep at most two frames pending presentation: the visible frame and
             // one decoded-ahead frame. The next request is serialized by the reader.
