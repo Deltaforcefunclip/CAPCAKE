@@ -40,10 +40,11 @@ class FrameStepReader(
         val timeUs: Long,
         val generation: Long,
         val sequence: Long,
-        val callback: (Bitmap?) -> Unit
+        val callback: (Bitmap?, Long) -> Unit
     )
 
     private data class CachedFrame(val ptsUs: Long, val bitmap: Bitmap)
+    private data class DecodedFrame(val ptsUs: Long, val bitmap: Bitmap)
 
     private val appContext = context.applicationContext
     private val main = Handler(Looper.getMainLooper())
@@ -74,7 +75,7 @@ class FrameStepReader(
     private var frameDurationUs = 33_333L
     private var activeMime: String? = null
 
-    fun request(sourceUri: String, timeMs: Long, callback: (Bitmap?) -> Unit) {
+    fun request(sourceUri: String, timeMs: Long, callback: (Bitmap?, Long) -> Unit) {
         val requestGeneration = generation.get()
         val requestSequence = sequence.incrementAndGet()
         val request = Request(
@@ -103,7 +104,7 @@ class FrameStepReader(
                     next
                 } ?: break
 
-                val bitmap = if (request.generation == generation.get() && !isClosed()) {
+                val decoded = if (request.generation == generation.get() && !isClosed()) {
                     decodeTarget(request)
                 } else null
 
@@ -113,9 +114,14 @@ class FrameStepReader(
                             request.sequence >= lastDeliveredSequence
                         ) {
                             lastDeliveredSequence = request.sequence
-                            request.callback(bitmap)
+                            request.callback(decoded?.bitmap, decoded?.ptsUs ?: -1L)
                         }
                     }
+                }
+                // Prepare one following frame while the UI holds the current frame.
+                // The next request can consume it from the PTS cache immediately.
+                if (decoded != null && request.generation == generation.get() && !isClosed()) {
+                    prefetchOneOutput(request.generation)
                 }
             }
         } finally {
@@ -130,7 +136,7 @@ class FrameStepReader(
         }
     }
 
-    private fun decodeTarget(request: Request): Bitmap? {
+    private fun decodeTarget(request: Request): DecodedFrame? {
         if (forceReopenOnNextRequest || activeSource != request.sourceUri || codec == null || extractor == null) {
             Log.d(TAG, "Reopening decoder: reset=$forceReopenOnNextRequest sourceChanged=${activeSource != request.sourceUri}")
             if (!openDecoder(request.sourceUri, request.timeUs)) return null
@@ -182,18 +188,18 @@ class FrameStepReader(
         }
     }
 
-    private fun findCachedFrame(targetUs: Long): Bitmap? {
+    private fun findCachedFrame(targetUs: Long): DecodedFrame? {
         if (frameCache.isEmpty()) return null
-        var best: Bitmap? = null
+        var best: DecodedFrame? = null
         var bestDistance = Long.MAX_VALUE
         for ((pts, bitmap) in frameCache) {
             val distance = abs(pts - targetUs)
             if (distance < bestDistance) {
                 bestDistance = distance
-                best = bitmap
+                best = DecodedFrame(pts, bitmap)
             }
         }
-        return if (bestDistance <= max(frameDurationUs * 2L, 100_000L)) best else null
+        return if (bestDistance <= max(frameDurationUs * 3L, NEAREST_FRAME_TOLERANCE_US)) best else null
     }
 
     private fun openDecoder(source: String, targetUs: Long): Boolean {
@@ -289,13 +295,15 @@ class FrameStepReader(
         }
     }
 
-    private fun decodeForwardUntil(targetUs: Long, requestGeneration: Long): Bitmap? {
+    private fun decodeForwardUntil(targetUs: Long, requestGeneration: Long): DecodedFrame? {
         val activeCodec = codec ?: return null
         val activeExtractor = extractor ?: return null
         val info = MediaCodec.BufferInfo()
         var iterations = 0
         val startedAt = SystemClock.elapsedRealtime()
         var lastOutputPtsUs = -1L
+        var closestFrame: DecodedFrame? = null
+        var closestDistanceUs = Long.MAX_VALUE
         var firstOutputImageLogged = false
 
         // A codec that stops producing output must not occupy the single worker
@@ -368,7 +376,12 @@ class FrameStepReader(
                     if (bitmap != null) {
                         lastDecodedPtsUs = ptsUs
                         putCachedFrame(ptsUs, bitmap)
-                        if (ptsUs >= targetUs - (frameDurationUs / 2L)) return bitmap
+                        val candidateDistance = abs(ptsUs - targetUs)
+                        if (candidateDistance < closestDistanceUs) {
+                            closestDistanceUs = candidateDistance
+                            closestFrame = DecodedFrame(ptsUs, bitmap)
+                        }
+                        if (ptsUs >= targetUs - (frameDurationUs / 2L)) return closestFrame
                     }
                     if (isEos) {
                         outputEos = true
@@ -393,7 +406,60 @@ class FrameStepReader(
         if (!outputEos && requestGeneration == generation.get() && !isClosed()) {
             Log.w(TAG, "FRAME_STEP_DECODE_TIMEOUT targetUs=$targetUs lastOutputPtsUs=$lastOutputPtsUs inputEos=$inputEos outputEos=$outputEos iterations=$iterations elapsedMs=${SystemClock.elapsedRealtime() - startedAt}")
         }
+        // A VFR stream may not contain the requested millisecond. Return the closest
+        // real decoded PTS rather than reporting a miss for a nonexistent timestamp.
+        if (closestFrame != null && closestDistanceUs <= NEAREST_FRAME_TOLERANCE_US) {
+            Log.d(TAG, "FRAME_STEP_NEAREST_PTS targetUs=$targetUs actualPtsUs=${closestFrame!!.ptsUs} deltaUs=$closestDistanceUs")
+            return closestFrame
+        }
         return null
+    }
+
+    /** Decode one output ahead; it is cached for the next half-speed presentation. */
+    private fun prefetchOneOutput(requestGeneration: Long) {
+        val activeCodec = codec ?: return
+        val activeExtractor = extractor ?: return
+        val started = SystemClock.elapsedRealtime()
+        val info = MediaCodec.BufferInfo()
+        var iterations = 0
+        while (iterations++ < PREFETCH_MAX_ITERATIONS &&
+            SystemClock.elapsedRealtime() - started < PREFETCH_TIMEOUT_MS &&
+            requestGeneration == generation.get() && !isClosed() && !outputEos
+        ) {
+            if (!inputEos) {
+                val inputIndex = activeCodec.dequeueInputBuffer(CODEC_DEQUEUE_TIMEOUT_US)
+                if (inputIndex >= 0) {
+                    val input = activeCodec.getInputBuffer(inputIndex)
+                    if (input == null) {
+                        activeCodec.queueInputBuffer(inputIndex, 0, 0, 0L, 0)
+                    } else {
+                        val size = activeExtractor.readSampleData(input, 0)
+                        if (size < 0) {
+                            activeCodec.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputEos = true
+                        } else {
+                            activeCodec.queueInputBuffer(inputIndex, 0, size, activeExtractor.sampleTime, activeExtractor.sampleFlags)
+                            activeExtractor.advance()
+                        }
+                    }
+                }
+            }
+            val output = activeCodec.dequeueOutputBuffer(info, CODEC_DEQUEUE_TIMEOUT_US)
+            if (output >= 0) {
+                val pts = info.presentationTimeUs
+                val image = if (info.size > 0) runCatching { activeCodec.getOutputImage(output) }.getOrNull() else null
+                val bitmap = if (image != null) try { imageToBitmap(image) } finally { image.close() } else null
+                activeCodec.releaseOutputBuffer(output, false)
+                if (bitmap != null) {
+                    lastDecodedPtsUs = pts
+                    putCachedFrame(pts, bitmap)
+                    Log.d(TAG, "FRAME_STEP_PREFETCH_BUFFERED ptsUs=$pts")
+                }
+                if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) outputEos = true
+                return
+            }
+            if (output == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
+        }
     }
 
     private fun putCachedFrame(ptsUs: Long, bitmap: Bitmap) {
@@ -520,6 +586,9 @@ class FrameStepReader(
         private const val TAG = "CupcakeFrameStep"
         private const val CODEC_DEQUEUE_TIMEOUT_US = 10_000L
         private const val MAX_DECODE_ITERATIONS = 160
-        private const val MAX_DECODE_TIMEOUT_MS = 1_500L
+        private const val MAX_DECODE_TIMEOUT_MS = 100L
+        private const val NEAREST_FRAME_TOLERANCE_US = 100_000L
+        private const val PREFETCH_TIMEOUT_MS = 25L
+        private const val PREFETCH_MAX_ITERATIONS = 12
     }
 }
