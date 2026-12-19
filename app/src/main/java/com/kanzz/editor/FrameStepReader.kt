@@ -93,6 +93,11 @@ class FrameStepReader(
     // Reusable RGB conversion buffer. Cached YUV frames are converted only on display.
     private var pixelScratch = IntArray(0)
 
+    // Reverse GOP preparation is performed only while no user request is waiting.
+    private var reverseBackfillActive = false
+    private var reverseBackfillAnchorUs = -1L
+    private var lastReverseBackfillCachedPtsUs = -1L
+
     fun request(sourceUri: String, timeMs: Long, direction: Int = 1, callback: (Bitmap?, Long) -> Unit) {
         val requestGeneration = generation.get()
         val requestSequence = sequence.incrementAndGet()
@@ -121,7 +126,11 @@ class FrameStepReader(
                     val next = pending
                     pending = null
                     next
-                } ?: break
+                }
+                if (request == null) {
+                    if (reverseBackfillActive && performReverseBackfillStep()) continue
+                    break
+                }
 
                 val decoded = if (request.generation == generation.get() && !isClosed()) {
                     decodeTarget(request)
@@ -188,7 +197,10 @@ class FrameStepReader(
             // Reverse uses only frames at/before the requested PTS. On a miss,
             // rebuild from the preceding sync sample and retain the decoded GOP
             // so subsequent reverse steps can be served from memory.
-            findCachedFrame(request.timeUs, reverse = true)?.let { return it }
+            findCachedFrame(request.timeUs, reverse = true)?.let {
+                maybeStartReverseBackfill(request.timeUs)
+                return it
+            }
             // A reverse miss means the requested PTS is older than the cached
             // window. Keeping newer cached frames while appending an older GOP
             // causes FIFO eviction to discard the very frames reverse needs.
@@ -593,6 +605,101 @@ class FrameStepReader(
         return null
     }
 
+    private fun maybeStartReverseBackfill(targetUs: Long) {
+        if (reverseBackfillActive || codec == null || extractor == null) return
+        val oldestPts = synchronized(frameCache) { frameCache.keys.minOrNull() ?: -1L }
+        if (oldestPts <= 0L || targetUs < oldestPts) return
+        val runwayUs = targetUs - oldestPts
+        if (runwayUs > REVERSE_BACKFILL_TRIGGER_US) return
+        try {
+            val activeExtractor = extractor ?: return
+            val activeCodec = codec ?: return
+            val seekTargetUs = (oldestPts - 1L).coerceAtLeast(0L)
+            activeExtractor.seekTo(seekTargetUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            activeCodec.flush()
+            inputEos = false
+            outputEos = false
+            lastDecodedPtsUs = -1L
+            reverseBackfillAnchorUs = oldestPts
+            lastReverseBackfillCachedPtsUs = -1L
+            reverseBackfillActive = true
+            Log.d(TAG, "FRAME_STEP_REVERSE_BACKFILL_START targetUs=" + targetUs + " oldestUs=" + oldestPts + " runwayUs=" + runwayUs)
+        } catch (error: Throwable) {
+            reverseBackfillActive = false
+            Log.w(TAG, "FRAME_STEP_REVERSE_BACKFILL_START_FAILED", error)
+        }
+    }
+
+    // One output buffer maximum per call. The drain loop checks pending user
+    // requests between calls, giving presentation requests priority.
+    private fun performReverseBackfillStep(): Boolean {
+        if (!reverseBackfillActive) return false
+        val activeCodec = codec ?: run { reverseBackfillActive = false; return false }
+        val activeExtractor = extractor ?: run { reverseBackfillActive = false; return false }
+        try {
+            if (!inputEos) {
+                val inputIndex = activeCodec.dequeueInputBuffer(0L)
+                if (inputIndex >= 0) {
+                    val input = activeCodec.getInputBuffer(inputIndex)
+                    if (input == null) {
+                        activeCodec.queueInputBuffer(inputIndex, 0, 0, 0L, 0)
+                    } else {
+                        val size = activeExtractor.readSampleData(input, 0)
+                        if (size < 0) {
+                            activeCodec.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputEos = true
+                        } else {
+                            activeCodec.queueInputBuffer(inputIndex, 0, size, activeExtractor.sampleTime, activeExtractor.sampleFlags)
+                            activeExtractor.advance()
+                        }
+                    }
+                }
+            }
+            val info = MediaCodec.BufferInfo()
+            val outputIndex = activeCodec.dequeueOutputBuffer(info, 0L)
+            when {
+                outputIndex >= 0 -> {
+                    val ptsUs = info.presentationTimeUs
+                    val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
+                    if (ptsUs >= reverseBackfillAnchorUs) {
+                        activeCodec.releaseOutputBuffer(outputIndex, false)
+                        reverseBackfillActive = false
+                        Log.d(TAG, "FRAME_STEP_REVERSE_BACKFILL_READY anchorUs=" + reverseBackfillAnchorUs + " reachedPtsUs=" + ptsUs)
+                        return false
+                    }
+                    val cadenceDue = lastReverseBackfillCachedPtsUs < 0L ||
+                        ptsUs - lastReverseBackfillCachedPtsUs >= 33_333L
+                    if (info.size > 0 && cadenceDue) {
+                        val image = runCatching { activeCodec.getOutputImage(outputIndex) }.getOrNull()
+                        val raw = if (image != null) try { imageToRaw(image) } finally { image.close() } else null
+                        if (raw != null) {
+                            putCachedFrame(ptsUs, raw)
+                            lastReverseBackfillCachedPtsUs = ptsUs
+                            Log.d(TAG, "FRAME_STEP_REVERSE_BACKFILL_FRAME ptsUs=" + ptsUs)
+                        }
+                    }
+                    activeCodec.releaseOutputBuffer(outputIndex, false)
+                    lastDecodedPtsUs = ptsUs
+                    if (isEos) {
+                        outputEos = true
+                        reverseBackfillActive = false
+                        Log.d(TAG, "FRAME_STEP_REVERSE_BACKFILL_EOS")
+                        return false
+                    }
+                }
+                outputIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    Log.d(TAG, "FRAME_STEP_REVERSE_BACKFILL_FORMAT_CHANGED")
+                }
+                outputIndex == MediaCodec.INFO_TRY_AGAIN_LATER -> SystemClock.sleep(1L)
+            }
+            return reverseBackfillActive
+        } catch (error: Throwable) {
+            reverseBackfillActive = false
+            Log.w(TAG, "FRAME_STEP_REVERSE_BACKFILL_FAILED", error)
+            return false
+        }
+    }
+
     /** Decode one output ahead; it is cached for the next half-speed presentation. */
     private fun prefetchOneOutput(requestGeneration: Long) {
         val activeCodec = codec ?: return
@@ -648,11 +755,17 @@ class FrameStepReader(
             if (previous != null) cachedBytes -= previous.byteCount
             cachedBytes += raw.byteCount
             while (frameCache.size > maxCachedFrames || cachedBytes > maxCacheBytes) {
-                val iterator = frameCache.entries.iterator()
-                if (!iterator.hasNext()) break
-                val oldest = iterator.next()
-                cachedBytes -= oldest.value.byteCount
-                iterator.remove()
+                if (reverseBackfillActive) {
+                    val newestPts = frameCache.keys.maxOrNull() ?: break
+                    val removed = frameCache.remove(newestPts) ?: break
+                    cachedBytes -= removed.byteCount
+                } else {
+                    val iterator = frameCache.entries.iterator()
+                    if (!iterator.hasNext()) break
+                    val oldest = iterator.next()
+                    cachedBytes -= oldest.value.byteCount
+                    iterator.remove()
+                }
             }
         }
     }
@@ -761,6 +874,9 @@ class FrameStepReader(
         inputEos = false
         outputEos = false
         lastDecodedPtsUs = -1L
+        reverseBackfillActive = false
+        reverseBackfillAnchorUs = -1L
+        lastReverseBackfillCachedPtsUs = -1L
     }
 
     override fun close() {
@@ -794,5 +910,6 @@ class FrameStepReader(
         private const val REVERSE_PTS_ROUNDING_TOLERANCE_US = 2_000L
         private const val PREFETCH_TIMEOUT_MS = 100L
         private const val PREFETCH_MAX_ITERATIONS = 32
+        private const val REVERSE_BACKFILL_TRIGGER_US = 1_500_000L
     }
 }
