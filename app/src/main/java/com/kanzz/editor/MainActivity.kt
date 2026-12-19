@@ -807,6 +807,9 @@ class MainActivity : AppCompatActivity() {
     private val proxyAutoIdleDelayMs = 600L
     // FPS sumber dibaca sekali per URI; frame-step tidak boleh menebak 30 FPS untuk semua video.
     private val frameStepFpsCache = HashMap<String, Double>()
+    // Learn actual source cadence from successfully presented PTS values.
+    private val frameStepLastSourcePtsUs = HashMap<String, Long>()
+    private val frameStepObservedIntervalsUs = HashMap<String, MutableList<Long>>()
 
     private fun scheduleAutomaticScrubProxyResume(reason: String) {
         if (!proxyGenerationIsAutomatic && !proxyAutoPaused) return
@@ -5417,6 +5420,35 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun frameStepCadenceKey(clip: VideoClip, direction: Int): String =
+        "${clip.id}:${if (direction < 0) "reverse" else "forward"}"
+
+    private fun observedFrameStepIntervalUs(clip: VideoClip, direction: Int): Long? {
+        val samples = frameStepObservedIntervalsUs[frameStepCadenceKey(clip, direction)] ?: return null
+        if (samples.isEmpty()) return null
+        val sorted = samples.sorted()
+        return sorted[sorted.size / 2].takeIf { it in 1_000L..1_000_000L }
+    }
+
+    private fun recordFrameStepSourcePts(clip: VideoClip, direction: Int, ptsUs: Long) {
+        if (ptsUs < 0L) return
+        val key = frameStepCadenceKey(clip, direction)
+        val previous = frameStepLastSourcePtsUs.put(key, ptsUs)
+        if (previous != null) {
+            val delta = kotlin.math.abs(ptsUs - previous)
+            if (delta in 1_000L..1_000_000L) {
+                val samples = frameStepObservedIntervalsUs.getOrPut(key) { mutableListOf() }
+                samples.add(delta)
+                while (samples.size > 7) samples.removeAt(0)
+            }
+        }
+    }
+
+    private fun expectedFrameStepIntervalUs(clip: VideoClip, direction: Int): Long {
+        val metadataIntervalUs = (1_000_000.0 / frameStepSourceFps(clip)).roundToLong().coerceAtLeast(1L)
+        return maxOf(33_333L, observedFrameStepIntervalUs(clip, direction) ?: metadataIntervalUs)
+    }
+
     /**
      * Hitung target satu frame sumber berikutnya tanpa mengubah playhead/UI.
      * Commit dilakukan hanya setelah frame target berhasil didekode.
@@ -5437,16 +5469,15 @@ class MainActivity : AppCompatActivity() {
         val fps = frameStepSourceFps(clip)
         val speed = clip.speed.coerceIn(0.25f, 4f).toDouble()
         val sourcePositionMs = clip.sourceStartMs +
-            ((position - clip.timelineStartMs).coerceAtLeast(0L) * speed).toLong()
-        val currentFrameIndex = (sourcePositionMs * fps / 1000.0).roundToLong()
-        val frameStride = (fps / 30.0).roundToLong().coerceAtLeast(1L)
-        val nextFrameIndex = (currentFrameIndex + direction * frameStride).coerceAtLeast(0L)
-        val nextSourcePositionMs = (nextFrameIndex * 1000.0 / fps).roundToLong()
+            ((position - clip.timelineStartMs).coerceAtLeast(0L) * speed).toDouble()
+        val sourceIntervalMs = expectedFrameStepIntervalUs(clip, direction) / 1_000.0
+        val nextSourcePositionMs = (sourcePositionMs + direction * sourceIntervalMs)
+            .coerceIn(clip.sourceStartMs.toDouble(), (clip.sourceStartMs + clip.durationMs).toDouble())
         var target = clip.timelineStartMs +
-            ((nextSourcePositionMs - clip.sourceStartMs).toDouble() / speed).roundToLong()
+            ((nextSourcePositionMs - clip.sourceStartMs).coerceAtLeast(0.0) / speed).roundToLong()
 
         if (direction < 0 && target >= position && position > clip.timelineStartMs) {
-            val frameTimelineMs = (maxOf(33.0, 1000.0 / fps) / speed).roundToLong().coerceAtLeast(1L)
+            val frameTimelineMs = (sourceIntervalMs / speed).roundToLong().coerceAtLeast(1L)
             target = (position - frameTimelineMs).coerceAtLeast(clip.timelineStartMs)
         }
 
@@ -5455,11 +5486,10 @@ class MainActivity : AppCompatActivity() {
             val previousFps = frameStepSourceFps(previous)
             val previousSpeed = previous.speed.coerceIn(0.25f, 4f).toDouble()
             val previousSourceEnd = previous.sourceStartMs + previous.durationMs
-            val previousLastFrame = kotlin.math.floor(previousSourceEnd * previousFps / 1000.0)
-                .toLong().coerceAtLeast(0L)
-            val previousFrameSourceMs = (previousLastFrame * 1000.0 / previousFps).roundToLong()
+            val previousIntervalMs = expectedFrameStepIntervalUs(previous, direction) / 1_000.0
+            val previousFrameSourceMs = previousSourceEnd.toDouble() - previousIntervalMs
             target = previous.timelineStartMs +
-                ((previousFrameSourceMs - previous.sourceStartMs).coerceAtLeast(0L) /
+                ((previousFrameSourceMs - previous.sourceStartMs).coerceAtLeast(0.0) /
                     previousSpeed).roundToLong()
         } else if (direction > 0 && target >= clip.timelineEndMs && clipIndex < clips.lastIndex) {
             target = clips[clipIndex + 1].timelineStartMs
@@ -5549,7 +5579,13 @@ class MainActivity : AppCompatActivity() {
                 frameStepReader = it
             }
         }
-        activeReader.request(clip.sourceUri, sourceFrameTimeMs, direction) { bitmap, actualPtsUs ->
+        val expectedIntervalUs = expectedFrameStepIntervalUs(clip, direction)
+        activeReader.request(
+            clip.sourceUri,
+            sourceFrameTimeMs,
+            direction,
+            expectedFrameIntervalUs = if (direction < 0) expectedIntervalUs else -1L
+        ) { bitmap, actualPtsUs ->
             if (!frameStepPreviewActive || sessionId != frameStepSessionId || isDestroyed) return@request
             frameStepDecodeInFlight = false
             if (bitmap == null) {
@@ -5561,6 +5597,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 return@request
             }
+            recordFrameStepSourcePts(clip, direction, actualPtsUs)
             // Pertahankan tampilan sekitar 30 frame/detik: sumber 60 fps
             // menampilkan setiap frame kedua (33 ms), sumber 30 fps tiap frame.
             val baseIntervalMs = (maxOf(33.0, 1_000.0 / fps) / speed)
