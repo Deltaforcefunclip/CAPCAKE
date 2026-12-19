@@ -14,11 +14,8 @@ android {
         versionCode = 1
         versionName = "1.0"
 
-        // CUPCAKE is currently built for the user's ARM64 Android device.
-        // Avoid bundling unused 32-bit and x86 native libraries.
-        ndk {
-            abiFilters += listOf("arm64-v8a")
-        }
+        // Keep the original ARM64-only packaging used by build #2032.
+        ndk { abiFilters += "arm64-v8a" }
     }
 
 
@@ -43,14 +40,6 @@ android {
         }
         buildTypes.getByName("debug") {
             signingConfig = signingConfigs.getByName("stable")
-        }
-    }
-
-    // Sherpa ONNX's AAR also contains desktop Windows/macOS binaries as
-    // Java resources. They are never used by Android and must not ship in the APK.
-    packaging {
-        resources {
-            excludes += "sherpa-onnx/native/**"
         }
     }
 
