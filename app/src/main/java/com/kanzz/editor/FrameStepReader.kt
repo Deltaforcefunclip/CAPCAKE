@@ -345,7 +345,16 @@ class FrameStepReader(
                 outputIndex >= 0 -> {
                     val isEos = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                     var bitmap: Bitmap? = null
-                    if (info.size > 0) {
+                    val ptsUs = info.presentationTimeUs
+                    // MediaCodec may need to decode an entire GOP after seekTo().
+                    // Converting every intermediate 1080p YUV frame to ARGB is
+                    // expensive and can exhaust the cold-start window. Only materialize
+                    // frames close enough to be a valid target/nearest-frame candidate.
+                    val candidateDistance = abs(ptsUs - targetUs)
+                    val shouldConvert = info.size > 0 &&
+                        (candidateDistance <= NEAREST_FRAME_TOLERANCE_US ||
+                            ptsUs >= targetUs - (frameDurationUs / 2L))
+                    if (shouldConvert) {
                         val image = runCatching { activeCodec.getOutputImage(outputIndex) }.getOrNull()
                         if (image != null) {
                             if (!firstOutputImageLogged) {
@@ -372,14 +381,13 @@ class FrameStepReader(
                             Log.w(TAG, "FRAME_STEP_IMAGE_REJECTED ptsUs=${info.presentationTimeUs} imageFormat=${image.format} width=${image.width} height=${image.height} planes=${image.planes.size}")
                         }
                     }
-                    val ptsUs = info.presentationTimeUs
                     activeCodec.releaseOutputBuffer(outputIndex, false)
                     lastOutputPtsUs = ptsUs
+                    // Track decoder progress even when intermediate images are skipped.
+                    lastDecodedPtsUs = ptsUs
 
                     if (bitmap != null) {
-                        lastDecodedPtsUs = ptsUs
                         putCachedFrame(ptsUs, bitmap)
-                        val candidateDistance = abs(ptsUs - targetUs)
                         if (candidateDistance < closestDistanceUs) {
                             closestDistanceUs = candidateDistance
                             closestFrame = DecodedFrame(ptsUs, bitmap)
