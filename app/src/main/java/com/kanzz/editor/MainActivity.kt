@@ -5538,7 +5538,11 @@ class MainActivity : AppCompatActivity() {
             // Reverse tidak boleh melampaui 30 presentasi/detik, walaupun decoder
             // menyelesaikan banyak frame sekaligus. Gunakan deadline absolut agar
             // waktu tunggu frame aktif bisa dipakai decoder menyiapkan frame berikutnya.
-            val frameIntervalMs = maxOf(33L, baseIntervalMs)
+            // Reverse decoding on this device cannot reliably sustain 30 presentations/s
+            // across GOP/cache boundaries. Give the decoder 50ms per reverse frame
+            // (20fps); forward stepping keeps its existing 30fps cap.
+            val frameIntervalMs = if (direction < 0) maxOf(50L, baseIntervalMs)
+                else maxOf(33L, baseIntervalMs)
             val now = SystemClock.uptimeMillis()
             val presentationAt = if (frameStepNextPresentationAtMs == 0L) now
                 else maxOf(now, frameStepNextPresentationAtMs)
