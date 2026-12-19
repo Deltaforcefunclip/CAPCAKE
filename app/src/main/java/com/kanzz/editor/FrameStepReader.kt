@@ -602,6 +602,8 @@ class FrameStepReader(
         synchronized(lock) { pending = null }
         needsResync = true
         forceReopenOnNextRequest = false
+        lastRequestedTargetUs = -1L
+        lastRequestWasReverse = false
         Log.d(TAG, "Frame-step session reset; next request performs one resync")
     }
 
@@ -624,8 +626,6 @@ class FrameStepReader(
         inputEos = false
         outputEos = false
         lastDecodedPtsUs = -1L
-        lastRequestedTargetUs = -1L
-        lastRequestWasReverse = false
     }
 
     override fun close() {
