@@ -296,6 +296,7 @@ class FrameStepReader(
         var iterations = 0
         val startedAt = SystemClock.elapsedRealtime()
         var lastOutputPtsUs = -1L
+        var firstOutputImageLogged = false
 
         // A codec that stops producing output must not occupy the single worker
         // indefinitely; otherwise every later frame-step request remains queued.
@@ -336,10 +337,14 @@ class FrameStepReader(
                     if (info.size > 0) {
                         val image = runCatching { activeCodec.getOutputImage(outputIndex) }.getOrNull()
                         if (image != null) {
+                            if (!firstOutputImageLogged) {
+                                firstOutputImageLogged = true
+                                Log.d(TAG, "FRAME_STEP_IMAGE_INFO ptsUs=${info.presentationTimeUs} imageFormat=${image.format} width=${image.width} height=${image.height} planes=${image.planes.size} crop=${image.cropRect} strides=${image.planes.joinToString { \"${it.rowStride}/${it.pixelStride}\" }}")
+                            }
                             bitmap = try {
                                 imageToBitmap(image)
                             } catch (error: Throwable) {
-                                Log.w(TAG, "Frame-step YUV conversion failed", error)
+                                Log.w(TAG, "FRAME_STEP_IMAGE_CONVERSION_EXCEPTION ptsUs=${info.presentationTimeUs} imageFormat=${image.format}", error)
                                 null
                             } finally {
                                 image.close()
@@ -351,6 +356,9 @@ class FrameStepReader(
                                     it.getInteger(MediaFormat.KEY_COLOR_FORMAT) else -1
                             } ?: -1
                             Log.w(TAG, "FRAME_STEP_OUTPUT_IMAGE_NULL ptsUs=${info.presentationTimeUs} size=${info.size} colorFormat=$colorFormat format=$outputFormat")
+                        }
+                        if (image != null && bitmap == null) {
+                            Log.w(TAG, "FRAME_STEP_IMAGE_REJECTED ptsUs=${info.presentationTimeUs} imageFormat=${image.format} width=${image.width} height=${image.height} planes=${image.planes.size}")
                         }
                     }
                     val ptsUs = info.presentationTimeUs
@@ -408,12 +416,18 @@ class FrameStepReader(
      * Plane row/pixel strides are honored; no assumptions are made about NV12/NV21.
      */
     private fun imageToBitmap(image: android.media.Image): Bitmap? {
-        if (image.format != android.graphics.ImageFormat.YUV_420_888) return null
+        if (image.format != android.graphics.ImageFormat.YUV_420_888) {
+            Log.w(TAG, "FRAME_STEP_UNSUPPORTED_IMAGE_FORMAT format=${image.format} width=${image.width} height=${image.height}")
+            return null
+        }
         val width = image.width
         val height = image.height
         if (width <= 0 || height <= 0) return null
         val planes = image.planes
-        if (planes.size < 3) return null
+        if (planes.size < 3) {
+            Log.w(TAG, "FRAME_STEP_INVALID_PLANE_COUNT count=${planes.size} format=${image.format}")
+            return null
+        }
         val yPlane = planes[0]
         val uPlane = planes[1]
         val vPlane = planes[2]
