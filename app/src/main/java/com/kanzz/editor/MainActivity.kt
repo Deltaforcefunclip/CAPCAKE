@@ -5604,18 +5604,18 @@ class MainActivity : AppCompatActivity() {
                     frameStepNextPresentationAtMs = presentNow + frameIntervalMs
                     frameStepPendingPresentations = (frameStepPendingPresentations - 1).coerceAtLeast(0)
                     imageView.setImageBitmap(bitmap)
-                imageView.visibility = View.VISIBLE
-                applyPreviewTransform()
-                frameStepLastPresentedAtMs = SystemClock.uptimeMillis()
-                recordPlaybackDiagnostic(
-                    "FRAME_STEP_SOURCE_FRAME_READY clip=${clip.id.take(8)} " +
-                        "sourcePts=${actualPtsUs}us fps=$fps size=${bitmap.width}x${bitmap.height} " +
-                        "scheduledAt=$presentationAt"
-                )
-                commitFrameStepPosition(actualTimelineMs)
-                // Refill the single decode-ahead slot only when presentation frees
-                // capacity. This prevents a fast reverse decoder from building an
-                // unbounded queue of stale bitmaps behind the presentation clock.
+                    imageView.visibility = View.VISIBLE
+                    applyPreviewTransform()
+                    frameStepLastPresentedAtMs = presentNow
+                    recordPlaybackDiagnostic(
+                        "FRAME_STEP_SOURCE_FRAME_READY clip=${clip.id.take(8)} " +
+                            "sourcePts=${actualPtsUs}us fps=$fps size=${bitmap.width}x${bitmap.height} " +
+                            "presentedAt=$presentNow"
+                    )
+                    commitFrameStepPosition(actualTimelineMs)
+                    // Refill the single decode-ahead slot only when presentation frees
+                    // capacity. This prevents a fast reverse decoder from building an
+                    // unbounded queue of stale bitmaps behind the presentation clock.
                     if (frameStepPendingPresentations < 2 && !frameStepDecodeInFlight) {
                         advanceFrameStep(sessionId, direction)
                     }
