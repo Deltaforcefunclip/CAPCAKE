@@ -347,7 +347,7 @@ class FrameStepReader(
                         if (image != null) {
                             if (!firstOutputImageLogged) {
                                 firstOutputImageLogged = true
-                                Log.d(TAG, "FRAME_STEP_IMAGE_INFO ptsUs=${info.presentationTimeUs} imageFormat=${image.format} width=${image.width} height=${image.height} planes=${image.planes.size} crop=${image.cropRect} strides=${image.planes.joinToString { \"${it.rowStride}/${it.pixelStride}\" }}")
+                                Log.d(TAG, "FRAME_STEP_IMAGE_INFO ptsUs=${info.presentationTimeUs} imageFormat=${image.format} width=${image.width} height=${image.height} planes=${image.planes.size} crop=${image.cropRect} strides=${image.planes.joinToString { "${it.rowStride}/${it.pixelStride}" }}")
                             }
                             bitmap = try {
                                 imageToBitmap(image)
