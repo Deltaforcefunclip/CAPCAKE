@@ -5564,14 +5564,16 @@ class MainActivity : AppCompatActivity() {
             // menampilkan setiap frame kedua (33 ms), sumber 30 fps tiap frame.
             val baseIntervalMs = (maxOf(33.0, 1_000.0 / fps) / speed)
                 .roundToLong().coerceAtLeast(1L)
-            // Reverse tidak boleh melampaui 30 presentasi/detik, walaupun decoder
-            // menyelesaikan banyak frame sekaligus. Gunakan deadline absolut agar
-            // waktu tunggu frame aktif bisa dipakai decoder menyiapkan frame berikutnya.
-            // Reverse decoding on this device cannot reliably sustain 30 presentations/s
-            // across GOP/cache boundaries. Give the decoder 50ms per reverse frame
-            // (20fps); forward stepping keeps its existing 30fps cap.
-            val frameIntervalMs = if (direction < 0) maxOf(50L, baseIntervalMs)
-                else maxOf(33L, baseIntervalMs)
+            // Reverse playback must run at 0.50x of the source timeline:
+            // each decoded timeline step represents one normal frame interval,
+            // so hold it for twice that interval before presenting the next frame.
+            // This is independent of decoder speed; late decode never shortens it.
+            // Forward stepping retains its existing 30fps presentation cap.
+            val frameIntervalMs = if (direction < 0) {
+                maxOf(66L, baseIntervalMs * 2L)
+            } else {
+                maxOf(33L, baseIntervalMs)
+            }
             val now = SystemClock.uptimeMillis()
             // Deadline ini hanya diperbarui saat bitmap benar-benar ditampilkan,
             // bukan saat decode selesai. Jika main thread terlambat lalu beberapa
