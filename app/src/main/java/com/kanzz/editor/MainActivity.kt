@@ -4498,6 +4498,9 @@ class MainActivity : AppCompatActivity() {
                     updatePlayButton()
                     handler.post { ensureScrubProxiesInBackground("project-open") }
                 }
+                if (!player.isPlaying && !player.playWhenReady) {
+                    scheduleFrameStepPrewarm("player-ready-paused")
+                }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -4578,16 +4581,6 @@ class MainActivity : AppCompatActivity() {
                     reverseFrameStepReader?.cancelPending()
                 } else {
                     scheduleFrameStepPrewarm("player-paused")
-                }
-            }
-
-            // Pause bisa terjadi saat player masih BUFFERING (mis. setelah frame-step
-            // melakukan seek final). Coba prewarm lagi saat decoder benar-benar READY.
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_READY && !player.isPlaying &&
-                    !player.playWhenReady
-                ) {
-                    scheduleFrameStepPrewarm("player-ready-paused")
                 }
             }
         }
