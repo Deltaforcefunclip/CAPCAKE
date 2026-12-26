@@ -14,7 +14,8 @@ import com.cupcake.scrubengine.VideoClipInfo
 
 /**
  * Jembatan terisolasi antara waktu timeline CAPCAKE dan waktu sumber media.
- * Belum dipasang ke MainActivity; ExoPlayer tetap menjadi renderer aktif.
+ * Dipasang pasif oleh MainActivity; feature flag tetap OFF sehingga ExoPlayer
+ * tetap menjadi renderer tunggal. Adapter tidak mengambil alih seek preview.
  */
 class CupcakeScrubEngineAdapter(
     context: Context,
