@@ -41,8 +41,11 @@ class CupcakeScrubEngineTextureHost(
 
     init {
         surfaceTextureListener = this
-        isOpaque = true
-        visibility = GONE
+        // Keep the TextureView attached/visible so Android can provision a Surface,
+        // while remaining fully transparent until a native frame is approved.
+        isOpaque = false
+        alpha = 0f
+        visibility = VISIBLE
     }
 
     override fun onSurfaceTextureAvailable(
