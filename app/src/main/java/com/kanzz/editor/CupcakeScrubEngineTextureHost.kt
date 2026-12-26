@@ -83,7 +83,17 @@ class CupcakeScrubEngineTextureHost(
 
         lease.retired = true
         Log.i(TAG, "ENGINE_TEXTURE_SURFACE_RETIRED generation=${lease.generation}")
-        lifecycleListener?.onEngineSurfaceDestroyed(lease.generation)
+        val listener = lifecycleListener
+        if (listener == null) {
+            // No bridge can have attached this lease to native; release our
+            // Surface wrapper and let TextureView release its SurfaceTexture.
+            leases.remove(lease.generation)
+            lease.surface.release()
+            Log.i(TAG, "ENGINE_TEXTURE_SURFACE_RELEASED_WITHOUT_BRIDGE generation=${lease.generation}")
+            return true
+        }
+
+        listener.onEngineSurfaceDestroyed(lease.generation)
 
         // The host retains both objects. The lifecycle bridge must call
         // releaseAfterNativeDetach(generation) only after native detach has
