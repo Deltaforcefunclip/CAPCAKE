@@ -55,7 +55,11 @@ internal class CupcakeScrubRequestCoordinator(
     }
 
     fun request(positionMs: Long, mode: ScrubMode = ScrubMode.NORMAL_DRAG, direction: Int = 0) {
-        if (!accepting || fallbackStarted) return
+        if (fallbackStarted) return
+        if (!accepting) {
+            onExoPlayerFallback(positionMs.coerceAtLeast(0L))
+            return
+        }
         if (adapter.resolveTimelinePosition(positionMs) == null) {
             fallback(positionMs, "unmapped_timeline_target")
             return
