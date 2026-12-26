@@ -143,6 +143,29 @@ class CupcakePreviewRendererLifecycleControllerTest {
     }
 
     @Test
+    fun editorCloseWhileDetachIsPendingSettlesNativeOwnershipWithoutShowingRenderer() {
+        val controller = activeEngineController()
+
+        assertEquals(
+            listOf(
+                CupcakePreviewRendererLifecycleController.Effect.HIDE_SCRUB_ENGINE,
+                CupcakePreviewRendererLifecycleController.Effect.DETACH_ENGINE_SURFACE
+            ),
+            controller.setEditorVisible(false)
+        )
+        assertEquals(true, controller.snapshot().detachPending)
+
+        assertEquals(
+            emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
+            controller.onEngineDetached()
+        )
+        assertFalse(controller.snapshot().detachPending)
+        assertFalse(controller.snapshot().nativeAttached)
+        assertEquals(CupcakePreviewRendererLifecycleController.Renderer.NONE,
+            controller.snapshot().renderer)
+    }
+
+    @Test
     fun lateFrameFromDestroyedSurfaceCannotActivateRenderer() {
         val controller = activeEngineController()
         val oldGeneration = controller.snapshot().nativeSurfaceGeneration
