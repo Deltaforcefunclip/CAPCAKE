@@ -77,6 +77,19 @@ class CupcakePreviewRendererLifecycleControllerTest {
     }
 
     @Test
+    fun failedNativeAttachFallsBackToExoWithoutRetryLoop() {
+        val controller = readyForScrub()
+        assertEquals(
+            listOf(CupcakePreviewRendererLifecycleController.Effect.SHOW_EXOPLAYER),
+            controller.onEngineAttached(false)
+        )
+        assertEquals(CupcakePreviewRendererLifecycleController.Renderer.EXOPLAYER,
+            controller.snapshot().renderer)
+        assertFalse(controller.snapshot().attachPending)
+        assertFalse(controller.snapshot().nativeAttached)
+    }
+
+    @Test
     fun disabledFeatureNeverAttachesEngine() {
         val controller = CupcakePreviewRendererLifecycleController()
         controller.setEditorVisible(true)
