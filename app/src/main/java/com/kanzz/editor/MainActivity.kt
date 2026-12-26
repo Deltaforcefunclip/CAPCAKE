@@ -136,8 +136,9 @@ class MainActivity : AppCompatActivity() {
     private var scrubEngineTextureHost: CupcakeScrubEngineTextureHost? = null
     private var scrubEngineAdapter: CupcakeScrubEngineAdapter? = null
     private var scrubRendererBridge: CupcakePreviewRendererLifecycleBridge? = null
+    private var scrubRequestCoordinator: CupcakeScrubRequestCoordinator? = null
     private var activityIsResumed = false
-    private val scrubEngineFeatureEnabled = false
+    private val scrubEngineFeatureEnabled = true
     private var fontPickerOriginalFont: String? = null
     private var fontPickerClipId: String? = null
     private val textClipManager = TextClipManager()
@@ -407,17 +408,9 @@ class MainActivity : AppCompatActivity() {
     private var isTimelineScrubbing = false
     private val scrubFinishRunnable = Runnable {
         if (isTimelineScrubbing) {
-            // Keluar dari mode scrubbing, lalu lakukan seek akhir yang presisi.
-            player.setScrubbingModeEnabled(false)
-            player.setSeekParameters(SeekParameters.EXACT)
-            seekTimelinePosition(pendingScrubPositionMs)
-
-            // Tahan indikator waktu pada target jari sampai seek akhir diproses.
-            handler.postDelayed({
-                isTimelineScrubbing = false
-                scrubRendererBridge?.setScrubGestureActive(false)
-                updateTime()
-            }, 150L)
+            // Native Surface harus selesai detach sebelum ExoPlayer menerima seek akhir.
+            scrubRequestCoordinator?.finish(pendingScrubPositionMs)
+                ?: seekTimelinePosition(pendingScrubPositionMs)
         }
     }
 
@@ -675,6 +668,19 @@ class MainActivity : AppCompatActivity() {
         scrubEngineTextureHost = host
         scrubEngineAdapter = adapter
         scrubRendererBridge = bridge
+        scrubRequestCoordinator = CupcakeScrubRequestCoordinator(
+            adapter = adapter,
+            bridge = bridge,
+            onExoPlayerFallback = { positionMs ->
+                player.setScrubbingModeEnabled(false)
+                player.setSeekParameters(SeekParameters.EXACT)
+                seekTimelinePosition(positionMs)
+                handler.postDelayed({
+                    isTimelineScrubbing = false
+                    updateTime()
+                }, 150L)
+            }
+        )
 
         bridge.setFeatureEnabled(scrubEngineFeatureEnabled)
         bridge.setEditorVisible(true)
@@ -682,7 +688,7 @@ class MainActivity : AppCompatActivity() {
         bridge.setPlaybackActive(player.isPlaying)
         Log.i(
             "CAPCAKE_SCRUB_BRIDGE",
-            "PASSIVE_INSTALLED featureEnabled=$scrubEngineFeatureEnabled renderer=EXOPLAYER"
+            "NATIVE_RENDERER_ENABLED featureEnabled=$scrubEngineFeatureEnabled renderer=EXOPLAYER_UNTIL_FIRST_NATIVE_FRAME"
         )
     }
 
@@ -693,6 +699,8 @@ class MainActivity : AppCompatActivity() {
     private fun releaseScrubEngineLifecycleBridge() {
         val bridge = scrubRendererBridge
         val adapter = scrubEngineAdapter
+        scrubRequestCoordinator?.close()
+        scrubRequestCoordinator = null
         scrubRendererBridge = null
         scrubEngineTextureHost = null
         scrubEngineAdapter = null
@@ -2206,12 +2214,13 @@ class MainActivity : AppCompatActivity() {
                 pendingScrubPositionMs = position
                 if (!isTimelineScrubbing) {
                     isTimelineScrubbing = true
-                    scrubRendererBridge?.setScrubGestureActive(true)
                     if (player.isPlaying) player.pause()
                     player.setScrubbingModeEnabled(true)
+                    scrubRequestCoordinator?.begin()
                     updatePlayButton()
                 }
-                seekTimelinePosition(position)
+                scrubRequestCoordinator?.request(position)
+                    ?: seekTimelinePosition(position)
 
                 handler.removeCallbacks(scrubFinishRunnable)
                 handler.postDelayed(scrubFinishRunnable, 140L)
