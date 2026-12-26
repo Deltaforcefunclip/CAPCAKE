@@ -3,9 +3,9 @@ package com.kanzz.editor
 /**
  * Pure lifecycle state machine for the future preview renderer hand-off.
  *
- * It emits effects only; it never touches Android Views, PlayerView, Surface,
- * or the native engine. A future MainActivity bridge must execute each effect
- * and report completion through the matching callback.
+ * Surface generations prevent a delayed attach/frame callback for a destroyed
+ * TextureView surface from being mistaken for the replacement surface.
+ * This class emits effects only; it never touches Android Views or JNI.
  */
 internal class CupcakePreviewRendererLifecycleController {
 
@@ -29,7 +29,10 @@ internal class CupcakePreviewRendererLifecycleController {
         val attachPending: Boolean,
         val detachPending: Boolean,
         val frameReady: Boolean,
-        val attachFailed: Boolean
+        val attachFailed: Boolean,
+        val surfaceGeneration: Long,
+        val attachGeneration: Long,
+        val nativeSurfaceGeneration: Long
     )
 
     private var featureEnabled = false
@@ -38,6 +41,9 @@ internal class CupcakePreviewRendererLifecycleController {
     private var playbackActive = false
     private var scrubGestureActive = false
     private var surfaceAvailable = false
+    private var surfaceGeneration = 0L
+    private var attachGeneration = -1L
+    private var nativeSurfaceGeneration = -1L
     private var nativeAttached = false
     private var attachPending = false
     private var detachPending = false
@@ -54,7 +60,10 @@ internal class CupcakePreviewRendererLifecycleController {
         attachPending = attachPending,
         detachPending = detachPending,
         frameReady = frameReady,
-        attachFailed = attachFailed
+        attachFailed = attachFailed,
+        surfaceGeneration = surfaceGeneration,
+        attachGeneration = attachGeneration,
+        nativeSurfaceGeneration = nativeSurfaceGeneration
     )
 
     fun setFeatureEnabled(enabled: Boolean) = change {
@@ -82,33 +91,51 @@ internal class CupcakePreviewRendererLifecycleController {
     }
 
     fun onSurfaceAvailable() = change {
+        if (!surfaceAvailable) surfaceGeneration++
         surfaceAvailable = true
         frameReady = false
         attachFailed = false
     }
 
     fun onSurfaceDestroyed() = change {
+        if (surfaceAvailable) surfaceGeneration++
         surfaceAvailable = false
         frameReady = false
     }
 
-    /** Report completion of ATTACH_ENGINE_SURFACE. */
-    fun onEngineAttached(success: Boolean) = change {
+    /**
+     * Complete the attach effect using the generation captured when the effect
+     * was emitted (snapshot().attachGeneration). Always report native success,
+     * even if that surface was destroyed while attach was in flight.
+     */
+    fun onEngineAttached(
+        success: Boolean,
+        generation: Long = attachGeneration
+    ) = change {
+        if (!attachPending || generation != attachGeneration) return@change
         attachPending = false
         nativeAttached = success
+        nativeSurfaceGeneration = if (success) generation else -1L
         frameReady = false
-        attachFailed = !success
+        attachFailed = !success && generation == surfaceGeneration
     }
 
-    /** Call only after the engine confirms that a new preview frame is ready. */
-    fun onEngineFrameReady() = change {
-        if (nativeAttached) frameReady = true
+    /** Ignore a late frame callback unless it belongs to the currently attached Surface. */
+    fun onEngineFrameReady(
+        generation: Long = nativeSurfaceGeneration
+    ) = change {
+        if (nativeAttached && generation == nativeSurfaceGeneration &&
+            generation == surfaceGeneration && surfaceAvailable
+        ) {
+            frameReady = true
+        }
     }
 
     /** Report completion of DETACH_ENGINE_SURFACE. */
     fun onEngineDetached() = change {
         detachPending = false
         nativeAttached = false
+        nativeSurfaceGeneration = -1L
         frameReady = false
     }
 
@@ -120,11 +147,11 @@ internal class CupcakePreviewRendererLifecycleController {
     private fun reconcile(): List<Effect> {
         val canUseEngine =
             featureEnabled &&
-            editorVisible &&
-            activityResumed &&
-            !playbackActive &&
-            scrubGestureActive &&
-            surfaceAvailable
+                editorVisible &&
+                activityResumed &&
+                !playbackActive &&
+                scrubGestureActive &&
+                surfaceAvailable
 
         val effects = mutableListOf<Effect>()
 
@@ -137,6 +164,23 @@ internal class CupcakePreviewRendererLifecycleController {
                 renderer = Renderer.NONE
                 effects += Effect.HIDE_EXOPLAYER
             }
+        }
+
+        // An attach can finish after its TextureView surface was destroyed and
+        // replaced. Detach that old native target before attaching the new one.
+        val attachedToStaleSurface =
+            nativeAttached && nativeSurfaceGeneration != surfaceGeneration
+
+        if (attachedToStaleSurface) {
+            if (renderer == Renderer.SCRUB_ENGINE) {
+                renderer = Renderer.NONE
+                effects += Effect.HIDE_SCRUB_ENGINE
+            }
+            if (!detachPending) {
+                detachPending = true
+                effects += Effect.DETACH_ENGINE_SURFACE
+            }
+            return effects
         }
 
         if (!canUseEngine) {
@@ -176,6 +220,7 @@ internal class CupcakePreviewRendererLifecycleController {
                 effects += Effect.HIDE_EXOPLAYER
             }
             attachPending = true
+            attachGeneration = surfaceGeneration
             effects += Effect.ATTACH_ENGINE_SURFACE
             return effects
         }
