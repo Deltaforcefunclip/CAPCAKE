@@ -38,6 +38,8 @@ internal class CupcakePreviewRendererLifecycleBridge(
     private val controllerGenerationByHostGeneration = mutableMapOf<Long, Long>()
     private var activeControllerGeneration = -1L
     private var closed = false
+    private var closeCallback: (() -> Unit)? = null
+    private var closeCallbackDelivered = false
 
     init {
         host.lifecycleListener = this
@@ -156,10 +158,14 @@ internal class CupcakePreviewRendererLifecycleBridge(
                     // A successful attach still needs a matching native detach.
                     if (success) {
                         adapter.detachSurface {
-                            dispatch { releaseLeaseIfRetired(generation) }
+                            dispatch {
+                                releaseLeaseIfRetired(generation)
+                                finishCloseIfIdle()
+                            }
                         }
                     } else {
                         releaseLeaseIfRetired(generation)
+                        finishCloseIfIdle()
                     }
                     return@dispatch
                 }
@@ -177,6 +183,7 @@ internal class CupcakePreviewRendererLifecycleBridge(
             dispatch {
                 if (closed) {
                     releaseLeaseIfRetired(generation)
+                    finishCloseIfIdle()
                     return@dispatch
                 }
                 val effects = controller.onEngineDetached()
@@ -205,25 +212,40 @@ internal class CupcakePreviewRendererLifecycleBridge(
         }
     }
 
-    /** Detach the listener; does not release the adapter or alter PlayerView. */
-    fun close() = dispatch {
-        if (closed) return@dispatch
-        closed = true
-        host.lifecycleListener = null
-        val state = controller.snapshot()
-        if (state.nativeAttached && !state.detachPending) {
-            // Controller owns the renderer hand-off state; route through its
-            // normal playback gate so ExoPlayer is never shown before detach.
-            execute(controller.setPlaybackActive(true))
-        } else if (state.attachPending) {
-            // The pending callback will be handled and detached by attachCurrentGeneration.
-        } else if (state.detachPending) {
-            // A native detach is already in flight. Its completion callback
-            // owns release of the retired Surface lease; never release it here.
-        } else {
-            leasesByControllerGeneration.values.filter { it.retired }.toList()
-                .forEach { releaseLease(it.controllerGeneration) }
+    /**
+     * Detach the listener and complete only after every in-flight native attach
+     * or detach has settled. The owner may release the adapter in onClosed.
+     */
+    fun close(onClosed: (() -> Unit)? = null) = dispatch {
+        if (closeCallback == null && !closeCallbackDelivered) closeCallback = onClosed
+        if (!closed) {
+            closed = true
+            host.lifecycleListener = null
         }
+        val state = controller.snapshot()
+        when {
+            state.nativeAttached && !state.detachPending -> {
+                // Route through the controller so ExoPlayer is not shown before detach.
+                execute(controller.setPlaybackActive(true))
+            }
+            state.attachPending || state.detachPending -> Unit
+            else -> {
+                leasesByControllerGeneration.values.filter { it.retired }.toList()
+                    .forEach { releaseLease(it.controllerGeneration) }
+            }
+        }
+        finishCloseIfIdle()
+    }
+
+    private fun finishCloseIfIdle() {
+        if (!closed || closeCallbackDelivered) return
+        val state = controller.snapshot()
+        if (state.attachPending || state.detachPending || state.nativeAttached) return
+        leasesByControllerGeneration.values.filter { it.retired }.toList()
+            .forEach { releaseLease(it.controllerGeneration) }
+        closeCallbackDelivered = true
+        closeCallback?.invoke()
+        closeCallback = null
     }
 
 }
