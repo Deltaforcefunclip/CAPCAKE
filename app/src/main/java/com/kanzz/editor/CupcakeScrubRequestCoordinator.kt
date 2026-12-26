@@ -139,7 +139,11 @@ internal class CupcakeScrubRequestCoordinator(
             return
         }
 
-        bridge.onFrameRendered(surfaceGeneration, true)
+        // Do not expose an intermediate frame when a newer pointer target is queued.
+        // Keep ExoPlayer visible until the latest coalesced request succeeds.
+        if (pending == null) {
+            bridge.onFrameRendered(surfaceGeneration, true)
+        }
         pump()
     }
 
