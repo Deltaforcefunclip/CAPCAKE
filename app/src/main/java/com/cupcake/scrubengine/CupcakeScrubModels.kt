@@ -126,7 +126,7 @@ data class OverlayItem(
 
 interface CupcakeScrubEngine {
     fun attachSurface(surface: Surface, onAttached: ((Boolean) -> Unit)? = null)
-    fun detachSurface()
+    fun detachSurface(onDetached: (() -> Unit)? = null)
     fun detachSurfaceBlocking(timeoutMs: Long = 600L)
     fun scrubClip(
         context: Context,
