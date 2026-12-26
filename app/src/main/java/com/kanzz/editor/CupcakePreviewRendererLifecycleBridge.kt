@@ -2,7 +2,6 @@ package com.kanzz.editor
 
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import android.view.Surface
 
 /**
@@ -147,7 +146,7 @@ internal class CupcakePreviewRendererLifecycleBridge(
         val lease = leasesByControllerGeneration[generation]
         if (lease == null || lease.retired || !lease.surface.isValid) {
             execute(controller.onEngineAttached(false, generation))
-            releaseLease(generation)
+            releaseLeaseIfRetired(generation)
             return
         }
 
@@ -157,10 +156,10 @@ internal class CupcakePreviewRendererLifecycleBridge(
                     // A successful attach still needs a matching native detach.
                     if (success) {
                         adapter.detachSurface {
-                            dispatch { releaseLease(generation) }
+                            dispatch { releaseLeaseIfRetired(generation) }
                         }
                     } else {
-                        releaseLease(generation)
+                        releaseLeaseIfRetired(generation)
                     }
                     return@dispatch
                 }
@@ -177,7 +176,7 @@ internal class CupcakePreviewRendererLifecycleBridge(
         adapter.detachSurface {
             dispatch {
                 val effects = controller.onEngineDetached()
-                releaseLease(generation)
+                releaseLeaseIfRetired(generation)
                 execute(effects)
             }
         }
@@ -220,7 +219,4 @@ internal class CupcakePreviewRendererLifecycleBridge(
         }
     }
 
-    private companion object {
-        const val TAG = "CupcakeRendererBridge"
-    }
 }
