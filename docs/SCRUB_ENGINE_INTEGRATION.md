@@ -24,7 +24,7 @@ Sudah tersedia:
 - Native attach/detach diserialisasi pada satu worker. Callback detach baru dikirim setelah operasi native detach selesai.
 - ExoPlayer tidak disembunyikan permanen; fallback menunggu detach selesai.
 
-Bridge yang mengeksekusi effect controller pada Main thread dan mengatur PlayerView/TextureView belum dibuat. Tidak ada renderer switching runtime.
+Bridge effect controller sudah tersedia sebagai kelas terisolasi. Pengaturan PlayerView/TextureView melalui implementasi visibility dan pemasangan ke MainActivity belum dilakukan. Tidak ada renderer switching runtime.
 
 ## Tahap 4 — lifecycle controller (lulus CI)
 
@@ -43,7 +43,18 @@ Bridge yang mengeksekusi effect controller pada Main thread dan mengatur PlayerV
 - `CupcakeScrubEngineTextureHost` sekarang pasif: tidak lagi memanggil adapter/JNI attach atau detach otomatis.
 - Host memberi Surface dan generation kepada listener lifecycle bridge.
 - Surface/SurfaceTexture yang sudah dihancurkan ditahan sampai bridge mengonfirmasi native detach selesai melalui `releaseAfterNativeDetach(generation)`. Jika attach untuk generation tersebut gagal atau belum pernah dimulai, bridge boleh melepaskannya setelah memastikan tidak ada native reference.
-- Perubahan host pasif belum dihubungkan ke MainActivity dan sedang menunggu CI.
+- Perubahan host pasif dan bridge belum dihubungkan ke MainActivity dan sedang menunggu CI.
+
+## Tahap 6 — lifecycle bridge terisolasi (source-ready, menunggu CI)
+
+`CupcakePreviewRendererLifecycleBridge.kt` sekarang menjadi satu-satunya eksekutor effect controller:
+- Semua event host, perubahan lifecycle, dan callback native diarahkan ke Main thread.
+- Memetakan generation milik TextureHost ke generation milik controller; kedua penghitung tidak diasumsikan sama.
+- Attach memakai Surface lease yang cocok dengan `attachGeneration`; callback membawa generation asal.
+- Detach diserialisasi melalui adapter. Lease retired baru dilepas setelah callback detach native selesai.
+- Lease Surface yang masih aktif tetap dipertahankan saat hand-off ke ExoPlayer, sehingga Surface yang sama dapat dipakai lagi pada gesture scrub berikutnya.
+- Frame callback stale/failed tidak dapat mengaktifkan renderer engine.
+- Visibilitas renderer diserahkan melalui interface; bridge belum dipasang ke MainActivity dan belum mengubah PlayerView.
 
 ## Kontrak bridge berikutnya
 
