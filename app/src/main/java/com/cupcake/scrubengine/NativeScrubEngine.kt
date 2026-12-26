@@ -149,11 +149,12 @@ class NativeScrubEngine : CupcakeScrubEngine {
         }
     }
 
-    override fun detachSurface() {
+    override fun detachSurface(onDetached: (() -> Unit)?) {
         cancelPendingScrub()
         worker.execute {
             workerSurface = null
             if (nativeHandle != 0L) nativeDetachSurface(nativeHandle)
+            onDetached?.let { callback -> mainHandler.post { callback() } }
         }
     }
 
