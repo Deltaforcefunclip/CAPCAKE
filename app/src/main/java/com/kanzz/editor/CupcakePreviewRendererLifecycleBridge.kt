@@ -224,8 +224,10 @@ internal class CupcakePreviewRendererLifecycleBridge(
     fun close(onClosed: (() -> Unit)? = null) = dispatch {
         if (closeCallback == null && !closeCallbackDelivered) closeCallback = onClosed
         if (!closed) {
+            // Keep receiving TextureView destruction callbacks until every native
+            // attach/detach has settled. Clearing this listener here would make the
+            // host release a retired SurfaceTexture while native may still use it.
             closed = true
-            host.lifecycleListener = null
         }
         val state = controller.snapshot()
         when {
@@ -248,6 +250,9 @@ internal class CupcakePreviewRendererLifecycleBridge(
         if (state.attachPending || state.detachPending || state.nativeAttached) return
         leasesByControllerGeneration.values.filter { it.retired }.toList()
             .forEach { releaseLease(it.controllerGeneration) }
+        // No native operation can still reference a host lease at this point.
+        // It is now safe to stop receiving lifecycle callbacks from TextureView.
+        host.lifecycleListener = null
         closeCallbackDelivered = true
         closeCallback?.invoke()
         closeCallback = null
