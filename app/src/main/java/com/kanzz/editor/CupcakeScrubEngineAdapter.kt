@@ -11,7 +11,6 @@ import com.cupcake.scrubengine.NativeScrubEngine
 import com.cupcake.scrubengine.ScrubFrameResult
 import com.cupcake.scrubengine.ScrubMode
 import com.cupcake.scrubengine.VideoClipInfo
-import kotlin.math.roundToLong
 
 /**
  * Jembatan terisolasi antara waktu timeline CAPCAKE dan waktu sumber media.
@@ -40,24 +39,11 @@ class CupcakeScrubEngineAdapter(
     fun resolveTimelinePosition(timelinePositionMs: Long): SourceTarget? {
         if (released || timelinePositionMs < 0L) return null
 
-        val clip = clipManager.clips.toList().firstOrNull {
-            timelinePositionMs >= it.timelineStartMs &&
-                timelinePositionMs < it.timelineEndMs
-        } ?: return null
-
-        val speed = clip.speed
-            .takeIf { it.isFinite() && it > 0f }
-            ?.coerceIn(0.25f, 4f) ?: 1f
-        val timelineOffsetMs =
-            (timelinePositionMs - clip.timelineStartMs).coerceAtLeast(0L)
-        val sourceOffsetMs = (timelineOffsetMs.toDouble() * speed.toDouble())
-            .roundToLong()
-            .coerceIn(0L, clip.durationMs.coerceAtLeast(0L))
-        val sourceStartMs = clip.sourceStartMs.coerceAtLeast(0L)
-        val sourceEndMs = clip.sourceEndMs.coerceAtLeast(sourceStartMs)
-        val sourcePositionMs = (sourceStartMs + sourceOffsetMs)
-            .coerceIn(sourceStartMs, sourceEndMs)
-
+        val mapped = CupcakeTimelineMapper.resolve(
+            clipManager.clips.toList(),
+            timelinePositionMs
+        ) ?: return null
+        val clip = mapped.clip
         val uri = runCatching { Uri.parse(clip.sourceUri) }.getOrNull() ?: return null
         if (uri.scheme.isNullOrBlank()) return null
 
@@ -65,7 +51,7 @@ class CupcakeScrubEngineAdapter(
             clipId = clip.id,
             sourceKey = clip.sourceUri,
             uri = uri,
-            sourcePositionMs = sourcePositionMs,
+            sourcePositionMs = mapped.sourcePositionMs,
             timelinePositionMs = timelinePositionMs
         )
     }

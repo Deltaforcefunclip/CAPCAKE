@@ -43,4 +43,5 @@ dependencies {
     implementation("androidx.media3:media3-effect:1.9.0")
     // On-device neural optical-flow inference for AI Motion Blur.
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
+    testImplementation("junit:junit:4.13.2")
 }
