@@ -160,6 +160,52 @@ class CupcakePreviewRendererLifecycleControllerTest {
             controller.snapshot().renderer)
     }
 
+
+    @Test
+    fun staleAttachFailureImmediatelySchedulesAttachForReplacementSurface() {
+        val controller = readyForScrub()
+        val oldGeneration = controller.snapshot().attachGeneration
+
+        controller.onSurfaceDestroyed()
+        controller.onSurfaceAvailable()
+        val newGeneration = controller.snapshot().surfaceGeneration
+
+        assertEquals(
+            listOf(CupcakePreviewRendererLifecycleController.Effect.ATTACH_ENGINE_SURFACE),
+            controller.onEngineAttached(false, oldGeneration)
+        )
+        assertEquals(true, controller.snapshot().attachPending)
+        assertEquals(newGeneration, controller.snapshot().attachGeneration)
+        assertFalse(controller.snapshot().nativeAttached)
+    }
+
+    @Test
+    fun duplicateLateAttachCallbackCannotCompleteReplacementAttach() {
+        val controller = readyForScrub()
+        val oldGeneration = controller.snapshot().attachGeneration
+
+        controller.onSurfaceDestroyed()
+        controller.onSurfaceAvailable()
+        controller.onEngineAttached(true, oldGeneration)
+        assertEquals(
+            listOf(CupcakePreviewRendererLifecycleController.Effect.ATTACH_ENGINE_SURFACE),
+            controller.onEngineDetached()
+        )
+        val newGeneration = controller.snapshot().attachGeneration
+
+        assertEquals(emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
+            controller.onEngineAttached(false, oldGeneration))
+        assertEquals(true, controller.snapshot().attachPending)
+        assertEquals(newGeneration, controller.snapshot().attachGeneration)
+
+        assertEquals(emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
+            controller.onEngineAttached(true, newGeneration))
+        assertEquals(
+            listOf(CupcakePreviewRendererLifecycleController.Effect.SHOW_SCRUB_ENGINE),
+            controller.onEngineFrameReady(newGeneration)
+        )
+    }
+
     private fun readyForScrub(): CupcakePreviewRendererLifecycleController {
         val controller = CupcakePreviewRendererLifecycleController()
         controller.setFeatureEnabled(true)
