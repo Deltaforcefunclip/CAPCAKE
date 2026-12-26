@@ -118,6 +118,48 @@ class CupcakePreviewRendererLifecycleControllerTest {
         )
     }
 
+    @Test
+    fun surfaceRecreatedWhileAttachIsPendingDetachesOldSurfaceBeforeNewAttach() {
+        val controller = readyForScrub()
+        val oldGeneration = controller.snapshot().attachGeneration
+
+        assertEquals(emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
+            controller.onSurfaceDestroyed())
+        assertEquals(emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
+            controller.onSurfaceAvailable())
+
+        assertEquals(
+            listOf(CupcakePreviewRendererLifecycleController.Effect.DETACH_ENGINE_SURFACE),
+            controller.onEngineAttached(true, oldGeneration)
+        )
+        assertEquals(true, controller.snapshot().detachPending)
+
+        assertEquals(
+            listOf(CupcakePreviewRendererLifecycleController.Effect.ATTACH_ENGINE_SURFACE),
+            controller.onEngineDetached()
+        )
+        assertEquals(controller.snapshot().surfaceGeneration,
+            controller.snapshot().attachGeneration)
+    }
+
+    @Test
+    fun lateFrameFromDestroyedSurfaceCannotActivateRenderer() {
+        val controller = activeEngineController()
+        val oldGeneration = controller.snapshot().nativeSurfaceGeneration
+
+        assertEquals(
+            listOf(
+                CupcakePreviewRendererLifecycleController.Effect.HIDE_SCRUB_ENGINE,
+                CupcakePreviewRendererLifecycleController.Effect.DETACH_ENGINE_SURFACE
+            ),
+            controller.onSurfaceDestroyed()
+        )
+        assertEquals(emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
+            controller.onEngineFrameReady(oldGeneration))
+        assertEquals(CupcakePreviewRendererLifecycleController.Renderer.NONE,
+            controller.snapshot().renderer)
+    }
+
     private fun readyForScrub(): CupcakePreviewRendererLifecycleController {
         val controller = CupcakePreviewRendererLifecycleController()
         controller.setFeatureEnabled(true)
