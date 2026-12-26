@@ -215,10 +215,8 @@ internal class CupcakePreviewRendererLifecycleController {
         }
 
         if (!nativeAttached) {
-            if (renderer == Renderer.EXOPLAYER) {
-                renderer = Renderer.NONE
-                effects += Effect.HIDE_EXOPLAYER
-            }
+            // Keep ExoPlayer visible until the native engine has actually
+            // rendered a valid frame. Attaching a Surface alone is not a handoff.
             attachPending = true
             attachGeneration = surfaceGeneration
             effects += Effect.ATTACH_ENGINE_SURFACE
