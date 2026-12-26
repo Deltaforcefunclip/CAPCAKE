@@ -43,9 +43,9 @@ Bridge effect controller sudah tersedia sebagai kelas terisolasi. Pengaturan Pla
 - `CupcakeScrubEngineTextureHost` sekarang pasif: tidak lagi memanggil adapter/JNI attach atau detach otomatis.
 - Host memberi Surface dan generation kepada listener lifecycle bridge.
 - Surface/SurfaceTexture yang sudah dihancurkan ditahan sampai bridge mengonfirmasi native detach selesai melalui `releaseAfterNativeDetach(generation)`. Jika attach untuk generation tersebut gagal atau belum pernah dimulai, bridge boleh melepaskannya setelah memastikan tidak ada native reference.
-- Perubahan host pasif lulus cupcake asli build #2099. Bridge Tahap 6 masih menunggu hasil CI terbaru. Keduanya belum dihubungkan ke MainActivity.
+- Perubahan host pasif lulus cupcake asli build #2099. Bridge Tahap 6 sudah lolos CI #2103 dan pembaruan dokumentasinya lolos #2104. Keduanya belum dihubungkan ke MainActivity.
 
-## Tahap 6 — lifecycle bridge terisolasi (source-ready, menunggu CI)
+## Tahap 6 — lifecycle bridge terisolasi (lulus cupcake asli build #2103 dan #2104)
 
 `CupcakePreviewRendererLifecycleBridge.kt` sekarang menjadi satu-satunya eksekutor effect controller:
 - Semua event host, perubahan lifecycle, dan callback native diarahkan ke Main thread.
@@ -55,6 +55,8 @@ Bridge effect controller sudah tersedia sebagai kelas terisolasi. Pengaturan Pla
 - Lease Surface yang masih aktif tetap dipertahankan saat hand-off ke ExoPlayer, sehingga Surface yang sama dapat dipakai lagi pada gesture scrub berikutnya.
 - Frame callback stale/failed tidak dapat mengaktifkan renderer engine.
 - Visibilitas renderer diserahkan melalui interface; bridge belum dipasang ke MainActivity dan belum mengubah PlayerView.
+- Implementasi bridge lolos kompilasi dan seluruh tes JVM pada cupcake asli build #2103. Dokumentasi tahap integrasi terbaru juga lolos build #2104.
+- Kelulusan CI ini memvalidasi kompatibilitas source, bukan validasi runtime Surface/native pada perangkat.
 
 ## Kontrak bridge yang wajib dipertahankan
 
