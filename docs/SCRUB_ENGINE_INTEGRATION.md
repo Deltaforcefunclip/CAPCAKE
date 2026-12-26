@@ -78,3 +78,35 @@ Setelah bridge dan host pasif selesai, validasi perangkat mencakup klip tunggal,
 ## Catatan kompatibilitas
 
 CAPCAKE memakai Kotlin Android Views, Media3 ExoPlayer/PlayerView, applicationId `com.kanzz.editor`, minSdk 29, compileSdk/targetSdk 35. Scrub engine memakai NDK MediaCodec/MediaExtractor, EGL/GLES, dan JNI. Surface engine mempunyai EGL window surface sendiri; Surface milik ExoPlayer dan engine tidak boleh dipakai bersamaan sebagai output preview yang sama.
+
+## Tahap 7 — review rancangan pemasangan ke MainActivity (selesai; belum ada perubahan runtime)
+
+Review dilakukan pada branch integrasi setelah persetujuan untuk memeriksa rancangan saja. File runtime tidak diubah.
+
+### Temuan dari source CAPCAKE saat ini
+
+- Preview dibangun langsung di MainActivity: previewFrameContainer adalah FrameLayout, sedangkan PlayerView menjadi child pertama.
+- preview_player_view.xml memakai surface_type="texture_view". Output ExoPlayer sudah memakai TextureView; Surface engine harus tetap Surface terpisah dan tidak boleh mengambil alih Surface milik PlayerView.
+- Overlay preview (rasio, seleksi, teks, dan efek) ditambahkan sebagai sibling di atas PlayerView. Host engine nantinya harus ditempatkan di atas PlayerView, tetapi di bawah overlay yang harus tetap terlihat.
+- Transform preview seperti zoom/rotasi/geser saat ini diterapkan pada jalur preview yang ada. Engine perlu menerima transformasi visual yang setara; mengganti renderer tanpa menyamakan transform akan mengubah tampilan hasil edit.
+- Callback timeline onChange saat ini langsung mengaktifkan Media3 Scrubbing Mode, melakukan pause bila perlu, lalu memanggil seekTimelinePosition(). Setelah jeda 140 ms, scrub diselesaikan dengan seek presisi. Pemasangan engine tidak boleh sekadar menambahkan pemanggilan adapter di samping jalur lama: kedua renderer dapat berebut target dan decode.
+- CupcakeScrubEngineAdapter.resolveTimelinePosition() sudah memetakan klip, trim, speed, dan split melalui CupcakeTimelineMapper. Posisi di area kosong/bukan klip menghasilkan null; perilaku preview untuk area kosong harus ditentukan sebelum switching runtime.
+- MainActivity.onPause() sudah ada, tetapi belum ditemukan override onResume() pada source yang diperiksa. Tahap pemasangan harus menambahkan sinkronisasi lifecycle Activity yang berpasangan.
+- showHome() mengubah editorOpen menjadi false. Perubahan layar Home/Editor harus menjadi sumber event setEditorVisible, dan status playback harus mengikuti event Player, bukan hanya diperiksa sekali saat bridge dibuat.
+
+### Rancangan urutan pemasangan yang direkomendasikan
+
+1. Tambahkan host TextureView engine sebagai sibling PlayerView di dalam previewFrameContainer, dengan urutan layer yang menjaga seluruh overlay tetap di atas kedua renderer.
+2. Implementasikan RendererVisibility di MainActivity. Fungsi ini hanya mengatur visibilitas PlayerView dan host; tidak boleh melakukan attach/detach native secara langsung.
+3. Buat adapter, controller, dan bridge dalam satu pemilik lifecycle yang jelas. Feature flag harus default OFF, sehingga ExoPlayer tetap satu-satunya renderer sampai pengujian eksplisit diaktifkan.
+4. Hubungkan event editor visible/hidden, Activity resumed/paused, playback active/inactive, dan scrub gesture start/end ke bridge. Event scrub start/end perlu berasal dari batas gesture sebenarnya; callback onChange saja tidak cukup untuk membedakan awal, gerakan berulang, dan akhir gesture secara andal.
+5. Selama gesture engine aktif, satu jalur request saja yang menjadi pemilik preview. Jangan menjalankan seek ExoPlayer dan scrub native untuk target yang sama. Jika adapter tidak dapat memetakan posisi (misalnya area kosong) atau request gagal, pertahankan/fallback ke perilaku ExoPlayer yang telah ditentukan tanpa menampilkan frame engine lama sebagai frame baru.
+6. Hanya callback frame sukses untuk Surface generation aktif yang boleh menampilkan engine. Saat gesture selesai atau playback dimulai, tunggu native detach selesai sebelum menampilkan kembali ExoPlayer.
+7. Pada Activity pause/destroy dan saat kembali ke Home, tutup bridge dengan urutan aman sebelum Surface/adapter dilepas. Pastikan callback attach yang terlambat tetap diselesaikan dengan detach.
+8. Samakan transformasi preview engine dengan PlayerView dan pertahankan overlay/selection layer. Verifikasi juga resize, rotasi perangkat, Surface destroy/recreate, dan pergantian project.
+
+### Batas tahap ini
+
+- Tidak ada perubahan pada MainActivity.kt, layout preview, audio, timeline, efek, export, atau jalur playback.
+- Bridge belum dibuat instance-nya, feature flag belum diaktifkan, dan renderer engine belum ditampilkan.
+- Tahap berikutnya harus dikerjakan bertahap: wiring pasif + feature flag OFF terlebih dahulu, lalu build/tes; aktivasi renderer dan uji perangkat dilakukan terpisah setelah mendapat persetujuan.
