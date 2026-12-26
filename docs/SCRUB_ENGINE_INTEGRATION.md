@@ -107,9 +107,9 @@ Review dilakukan pada branch integrasi setelah persetujuan untuk memeriksa ranca
 
 ### Batas tahap ini
 
-- Tidak ada perubahan pada MainActivity.kt, layout preview, audio, timeline, efek, export, atau jalur playback.
-- Bridge belum dibuat instance-nya, feature flag belum diaktifkan, dan renderer engine belum ditampilkan.
-- Tahap berikutnya harus dikerjakan bertahap: wiring pasif + feature flag OFF terlebih dahulu, lalu build/tes; aktivasi renderer dan uji perangkat dilakukan terpisah setelah mendapat persetujuan.
+- Pemasangan pasif MainActivity dan lifecycle bridge sudah dilakukan; feature flag tetap OFF dan renderer engine belum ditampilkan.
+- Perubahan geometri host hanya menyamakan bounds/pivot/transform host terhadap area konten Media3. Tidak mengubah jalur preview ExoPlayer.
+- Aktivasi renderer dan uji runtime native tetap tahap terpisah yang memerlukan persetujuan eksplisit.
 
 
 ## Tahap 8 — pemasangan pasif ke MainActivity (selesai; renderer OFF)
@@ -144,9 +144,9 @@ Review dilakukan pada branch integrasi setelah persetujuan untuk memeriksa ranca
 ### Pekerjaan preflight yang masih tersisa sebelum aktivasi renderer
 
 1. Validasi pada perangkat bahwa TextureView host benar-benar memperoleh Surface saat VISIBLE + alpha 0, tanpa menutupi/mengganggu PlayerView.
-2. Audit source geometri: host dan PlayerView adalah sibling berukuran penuh, sedangkan transform scale/rotation/translation disalin dari `exo_content_frame`. Namun `exo_content_frame` adalah area aspect-ratio Media3 dan dapat memiliki ukuran aktual berbeda dari PlayerView. Source saat ini belum menyamakan bounds, pivot, dan clipping secara eksplisit. Karena itu kesetaraan geometri belum terbukti; jangan aktifkan hand-off sebelum bounds konten host disamakan dan diuji pada rasio portrait/landscape, resize, serta rotasi.
-3. Kebijakan pemilik renderer: saat feature OFF, ExoPlayer tetap satu-satunya pemilik seek/preview dan MainActivity tidak memanggil `adapter.scrub` atau `stepFrame`. Saat feature ON kelak, hanya satu request owner boleh aktif; native scrub tidak boleh berjalan bersamaan dengan seek ExoPlayer. Posisi yang menghasilkan `resolveTimelinePosition()==null` (area kosong/di luar klip) harus tetap memakai preview ExoPlayer.
-4. Fallback runtime belum lengkap karena request owner belum dipasang: attach failure sudah fallback melalui controller, dan callback frame harus lolos generation guard; tetapi request failure, pergantian clip/URI, serta frame timeout masih memerlukan jalur eksplisit untuk membatalkan request, detach bila perlu, lalu mengembalikan ExoPlayer. Frame lama tidak boleh dianggap frame baru.
+2. Geometri host diperbaiki pada commit `d256f00e12fafa57cac75d5be020bd445513a467`: ukuran dan posisi host kini mengikuti bounds aktual `exo_content_frame` (bukan seluruh PlayerView), termasuk perubahan layout/aspect ratio; pivot, scale, rotation, dan translation disamakan. Verifikasi runtime clipping, resize, portrait/landscape, dan rotasi pada perangkat tetap diperlukan sebelum hand-off diaktifkan.
+3. Policy renderer memiliki tes terpisah: native hanya eligible jika feature ON, playback berhenti, gesture scrub aktif, Surface attached, dan frame pertama siap. Target timeline yang tidak terpetakan/area kosong harus menonaktifkan jalur native. Feature OFF tetap mempertahankan ExoPlayer sebagai satu-satunya pemilik seek/preview dan MainActivity tidak memanggil `adapter.scrub` atau `stepFrame`.
+4. Pemilik request tunggal belum dihubungkan ke MainActivity. Jangan mengirim native scrub bersamaan dengan ExoPlayer seek. Sebelum aktivasi perlu coordinator yang menserialkan/coalesce request, menolak target null, menjaga generation, dan memastikan request native selesai atau timeout/detach sebelum ExoPlayer mengambil alih. Fallback request failure, pergantian clip/URI, dan frame timeout belum dipasang karena request owner belum ada.
 5. Tambahkan validasi Surface resize/rotation, destroy/recreate, close berulang, dan perubahan project. CI JVM bukan pengganti pengujian Surface/EGL di perangkat.
 
 ### Batas aman
