@@ -15,11 +15,11 @@ import android.view.TextureView
  * destruction until the engine worker confirms native detach, preventing the
  * native renderer from observing a released SurfaceTexture.
  */
-class CupcakeScrubEngineTextureHost @JvmOverloads constructor(
+class CupcakeScrubEngineTextureHost(
     context: Context,
+    private val adapter: CupcakeScrubEngineAdapter,
     attrs: AttributeSet? = null,
-    defStyleAttr: Int = 0,
-    private val adapter: CupcakeScrubEngineAdapter
+    defStyleAttr: Int = 0
 ) : TextureView(context, attrs, defStyleAttr), TextureView.SurfaceTextureListener {
 
     @Volatile
