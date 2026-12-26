@@ -83,6 +83,7 @@ internal class CupcakeScrubRequestCoordinator(
         pending = null
         active = request
         val requestGeneration = generation
+        val surfaceGeneration = bridge.currentSurfaceGeneration()
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, requestTimeoutMs)
 
@@ -91,7 +92,7 @@ internal class CupcakeScrubRequestCoordinator(
             mode = request.mode,
             direction = request.direction,
             onFrameRendered = { result ->
-                onNativeResult(requestGeneration, request, result)
+                onNativeResult(requestGeneration, surfaceGeneration, request, result)
             }
         )
         if (!accepted && active?.token == request.token) {
@@ -101,6 +102,7 @@ internal class CupcakeScrubRequestCoordinator(
 
     private fun onNativeResult(
         requestGeneration: Long,
+        surfaceGeneration: Long,
         request: Request,
         result: ScrubFrameResult
     ) {
@@ -112,7 +114,7 @@ internal class CupcakeScrubRequestCoordinator(
             return
         }
 
-        bridge.onFrameRendered(bridge.currentSurfaceGeneration(), true)
+        bridge.onFrameRendered(surfaceGeneration, true)
         pump()
     }
 
