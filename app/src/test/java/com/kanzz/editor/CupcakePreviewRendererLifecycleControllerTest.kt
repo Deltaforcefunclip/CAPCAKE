@@ -89,12 +89,20 @@ class CupcakePreviewRendererLifecycleControllerTest {
     }
 
     @Test
-    fun leavingScrubWithoutEngineAttachedKeepsExoPlayerVisible() {
+    fun canceledScrubWaitsForInFlightAttachThenDetachesBeforeExoFallback() {
         val controller = readyForScrub()
         assertEquals(emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
             controller.setScrubGestureActive(false))
-        assertEquals(CupcakePreviewRendererLifecycleController.Renderer.EXOPLAYER,
-            controller.snapshot().renderer)
+        assertEquals(true, controller.snapshot().attachPending)
+
+        assertEquals(
+            listOf(CupcakePreviewRendererLifecycleController.Effect.DETACH_ENGINE_SURFACE),
+            controller.onEngineAttached(true)
+        )
+        assertEquals(
+            listOf(CupcakePreviewRendererLifecycleController.Effect.SHOW_EXOPLAYER),
+            controller.onEngineDetached()
+        )
     }
 
     private fun readyForScrub(): CupcakePreviewRendererLifecycleController {
