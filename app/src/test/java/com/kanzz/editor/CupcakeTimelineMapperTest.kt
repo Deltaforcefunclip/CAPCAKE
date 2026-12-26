@@ -164,4 +164,16 @@ class CupcakePreviewRendererPolicyTest {
         )
         assertEquals(CupcakePreviewRendererPolicy.Action.KEEP_CURRENT, action)
     }
+    @Test
+    fun missingResolvedTargetMustNotBeTreatedAsNativeEligible() {
+        val conditions = readyConditions().copy(scrubGestureActive = false)
+        assertEquals(
+            CupcakePreviewRendererPolicy.Action.KEEP_CURRENT,
+            CupcakePreviewRendererPolicy.decide(
+                CupcakePreviewRendererPolicy.Renderer.EXOPLAYER,
+                conditions
+            )
+        )
+    }
+
 }
