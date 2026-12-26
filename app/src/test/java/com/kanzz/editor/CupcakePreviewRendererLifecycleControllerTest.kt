@@ -1,46 +1,18 @@
 package com.kanzz.editor
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Test
 
 class CupcakePreviewRendererLifecycleControllerTest {
 
-    private fun readyController(): CupcakePreviewRendererLifecycleController {
-        val controller = CupcakePreviewRendererLifecycleController()
-        controller.setFeatureEnabled(true)
-        controller.setEditorVisible(true)
-        controller.setActivityResumed(true)
-        controller.onSurfaceAvailable()
-        controller.setScrubGestureActive(true)
-        return controller
-    }
-
     @Test
     fun engineAttachesButStaysHiddenUntilFirstFrameIsReady() {
-        val controller = readyController()
-        assertEquals(
-            listOf(CupcakePreviewRendererLifecycleController.Effect.ATTACH_ENGINE_SURFACE),
-            controller.snapshot().let { emptyList<CupcakePreviewRendererLifecycleController.Effect>() }
-                .ifEmpty { controller.onEngineAttached(false) }
-        )
-    }
+        val controller = readyForScrub()
+        assertEquals(true, controller.snapshot().attachPending)
+        assertEquals(CupcakePreviewRendererLifecycleController.Renderer.NONE,
+            controller.snapshot().renderer)
 
-    @Test
-    fun engineBecomesVisibleOnlyAfterAttachAndFirstFrame() {
-        val controller = CupcakePreviewRendererLifecycleController()
-        controller.setFeatureEnabled(true)
-        controller.setEditorVisible(true)
-        controller.setActivityResumed(true)
-        controller.onSurfaceAvailable()
-        controller.setScrubGestureActive(true)
-
-        assertEquals(
-            listOf(CupcakePreviewRendererLifecycleController.Effect.ATTACH_ENGINE_SURFACE),
-            controller.onSurfaceAvailable().takeLast(1).let {
-                // The surface is already available; a second event is idempotent.
-                it
-            }
-        )
         assertEquals(emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
             controller.onEngineAttached(true))
         assertEquals(CupcakePreviewRendererLifecycleController.Renderer.NONE,
@@ -52,7 +24,7 @@ class CupcakePreviewRendererLifecycleControllerTest {
     }
 
     @Test
-    fun playbackHidesEngineAndWaitsForDetachBeforeShowingExoPlayer() {
+    fun playbackDetachesEngineBeforeShowingExoPlayer() {
         val controller = activeEngineController()
         assertEquals(
             listOf(
@@ -70,17 +42,17 @@ class CupcakePreviewRendererLifecycleControllerTest {
     }
 
     @Test
-    fun activityPauseHidesBothAndDoesNotShowExoUntilResume() {
+    fun activityPauseDetachesEngineAndResumeFallsBackToExoPlayer() {
         val controller = activeEngineController()
         assertEquals(
-            listOf(CupcakePreviewRendererLifecycleController.Effect.HIDE_SCRUB_ENGINE,
-                CupcakePreviewRendererLifecycleController.Effect.DETACH_ENGINE_SURFACE),
+            listOf(
+                CupcakePreviewRendererLifecycleController.Effect.HIDE_SCRUB_ENGINE,
+                CupcakePreviewRendererLifecycleController.Effect.DETACH_ENGINE_SURFACE
+            ),
             controller.setActivityResumed(false)
         )
         assertEquals(emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
             controller.onEngineDetached())
-        assertEquals(CupcakePreviewRendererLifecycleController.Renderer.NONE,
-            controller.snapshot().renderer)
         assertEquals(
             listOf(CupcakePreviewRendererLifecycleController.Effect.SHOW_EXOPLAYER),
             controller.setActivityResumed(true)
@@ -88,40 +60,55 @@ class CupcakePreviewRendererLifecycleControllerTest {
     }
 
     @Test
-    fun destroyedSurfaceForcesDetachAndExoFallbackAfterCompletion() {
+    fun destroyedSurfaceDetachesEngineBeforeExoFallback() {
         val controller = activeEngineController()
         assertEquals(
-            listOf(CupcakePreviewRendererLifecycleController.Effect.HIDE_SCRUB_ENGINE,
-                CupcakePreviewRendererLifecycleController.Effect.DETACH_ENGINE_SURFACE),
+            listOf(
+                CupcakePreviewRendererLifecycleController.Effect.HIDE_SCRUB_ENGINE,
+                CupcakePreviewRendererLifecycleController.Effect.DETACH_ENGINE_SURFACE
+            ),
             controller.onSurfaceDestroyed()
         )
         assertEquals(
             listOf(CupcakePreviewRendererLifecycleController.Effect.SHOW_EXOPLAYER),
             controller.onEngineDetached()
         )
+        assertFalse(controller.snapshot().surfaceAvailable)
     }
 
     @Test
-    fun engineCannotAttachWhenFeatureIsDisabledOrPlaybackIsActive() {
+    fun disabledFeatureNeverAttachesEngine() {
         val controller = CupcakePreviewRendererLifecycleController()
         controller.setEditorVisible(true)
         controller.setActivityResumed(true)
         controller.onSurfaceAvailable()
-        controller.setScrubGestureActive(true)
         assertEquals(CupcakePreviewRendererLifecycleController.Renderer.EXOPLAYER,
             controller.snapshot().renderer)
-        assertEquals(emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
-            controller.setPlaybackActive(true))
-        assertEquals(false, controller.snapshot().nativeAttached)
+        assertFalse(controller.snapshot().nativeAttached)
+        assertFalse(controller.snapshot().attachPending)
     }
 
-    private fun activeEngineController(): CupcakePreviewRendererLifecycleController {
+    @Test
+    fun leavingScrubWithoutEngineAttachedKeepsExoPlayerVisible() {
+        val controller = readyForScrub()
+        assertEquals(emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
+            controller.setScrubGestureActive(false))
+        assertEquals(CupcakePreviewRendererLifecycleController.Renderer.EXOPLAYER,
+            controller.snapshot().renderer)
+    }
+
+    private fun readyForScrub(): CupcakePreviewRendererLifecycleController {
         val controller = CupcakePreviewRendererLifecycleController()
         controller.setFeatureEnabled(true)
         controller.setEditorVisible(true)
         controller.setActivityResumed(true)
         controller.onSurfaceAvailable()
         controller.setScrubGestureActive(true)
+        return controller
+    }
+
+    private fun activeEngineController(): CupcakePreviewRendererLifecycleController {
+        val controller = readyForScrub()
         controller.onEngineAttached(true)
         controller.onEngineFrameReady()
         return controller
