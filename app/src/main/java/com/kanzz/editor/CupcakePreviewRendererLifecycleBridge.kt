@@ -247,6 +247,7 @@ internal class CupcakePreviewRendererLifecycleBridge(
     fun close(onClosed: (() -> Unit)? = null) = dispatch {
         if (closeCallback == null && !closeCallbackDelivered) closeCallback = onClosed
         if (!closed) {
+            fallbackCallbacks.clear()
             // Keep receiving TextureView destruction callbacks until every native
             // attach/detach has settled. Clearing this listener here would make the
             // host release a retired SurfaceTexture while native may still use it.
