@@ -607,9 +607,9 @@ class MainActivity : AppCompatActivity() {
 
 
     /**
-     * Memasang host dan lifecycle bridge secara pasif.
-     * Feature flag sengaja OFF: ExoPlayer tetap menjadi renderer tunggal.
-     * Tidak ada request scrub native yang dikirim dari MainActivity pada tahap ini.
+     * Memasang host dan lifecycle bridge native.
+     * ExoPlayer tetap terlihat sampai native menghasilkan frame pertama yang valid.
+     * Seluruh request timeline scrub melewati CupcakeScrubRequestCoordinator.
      */
     private fun installScrubEngineLifecycleBridge(previewFrame: FrameLayout) {
         releaseScrubEngineLifecycleBridge()
@@ -694,7 +694,7 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Dipanggil saat editor ditutup atau Activity dihancurkan.
-     * Pada tahap feature OFF tidak ada Surface yang pernah di-attach ke native.
+     * Bridge menunggu native attach/detach selesai sebelum adapter dilepas.
      */
     private fun releaseScrubEngineLifecycleBridge() {
         val bridge = scrubRendererBridge
