@@ -60,14 +60,17 @@ internal class CupcakePreviewRendererLifecycleController {
 
     fun setEditorVisible(visible: Boolean) = change {
         editorVisible = visible
+        if (!visible) scrubGestureActive = false
     }
 
     fun setActivityResumed(resumed: Boolean) = change {
         activityResumed = resumed
+        if (!resumed) scrubGestureActive = false
     }
 
     fun setPlaybackActive(active: Boolean) = change {
         playbackActive = active
+        if (active) scrubGestureActive = false
     }
 
     fun setScrubGestureActive(active: Boolean) = change {
