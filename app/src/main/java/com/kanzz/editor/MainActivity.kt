@@ -132,7 +132,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fontPickerAnchorView: View
     private lateinit var previewFrameContainer: FrameLayout
     private lateinit var editorOverlayRoot: FrameLayout
-    // Tahap 8: lifecycle bridge dipasang pasif; renderer native tetap OFF.
+    // Runtime scrub engine: lifecycle bridge dan coordinator menjadi pemilik preview scrub.
     private var scrubEngineTextureHost: CupcakeScrubEngineTextureHost? = null
     private var scrubEngineAdapter: CupcakeScrubEngineAdapter? = null
     private var scrubRendererBridge: CupcakePreviewRendererLifecycleBridge? = null
@@ -2209,8 +2209,7 @@ class MainActivity : AppCompatActivity() {
             videoClipManager,
             onTransitionClick = { transition -> showTransitionPicker(transition) },
             onChange = { position ->
-                // Media3 Scrubbing Mode mengelola seek cepat dan membuang target
-                // lama yang sudah tidak relevan. Kirim posisi terbaru langsung.
+                // Coordinator native menserialkan request dan hanya menyimpan target terbaru.
                 pendingScrubPositionMs = position
                 if (!isTimelineScrubbing) {
                     isTimelineScrubbing = true
