@@ -40,8 +40,18 @@ internal class CupcakeScrubRequestCoordinator(
 
     fun begin() {
         if (fallbackStarted) return
+        generation++
         accepting = true
         bridge.setScrubGestureActive(true)
+    }
+
+    fun close() {
+        accepting = false
+        fallbackStarted = true
+        generation++
+        active = null
+        pending = null
+        handler.removeCallbacks(timeout)
     }
 
     fun request(positionMs: Long, mode: ScrubMode = ScrubMode.NORMAL_DRAG, direction: Int = 0) {
@@ -116,6 +126,7 @@ internal class CupcakeScrubRequestCoordinator(
         )
         bridge.fallbackToExoPlayer {
             onExoPlayerFallback(positionMs.coerceAtLeast(0L))
+            fallbackStarted = false
         }
     }
 }
