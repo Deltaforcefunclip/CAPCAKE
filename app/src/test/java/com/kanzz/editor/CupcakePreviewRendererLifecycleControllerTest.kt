@@ -18,7 +18,10 @@ class CupcakePreviewRendererLifecycleControllerTest {
         assertEquals(CupcakePreviewRendererLifecycleController.Renderer.EXOPLAYER,
             controller.snapshot().renderer)
         assertEquals(
-            listOf(CupcakePreviewRendererLifecycleController.Effect.SHOW_SCRUB_ENGINE),
+            listOf(
+                CupcakePreviewRendererLifecycleController.Effect.HIDE_EXOPLAYER,
+                CupcakePreviewRendererLifecycleController.Effect.SHOW_SCRUB_ENGINE
+            ),
             controller.onEngineFrameReady()
         )
     }
@@ -113,7 +116,7 @@ class CupcakePreviewRendererLifecycleControllerTest {
             controller.onEngineAttached(true)
         )
         assertEquals(
-            listOf(CupcakePreviewRendererLifecycleController.Effect.SHOW_EXOPLAYER),
+            emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
             controller.onEngineDetached()
         )
     }
@@ -224,7 +227,10 @@ class CupcakePreviewRendererLifecycleControllerTest {
         assertEquals(emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
             controller.onEngineAttached(true, newGeneration))
         assertEquals(
-            listOf(CupcakePreviewRendererLifecycleController.Effect.SHOW_SCRUB_ENGINE),
+            listOf(
+                CupcakePreviewRendererLifecycleController.Effect.HIDE_EXOPLAYER,
+                CupcakePreviewRendererLifecycleController.Effect.SHOW_SCRUB_ENGINE
+            ),
             controller.onEngineFrameReady(newGeneration)
         )
     }
