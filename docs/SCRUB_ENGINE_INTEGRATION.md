@@ -112,42 +112,45 @@ Review dilakukan pada branch integrasi setelah persetujuan untuk memeriksa ranca
 - Tahap berikutnya harus dikerjakan bertahap: wiring pasif + feature flag OFF terlebih dahulu, lalu build/tes; aktivasi renderer dan uji perangkat dilakukan terpisah setelah mendapat persetujuan.
 
 
-## Tahap 8 — pemasangan pasif ke MainActivity (selesai)
+## Tahap 8 — pemasangan pasif ke MainActivity (selesai; renderer OFF)
 
-- MainActivity sekarang membuat CupcakeScrubEngineTextureHost sebagai sibling PlayerView di dalam previewFrameContainer. Host ditempatkan tepat di atas PlayerView; overlay yang ditambahkan setelahnya tetap berada di atas host.
+- MainActivity membuat CupcakeScrubEngineTextureHost sebagai sibling PlayerView di dalam previewFrameContainer. Host berada tepat di atas PlayerView; overlay yang ditambahkan setelahnya tetap di atas host.
+- Host dipasang dengan visibility VISIBLE dan alpha 0 agar TextureView dapat menyediakan Surface tanpa menutupi preview ExoPlayer. Surface callback hanya menyimpan lease dan meneruskan event ke bridge; tidak melakukan native attach saat feature OFF.
 - CupcakePreviewRendererLifecycleBridge dibuat dengan RendererVisibility yang hanya mengatur visibilitas PlayerView dan host engine.
 - Lifecycle editor visible/hidden, Activity resumed/paused, status playback, serta awal/akhir gesture scrub diteruskan ke bridge.
-- Feature flag scrubEngineFeatureEnabled bernilai false. Karena itu controller tidak pernah mengeluarkan perintah ATTACH_ENGINE_SURFACE; ExoPlayer tetap menjadi renderer tunggal.
-- Tidak ada pemanggilan adapter.scrub atau stepFrame dari MainActivity. Jalur seek Media3 dan perilaku scrub yang sudah ada tetap menjadi satu-satunya pemilik preview.
-- Saat editor ditutup atau Activity dihancurkan, bridge ditutup dan adapter dilepas. Host engine tetap GONE selama feature flag OFF.
-- Commit wiring: a6b010050c3efb906d45b94badec929d4a696a82.
-- cupcake asli build #2111 SUCCESS: JVM unit tests, Debug APK, dan upload artifact seluruhnya lulus.
+- Feature flag scrubEngineFeatureEnabled bernilai false. ExoPlayer tetap menjadi renderer tunggal; tidak ada adapter.scrub atau stepFrame call dari MainActivity.
+- applyPreviewTransform() meneruskan scale, rotation, dan translation dari exo_content_frame ke TextureHost. Kesetaraan batas/ukuran konten dan hasil visual tetap perlu diverifikasi pada perangkat sebelum hand-off runtime.
+- Saat editor ditutup atau Activity dihancurkan, bridge ditutup dan adapter dilepas melalui callback close setelah operasi native yang tertunda selesai.
+- Build validasi pemasangan pasif: cupcake asli build #2111/#2112 SUCCESS. Build #2120 juga memastikan penerusan transform ke host.
+- Build dan tes JVM memvalidasi source; belum membuktikan perilaku Surface TextureView pada perangkat Android.
 
 ### Batas validasi Tahap 8
 
-- Build dan tes JVM berhasil. Belum dilakukan pengujian pada perangkat Android.
-- Renderer engine belum pernah di-attach, belum menerima request scrub, dan belum menggantikan PlayerView.
-- Audio, timeline seek, efek, export, dan MainActivity playback path yang lama tidak diubah selain penerusan event lifecycle ke bridge.
-- APK tidak perlu diinstal pada tahap pasif ini. Aktivasi feature flag dan uji runtime renderer memerlukan tahap serta persetujuan terpisah.
+- Renderer engine belum pernah di-attach dan belum menerima request scrub; ExoPlayer tetap satu-satunya pemilik preview.
+- Surface VISIBLE + alpha 0 sudah menjadi mekanisme provisioning pasif di source, tetapi ketersediaan Surface, konsumsi GPU, dan tidak adanya flicker/blank frame masih perlu diuji pada perangkat.
+- Audio, timeline seek, efek, export, dan jalur playback lama tidak diubah selain penerusan event lifecycle.
+- Aktivasi feature flag dan uji runtime renderer memerlukan tahap serta persetujuan terpisah.
 
-## Tahap 9 — preflight lifecycle dan kesiapan Surface (review selesai; renderer tetap OFF)
+## Tahap 9 — preflight lifecycle dan kesiapan Surface (source-ready; renderer tetap OFF)
 
-- Bridge sekarang menyediakan callback penyelesaian `close(onClosed)`. Adapter hanya boleh dilepas setelah attach/detach native yang sedang berjalan selesai dan tidak ada native Surface yang masih terpasang.
-- Jalur penutupan menangani callback attach yang selesai setelah bridge ditutup: status attach controller diselesaikan dahulu, lalu Surface yang berhasil di-attach di-detach sebelum callback close dipanggil.
-- MainActivity memindahkan kepemilikan adapter/bridge ke callback close sehingga `adapter.release()` tidak lagi dipanggil langsung saat native detach mungkin masih berjalan.
-- cupcake asli build #2115 SUCCESS pada commit `6d92feaf9020679d390f97a64dec97e5a47afc87`; job build selesai tanpa error. Build ini hanya validasi source/JVM/APK, bukan uji runtime Surface.
+- Bridge menyediakan callback penyelesaian close(onClosed). Adapter hanya dilepas setelah attach/detach native yang sedang berjalan selesai dan controller tidak lagi mencatat native Surface terpasang.
+- Callback attach yang selesai setelah bridge ditutup diselesaikan melalui controller; jika attach sukses, controller mengeluarkan satu effect detach sebelum adapter boleh dilepas.
+- Callback detach selalu menyelesaikan status detachPending controller, termasuk jika close() diminta saat detach sedang berlangsung. Ini mencegah close callback tertahan selamanya.
+- MainActivity melepas adapter hanya dari callback close. Pemanggilan release langsung saat native operation masih in-flight dihindari.
+- Tes lifecycle tambahan mencakup Activity pause saat attach pending, Surface destroy dengan attach gagal terlambat, dan editor hidden saat attach pending.
+- cupcake asli build #2122 SUCCESS pada commit 07bd6953d98d5d57b49295693c0b18aca42b3018. JVM unit tests, Debug APK, dan upload artifact lulus.
 
-### Temuan penghalang sebelum aktivasi renderer
+### Pekerjaan preflight yang masih tersisa sebelum aktivasi renderer
 
-1. TextureHost dibuat dengan `visibility = GONE`. Dalam kondisi ini TextureView belum tentu membuat Surface, sehingga controller tidak akan pernah menerima `onEngineSurfaceAvailable`. Mengaktifkan feature flag saja tidak cukup untuk memulai attach.
-2. Jangan sekadar menampilkan host secara langsung: host opaque dapat menutupi preview ExoPlayer sebelum frame engine siap. Perlu mekanisme surface provisioning/prewarm yang menjaga host tidak terlihat secara visual, tetapi tetap memperoleh Surface TextureView yang valid. Perilaku alpha/visibility harus diverifikasi pada perangkat Android 16.
-3. Bridge belum memiliki callback khusus untuk meminta host menyiapkan Surface ketika feature flag aktif dan gesture scrub dimulai. Ini harus dirancang tanpa memunculkan host di atas ExoPlayer dan tanpa mengubah perilaku feature OFF.
-4. Transform preview (zoom, rotasi, translasi) belum disalurkan ke host engine. Jangan izinkan hand-off renderer sebelum transform dan urutan overlay disamakan.
-5. Pemilik request scrub native belum dipasang pada callback timeline. Sebelum runtime aktif, harus dipastikan satu target hanya diproses oleh satu renderer; fallback area kosong dan request gagal harus kembali ke ExoPlayer.
+1. Validasi pada perangkat bahwa TextureView host benar-benar memperoleh Surface saat VISIBLE + alpha 0, tanpa menutupi/mengganggu PlayerView.
+2. Verifikasi geometri render: host saat ini menyalin transform scale/rotation/translation dari exo_content_frame, tetapi ukuran, pivot, aspect-fit, dan clipping harus dibuktikan sama pada rasio preview yang berbeda.
+3. Pasang pemilik tunggal request scrub native pada callback timeline, dengan coalescing/cancel dan generation guard. Jangan pernah mengirim target yang sama sekaligus ke ExoPlayer dan engine.
+4. Tentukan fallback untuk area kosong, posisi di luar klip, pergantian klip/URI, adapter resolve null, attach failure, request failure, dan frame timeout. Frame lama tidak boleh dianggap frame baru.
+5. Tambahkan validasi Surface resize/rotation, destroy/recreate, close berulang, dan perubahan project. CI JVM bukan pengganti pengujian Surface/EGL di perangkat.
 
 ### Batas aman
 
-- `scrubEngineFeatureEnabled` tetap `false`; tidak ada native scrub/step request dari MainActivity.
+- scrubEngineFeatureEnabled tetap false; tidak ada native scrub/step request dari MainActivity.
 - Audio clock, decoder/audio sync, seek Media3, timeline, efek, export, dan playback lama tidak disentuh.
-- PR #12 tetap Draft/open/unmerged. Tidak ada instalasi APK atau pengujian perangkat pada tahap ini.
-- Tahap lanjutan: rancang surface prewarm + visibility non-obstruktif, tambahkan tes lifecycle/Surface provisioning, salurkan transform preview, lalu build. Aktivasi renderer dan uji perangkat tetap membutuhkan persetujuan terpisah.
+- PR #12 tetap Draft/open/unmerged.
+- Aktivasi feature flag, native renderer runtime, dan pengujian perangkat setelah aktivasi memerlukan persetujuan eksplisit terpisah.
