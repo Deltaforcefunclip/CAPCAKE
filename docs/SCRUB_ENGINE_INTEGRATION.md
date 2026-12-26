@@ -24,25 +24,37 @@ Sudah tersedia:
 - Native attach/detach diserialisasi pada satu worker. Callback detach baru dikirim setelah operasi native detach selesai.
 - ExoPlayer tidak disembunyikan permanen; fallback menunggu detach selesai.
 
-Belum tersedia: bridge yang mengeksekusi effect controller pada Main thread dan mengatur PlayerView/TextureView. Tidak ada renderer switching runtime.
+Bridge yang mengeksekusi effect controller pada Main thread dan mengatur PlayerView/TextureView belum dibuat. Tidak ada renderer switching runtime.
 
-**Temuan audit penting:** TextureHost saat ini masih melakukan attach otomatis ketika TextureView tersedia. Pola ini tidak boleh langsung dipakai bersama lifecycle controller, karena controller juga harus menjadi satu-satunya pemilik keputusan attach/detach. Sebelum bridge dibuat, host harus diubah menjadi host Surface pasif; attach/detach hanya dilakukan sebagai respons terhadap effect controller. Saat TextureView dihancurkan, Surface dan SurfaceTexture harus tetap hidup sampai callback detach selesai.
-
-## Tahap 4 — lifecycle controller (lulus CI awal)
+## Tahap 4 — lifecycle controller (lulus CI)
 
 - State machine mengatur attach → tunggu frame pertama → tampilkan engine.
 - Playback, scrub selesai, Activity pause, editor tersembunyi, dan Surface hilang memicu hand-off aman kembali ke ExoPlayer.
 - Attach yang masih berjalan harus selesai dan di-detach sebelum ExoPlayer mengambil alih.
 - Kegagalan attach melakukan fallback tanpa retry loop.
-- 7 unit test awal lulus pada cupcake asli build #2093.
+- cupcake asli build #2093 lulus 7 tes awal. Hardening berikutnya juga lulus build #2094–#2096.
 
-## Tahap 5 — hardening pergantian Surface (sedang divalidasi)
+## Tahap 5 — Surface generation dan host pasif (source-ready, menunggu CI terbaru)
 
-- Lifecycle controller sekarang memberi identitas generasi pada setiap Surface.
-- Callback attach dan frame dari Surface lama tidak boleh dianggap milik Surface baru.
+- Setiap Surface mempunyai generation ID.
+- Callback attach/frame dari Surface lama tidak boleh dianggap milik Surface baru.
 - Jika Surface dihancurkan lalu dibuat ulang saat attach masih berjalan, controller harus detach Surface lama terlebih dahulu, baru attach Surface baru.
-- Dua unit test tambahan memeriksa race destroy/recreate dan callback frame terlambat.
-- Perubahan ini belum mengaktifkan renderer dan masih menunggu hasil CI terbaru.
+- Dua tes tambahan memeriksa race destroy/recreate dan callback frame terlambat.
+- `CupcakeScrubEngineTextureHost` sekarang pasif: tidak lagi memanggil adapter/JNI attach atau detach otomatis.
+- Host memberi Surface dan generation kepada listener lifecycle bridge.
+- Surface/SurfaceTexture yang sudah dihancurkan ditahan sampai bridge mengonfirmasi native detach selesai melalui `releaseAfterNativeDetach(generation)`. Jika attach untuk generation tersebut gagal atau belum pernah dimulai, bridge boleh melepaskannya setelah memastikan tidak ada native reference.
+- Perubahan host pasif belum dihubungkan ke MainActivity dan sedang menunggu CI.
+
+## Kontrak bridge berikutnya
+
+1. Semua event TextureView dan controller diproses di Main thread.
+2. Saat menerima Surface tersedia, bridge menyimpan pasangan `generation → Surface`, lalu memberi tahu controller.
+3. Untuk effect ATTACH, bridge mengambil Surface yang cocok dengan `snapshot().attachGeneration`; callback attach mengembalikan hasil beserta generation yang sama.
+4. Untuk effect DETACH, bridge memanggil adapter.detachSurface. Hanya setelah callback detach, bridge memanggil `onEngineDetached()` dan melepaskan lease Surface lama yang sudah retired.
+5. Jika attach gagal pada Surface yang sudah retired, bridge melepaskan lease tanpa native detach karena attach tidak berhasil.
+6. Callback frame harus membawa generation attach saat request dibuat; callback stale diabaikan.
+7. Bridge tidak boleh menampilkan engine sebelum callback frame pertama untuk generation aktif.
+8. ExoPlayer hanya ditampilkan kembali setelah native detach selesai. Host tidak pernah mengatur visibilitas PlayerView.
 
 ## Batas integrasi dan validasi perangkat
 
