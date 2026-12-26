@@ -217,6 +217,9 @@ internal class CupcakePreviewRendererLifecycleBridge(
             execute(controller.setPlaybackActive(true))
         } else if (state.attachPending) {
             // The pending callback will be handled and detached by attachCurrentGeneration.
+        } else if (state.detachPending) {
+            // A native detach is already in flight. Its completion callback
+            // owns release of the retired Surface lease; never release it here.
         } else {
             leasesByControllerGeneration.values.filter { it.retired }.toList()
                 .forEach { releaseLease(it.controllerGeneration) }
