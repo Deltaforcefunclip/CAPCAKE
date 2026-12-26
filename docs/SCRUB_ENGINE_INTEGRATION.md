@@ -129,3 +129,25 @@ Review dilakukan pada branch integrasi setelah persetujuan untuk memeriksa ranca
 - Renderer engine belum pernah di-attach, belum menerima request scrub, dan belum menggantikan PlayerView.
 - Audio, timeline seek, efek, export, dan MainActivity playback path yang lama tidak diubah selain penerusan event lifecycle ke bridge.
 - APK tidak perlu diinstal pada tahap pasif ini. Aktivasi feature flag dan uji runtime renderer memerlukan tahap serta persetujuan terpisah.
+
+## Tahap 9 — preflight lifecycle dan kesiapan Surface (review selesai; renderer tetap OFF)
+
+- Bridge sekarang menyediakan callback penyelesaian `close(onClosed)`. Adapter hanya boleh dilepas setelah attach/detach native yang sedang berjalan selesai dan tidak ada native Surface yang masih terpasang.
+- Jalur penutupan menangani callback attach yang selesai setelah bridge ditutup: status attach controller diselesaikan dahulu, lalu Surface yang berhasil di-attach di-detach sebelum callback close dipanggil.
+- MainActivity memindahkan kepemilikan adapter/bridge ke callback close sehingga `adapter.release()` tidak lagi dipanggil langsung saat native detach mungkin masih berjalan.
+- cupcake asli build #2115 SUCCESS pada commit `6d92feaf9020679d390f97a64dec97e5a47afc87`; job build selesai tanpa error. Build ini hanya validasi source/JVM/APK, bukan uji runtime Surface.
+
+### Temuan penghalang sebelum aktivasi renderer
+
+1. TextureHost dibuat dengan `visibility = GONE`. Dalam kondisi ini TextureView belum tentu membuat Surface, sehingga controller tidak akan pernah menerima `onEngineSurfaceAvailable`. Mengaktifkan feature flag saja tidak cukup untuk memulai attach.
+2. Jangan sekadar menampilkan host secara langsung: host opaque dapat menutupi preview ExoPlayer sebelum frame engine siap. Perlu mekanisme surface provisioning/prewarm yang menjaga host tidak terlihat secara visual, tetapi tetap memperoleh Surface TextureView yang valid. Perilaku alpha/visibility harus diverifikasi pada perangkat Android 16.
+3. Bridge belum memiliki callback khusus untuk meminta host menyiapkan Surface ketika feature flag aktif dan gesture scrub dimulai. Ini harus dirancang tanpa memunculkan host di atas ExoPlayer dan tanpa mengubah perilaku feature OFF.
+4. Transform preview (zoom, rotasi, translasi) belum disalurkan ke host engine. Jangan izinkan hand-off renderer sebelum transform dan urutan overlay disamakan.
+5. Pemilik request scrub native belum dipasang pada callback timeline. Sebelum runtime aktif, harus dipastikan satu target hanya diproses oleh satu renderer; fallback area kosong dan request gagal harus kembali ke ExoPlayer.
+
+### Batas aman
+
+- `scrubEngineFeatureEnabled` tetap `false`; tidak ada native scrub/step request dari MainActivity.
+- Audio clock, decoder/audio sync, seek Media3, timeline, efek, export, dan playback lama tidak disentuh.
+- PR #12 tetap Draft/open/unmerged. Tidak ada instalasi APK atau pengujian perangkat pada tahap ini.
+- Tahap lanjutan: rancang surface prewarm + visibility non-obstruktif, tambahkan tes lifecycle/Surface provisioning, salurkan transform preview, lalu build. Aktivasi renderer dan uji perangkat tetap membutuhkan persetujuan terpisah.
