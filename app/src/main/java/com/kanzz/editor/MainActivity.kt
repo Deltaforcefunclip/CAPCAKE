@@ -632,6 +632,20 @@ class MainActivity : AppCompatActivity() {
         // setelah ini tetap berada di atas host engine.
         previewFrame.addView(host, 1, FrameLayout.LayoutParams(-1, -1))
 
+        // Keep the host's untransformed bounds equal to Media3's actual content
+        // frame. PlayerView itself fills the preview, but exo_content_frame may
+        // be smaller because resize_mode=fit letterboxes the source.
+        val contentFrame = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame)
+        if (contentFrame != null) {
+            val geometryListener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                syncScrubEngineHostGeometry()
+            }
+            contentFrame.addOnLayoutChangeListener(geometryListener)
+            playerView.addOnLayoutChangeListener(geometryListener)
+            previewFrame.addOnLayoutChangeListener(geometryListener)
+            host.post { syncScrubEngineHostGeometry() }
+        }
+
         val adapter = CupcakeScrubEngineAdapter(this, videoClipManager)
         val bridge = CupcakePreviewRendererLifecycleBridge(
             host = host,
@@ -4590,12 +4604,52 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Match the native host to Media3's real video content rectangle, not the
+     * full PlayerView. Bounds are computed without transformed screen positions;
+     * scale/rotation/translation are then copied exactly once below.
+     */
+    private fun syncScrubEngineHostGeometry() {
+        val host = scrubEngineTextureHost ?: return
+        if (!::playerView.isInitialized || !::previewFrameContainer.isInitialized) return
+        val content = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame) ?: return
+        if (content.width <= 0 || content.height <= 0) return
+
+        var left = 0
+        var top = 0
+        var node: View = content
+        while (node !== previewFrameContainer) {
+            val parent = node.parent as? View ?: return
+            left += node.left - parent.scrollX
+            top += node.top - parent.scrollY
+            node = parent
+        }
+
+        val current = host.layoutParams as? FrameLayout.LayoutParams
+        if (current == null || current.width != content.width ||
+            current.height != content.height || current.leftMargin != left ||
+            current.topMargin != top
+        ) {
+            host.layoutParams = FrameLayout.LayoutParams(content.width, content.height).apply {
+                gravity = Gravity.TOP or Gravity.LEFT
+                leftMargin = left
+                topMargin = top
+            }
+        }
+
+        host.pivotX = content.pivotX
+        host.pivotY = content.pivotY
+        host.scaleX = content.scaleX
+        host.scaleY = content.scaleY
+        host.rotation = content.rotation
+        host.translationX = content.translationX
+        host.translationY = content.translationY
+    }
+
     private fun applyPreviewTransform() {
         if (!::playerView.isInitialized) return
         val content = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame) ?: return
         val transformEnabled = selectedPreviewRatio.isNotBlank()
-        content.scaleX = if (transformEnabled) previewScale else 1f
-        content.scaleY = if (transformEnabled) previewScale else 1f
         val activeClip = activeVideoClip() ?: videoClipManager.find(selectedVideoClipId)
         val clipScale = activeClip?.transformScale ?: 1f
         val clipRotation = activeClip?.rotationDegrees ?: 0f
@@ -4607,17 +4661,7 @@ class MainActivity : AppCompatActivity() {
         content.translationX = if (transformEnabled) previewTranslateX + clipX else 0f
         content.translationY = if (transformEnabled) previewTranslateY + clipY else 0f
 
-        // Keep the passive native Surface host geometrically aligned with the
-        // exact transform currently applied to ExoPlayer's content frame.
-        // The host remains transparent while the native renderer feature is OFF.
-        scrubEngineTextureHost?.let { engineHost ->
-            engineHost.scaleX = content.scaleX
-            engineHost.scaleY = content.scaleY
-            engineHost.rotation = content.rotation
-            engineHost.translationX = content.translationX
-            engineHost.translationY = content.translationY
-        }
-
+        syncScrubEngineHostGeometry()
         previewRatioOverlay?.invalidate()
         if (::videoSelectionOverlay.isInitialized) videoSelectionOverlay.invalidate()
     }
