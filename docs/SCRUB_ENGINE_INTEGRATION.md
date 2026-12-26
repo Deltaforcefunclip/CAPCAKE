@@ -1,28 +1,34 @@
 # Integrasi Cupcake Scrub Engine
 
-## Tahap 1 — memasukkan modul native secara terisolasi
+## Tahap 1 — modul native terisolasi (selesai)
 
-Kode engine dan library native ditempatkan di repository CAPCAKE pada branch integrasi, tetapi belum dihubungkan ke UI atau jalur playback aplikasi.
+- Sumber C++/JNI dan kelas Kotlin engine dimasukkan sebagai komponen terpisah.
+- Konfigurasi CMake/NDK dibatasi ke ABI target `arm64-v8a`.
+- Namespace/applicationId CAPCAKE tetap `com.kanzz.editor`; minSdk, targetSdk, Media3, ONNX Runtime, dan dependensi lama dipertahankan.
+- ExoPlayer tetap menjadi renderer preview aktif. MainActivity, audio, timeline UI, efek, export, dan data project belum diubah.
 
-### Batas perubahan
-- Namespace aplikasi tetap `com.kanzz.editor`; applicationId, minSdk, targetSdk, Media3, ONNX Runtime, dan fitur editor dipertahankan.
-- Kelas engine memakai package terpisah `com.cupcake.scrubengine` agar simbol JNI C++ tetap cocok tanpa mengubah source JNI.
-- Library C++ dibangun untuk ABI target `arm64-v8a`.
-- ExoPlayer tetap menjadi jalur preview aktif. Belum ada perubahan pada MainActivity, timeline, audio, efek, export, atau data project.
-- Belum ada pemanggilan `NativeScrubEngine` dari aplikasi; tahap ini hanya memvalidasi kompilasi Kotlin dan build native.
+## Tahap 2 — adapter timeline dan kontrak Surface (source-ready, belum diaktifkan)
 
-## Tahap 2 — adapter dan pemetaan timeline (belum dimulai)
+`CupcakeScrubEngineAdapter.kt` menjadi batas integrasi:
+- Posisi sumber dihitung dari `sourceStartMs + (timelineOffsetMs × speed)`, dengan speed dibatasi pada rentang yang digunakan model klip.
+- Hanya klip yang benar-benar mencakup posisi timeline yang dipilih. Area kosong tidak dialihkan ke klip lain.
+- ID segmen timeline dan URI sumber dikirim terpisah agar split dari file yang sama tetap dikenali sebagai segmen berbeda.
+- API adapter mencakup scrub, frame-step, attach/detach Surface, close, dan release tanpa mengubah ExoPlayer.
+- `CupcakeScrubEngineSurfaceCallback` mengikat lifecycle SurfaceView khusus engine.
+- Surface tetap dimiliki SurfaceHolder; adapter tidak memanggil `Surface.release()`.
 
-Petakan klip timeline ke source URI, source in/out, speed, dan offset playback. Jangan mengirim waktu timeline mentah sebagai source time. Tetapkan kepemilikan Surface preview dan lifecycle attach/detach sebelum runtime wiring.
+Adapter belum dipanggil dari MainActivity. Tidak ada perubahan perilaku aplikasi pada tahap ini.
 
-## Tahap 3 — preview feature-gated (belum dimulai)
+## Tahap 3 — renderer preview feature-gated (belum dimulai)
 
-Tambahkan adapter di belakang flag internal. ExoPlayer tetap menjadi fallback. Uji satu klip sederhana terlebih dahulu; jangan mengganti playback utama atau audio pada tahap ini.
+Buat host SurfaceView terpisah dan renderer switch eksplisit. Saat engine aktif, pastikan ExoPlayer tidak merender bersamaan ke area preview yang sama. ExoPlayer tetap tersedia sebagai fallback dan hanya boleh mengambil alih setelah engine detach selesai.
 
-## Tahap 4 — validasi dan perluasan (belum dimulai)
+## Tahap 4 — validasi perangkat (belum dimulai)
 
-Validasi import, attach/detach, scrub maju/mundur, step, pause/resume, pergantian klip, dan destroy/recreate pada INFINIX X6873 / Android 16 / arm64-v8a. Pertahankan sinkronisasi audio-video engine #450; jangan mengubah audio clock atau seek mode tanpa bukti regresi.
+Uji pemetaan klip tunggal, split, trim, speed 0.5x/1x/2x, batas klip, area kosong, pergantian URI, attach/detach berulang, close setelah detach, dan destroy/recreate. Setelah itu baru uji scrub maju/mundur dan frame-step pada INFINIX X6873 / Android 16 / arm64-v8a.
+
+Sinkronisasi audio-video scrub-engine build #450 tetap baseline. Audio engine belum dihubungkan ke CAPCAKE; audio CAPCAKE lama tidak berubah.
 
 ## Catatan kompatibilitas
 
-CAPCAKE memakai Kotlin Android Views, Media3 ExoPlayer/PlayerView, applicationId `com.kanzz.editor`, minSdk 29, compileSdk/targetSdk 35. Scrub engine memakai NDK MediaCodec/MediaExtractor, EGL/GLES, dan JNI. Engine memiliki surface EGL sendiri, sehingga Surface yang sama tidak boleh digunakan bersamaan oleh ExoPlayer dan engine. Integrasi preview memerlukan adapter renderer/surface yang eksplisit sebelum runtime wiring.
+CAPCAKE memakai Kotlin Android Views, Media3 ExoPlayer/PlayerView, applicationId `com.kanzz.editor`, minSdk 29, compileSdk/targetSdk 35. Scrub engine memakai NDK MediaCodec/MediaExtractor, EGL/GLES, dan JNI. Surface engine mempunyai EGL window surface sendiri, sehingga Surface ExoPlayer dan Surface engine tidak boleh dipakai bersamaan sebagai output yang sama.
