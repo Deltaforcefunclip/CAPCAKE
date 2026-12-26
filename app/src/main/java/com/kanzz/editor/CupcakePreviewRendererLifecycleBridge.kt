@@ -175,6 +175,10 @@ internal class CupcakePreviewRendererLifecycleBridge(
         val generation = controller.snapshot().nativeSurfaceGeneration
         adapter.detachSurface {
             dispatch {
+                if (closed) {
+                    releaseLeaseIfRetired(generation)
+                    return@dispatch
+                }
                 val effects = controller.onEngineDetached()
                 releaseLeaseIfRetired(generation)
                 execute(effects)
