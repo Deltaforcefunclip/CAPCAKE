@@ -4606,6 +4606,18 @@ class MainActivity : AppCompatActivity() {
         content.rotation = (if (transformEnabled) previewRotation else 0f) + clipRotation
         content.translationX = if (transformEnabled) previewTranslateX + clipX else 0f
         content.translationY = if (transformEnabled) previewTranslateY + clipY else 0f
+
+        // Keep the passive native Surface host geometrically aligned with the
+        // exact transform currently applied to ExoPlayer's content frame.
+        // The host remains transparent while the native renderer feature is OFF.
+        scrubEngineTextureHost?.let { engineHost ->
+            engineHost.scaleX = content.scaleX
+            engineHost.scaleY = content.scaleY
+            engineHost.rotation = content.rotation
+            engineHost.translationX = content.translationX
+            engineHost.translationY = content.translationY
+        }
+
         previewRatioOverlay?.invalidate()
         if (::videoSelectionOverlay.isInitialized) videoSelectionOverlay.invalidate()
     }
