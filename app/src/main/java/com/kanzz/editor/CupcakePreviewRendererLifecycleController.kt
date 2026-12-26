@@ -189,10 +189,6 @@ internal class CupcakePreviewRendererLifecycleController {
                     renderer = Renderer.NONE
                     effects += Effect.HIDE_SCRUB_ENGINE
                 }
-                if (renderer == Renderer.EXOPLAYER) {
-                    renderer = Renderer.NONE
-                    effects += Effect.HIDE_EXOPLAYER
-                }
                 detachPending = true
                 effects += Effect.DETACH_ENGINE_SURFACE
             }
