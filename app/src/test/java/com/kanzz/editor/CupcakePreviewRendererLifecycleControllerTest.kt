@@ -10,7 +10,7 @@ class CupcakePreviewRendererLifecycleControllerTest {
     fun engineAttachesButStaysHiddenUntilFirstFrameIsReady() {
         val controller = readyForScrub()
         assertEquals(true, controller.snapshot().attachPending)
-        assertEquals(CupcakePreviewRendererLifecycleController.Renderer.NONE,
+        assertEquals(CupcakePreviewRendererLifecycleController.Renderer.EXOPLAYER,
             controller.snapshot().renderer)
 
         assertEquals(emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
