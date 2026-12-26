@@ -155,3 +155,28 @@ Review dilakukan pada branch integrasi setelah persetujuan untuk memeriksa ranca
 - Audio clock, decoder/audio sync, seek Media3, timeline, efek, export, dan playback lama tidak disentuh.
 - PR #12 tetap Draft/open/unmerged.
 - Aktivasi feature flag, native renderer runtime, dan pengujian perangkat setelah aktivasi memerlukan persetujuan eksplisit terpisah.
+
+## Tahap 10 — coordinator request dan aktivasi renderer pertama
+
+Status implementasi source saat ini:
+- `CupcakeScrubRequestCoordinator` menjadi satu-satunya pemilik request scrub native dari callback timeline.
+- Maksimal satu request native aktif pada satu waktu; target baru menggantikan target pending sebelumnya.
+- Callback dikaitkan dengan generation request dan Surface generation asal. Callback lama/stale diabaikan.
+- Target timeline yang tidak dapat dipetakan, request yang ditolak, hasil frame gagal, dan timeout 1.8 detik memicu fallback.
+- Fallback menonaktifkan gesture native dan menunggu attach/detach native selesai sebelum menjalankan seek ExoPlayer.
+- Setelah native gagal dalam satu gesture, sisa gerakan gesture memakai ExoPlayer sampai gesture berikutnya.
+- ExoPlayer tetap terlihat saat Surface native sedang attach. Handoff baru terjadi setelah frame native pertama yang valid.
+- Akhir gesture melakukan detach native terlebih dahulu, lalu seek presisi ExoPlayer pada posisi akhir.
+- Feature flag `scrubEngineFeatureEnabled` sekarang ON pada branch integrasi. Ini hanya mengaktifkan jalur scrub native saat gesture timeline; playback biasa tetap dimiliki ExoPlayer.
+- Audio engine tidak dihubungkan. Audio, export, efek, dan jalur playback normal tetap memakai implementasi CUPCAKE yang ada.
+
+### Validasi yang wajib sebelum dinyatakan siap uji perangkat
+
+1. GitHub Actions harus lulus JVM tests dan Debug APK pada head branch terbaru.
+2. Pastikan APK berasal dari repository CAPCAKE, bukan repository scrub-engine.
+3. Pengujian perangkat pertama dilakukan pada INFINIX X6873 / Android 16 / arm64-v8a.
+4. Uji pertama dibatasi pada satu klip video: masuk editor, scrub maju/mundur, berhenti scrub, lalu Play/Pause.
+5. Jika preview native gagal, pastikan ExoPlayer kembali mengambil alih dan aplikasi tidak crash/blank.
+6. Setelah uji dasar stabil, lanjutkan split, trim, speed, pergantian klip/URI, area kosong, rotasi, dan lifecycle Activity.
+
+PR #12 tetap Draft/Open dan belum di-merge. Aktivasi runtime di branch ini telah disetujui pengguna; merge ke branch utama tetap tindakan terpisah.
