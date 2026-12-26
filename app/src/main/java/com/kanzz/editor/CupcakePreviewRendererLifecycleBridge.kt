@@ -159,15 +159,11 @@ internal class CupcakePreviewRendererLifecycleBridge(
                     // close completion could wait forever on attachPending.
                     execute(controller.onEngineAttached(success, generation))
                     if (success) {
-                        // Mark detachPending in the state machine before issuing JNI detach.
+                        // Let the controller/bridge own the single detach request.
+                        // Calling adapter.detachSurface directly here would race with
+                        // DETACH_ENGINE_SURFACE emitted by setPlaybackActive(true)
+                        // (or by onEngineAttached for a stale Surface generation).
                         execute(controller.setPlaybackActive(true))
-                        adapter.detachSurface {
-                            dispatch {
-                                execute(controller.onEngineDetached())
-                                releaseLeaseIfRetired(generation)
-                                finishCloseIfIdle()
-                            }
-                        }
                     } else {
                         releaseLeaseIfRetired(generation)
                         finishCloseIfIdle()
