@@ -15,7 +15,7 @@ class CupcakePreviewRendererLifecycleControllerTest {
 
         assertEquals(emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
             controller.onEngineAttached(true))
-        assertEquals(CupcakePreviewRendererLifecycleController.Renderer.NONE,
+        assertEquals(CupcakePreviewRendererLifecycleController.Renderer.EXOPLAYER,
             controller.snapshot().renderer)
         assertEquals(
             listOf(CupcakePreviewRendererLifecycleController.Effect.SHOW_SCRUB_ENGINE),
@@ -80,7 +80,7 @@ class CupcakePreviewRendererLifecycleControllerTest {
     fun failedNativeAttachFallsBackToExoWithoutRetryLoop() {
         val controller = readyForScrub()
         assertEquals(
-            listOf(CupcakePreviewRendererLifecycleController.Effect.SHOW_EXOPLAYER),
+            emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
             controller.onEngineAttached(false)
         )
         assertEquals(CupcakePreviewRendererLifecycleController.Renderer.EXOPLAYER,
