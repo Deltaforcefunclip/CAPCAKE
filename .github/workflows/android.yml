@@ -22,6 +22,8 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.9
+      - name: Run JVM unit tests
+        run: gradle testDebugUnitTest
       - name: Build Debug APK
         run: gradle assembleDebug
       - name: Upload APK

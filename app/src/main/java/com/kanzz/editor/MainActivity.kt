@@ -132,6 +132,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fontPickerAnchorView: View
     private lateinit var previewFrameContainer: FrameLayout
     private lateinit var editorOverlayRoot: FrameLayout
+    // Tahap 8: lifecycle bridge dipasang pasif; renderer native tetap OFF.
+    private var scrubEngineTextureHost: CupcakeScrubEngineTextureHost? = null
+    private var scrubEngineAdapter: CupcakeScrubEngineAdapter? = null
+    private var scrubRendererBridge: CupcakePreviewRendererLifecycleBridge? = null
+    private var activityIsResumed = false
+    private val scrubEngineFeatureEnabled = false
     private var fontPickerOriginalFont: String? = null
     private var fontPickerClipId: String? = null
     private val textClipManager = TextClipManager()
@@ -409,6 +415,7 @@ class MainActivity : AppCompatActivity() {
             // Tahan indikator waktu pada target jari sampai seek akhir diproses.
             handler.postDelayed({
                 isTimelineScrubbing = false
+                scrubRendererBridge?.setScrubGestureActive(false)
                 updateTime()
             }, 150L)
         }
@@ -605,8 +612,92 @@ class MainActivity : AppCompatActivity() {
     // HOME
     // =====================================
 
+
+    /**
+     * Memasang host dan lifecycle bridge secara pasif.
+     * Feature flag sengaja OFF: ExoPlayer tetap menjadi renderer tunggal.
+     * Tidak ada request scrub native yang dikirim dari MainActivity pada tahap ini.
+     */
+    private fun installScrubEngineLifecycleBridge(previewFrame: FrameLayout) {
+        releaseScrubEngineLifecycleBridge()
+
+        val host = CupcakeScrubEngineTextureHost(this).apply {
+            // VISIBLE + alpha 0 provisions TextureView Surface without covering ExoPlayer.
+            visibility = View.VISIBLE
+            alpha = 0f
+            isClickable = false
+            isFocusable = false
+        }
+        // Sibling tepat di atas PlayerView; overlay preview yang ditambahkan
+        // setelah ini tetap berada di atas host engine.
+        previewFrame.addView(host, 1, FrameLayout.LayoutParams(-1, -1))
+
+        val adapter = CupcakeScrubEngineAdapter(this, videoClipManager)
+        val bridge = CupcakePreviewRendererLifecycleBridge(
+            host = host,
+            adapter = adapter,
+            visibility = object : CupcakePreviewRendererLifecycleBridge.RendererVisibility {
+                override fun showExoPlayer() {
+                    playerView.visibility = View.VISIBLE
+                }
+
+                override fun hideExoPlayer() {
+                    playerView.visibility = View.INVISIBLE
+                }
+
+                override fun showScrubEngine() {
+                    host.visibility = View.VISIBLE
+                    host.alpha = 1f
+                }
+
+                override fun hideScrubEngine() {
+                    // Retain the Surface for the next scrub; do not destroy it on handoff.
+                    host.visibility = View.VISIBLE
+                    host.alpha = 0f
+                }
+            }
+        )
+
+        scrubEngineTextureHost = host
+        scrubEngineAdapter = adapter
+        scrubRendererBridge = bridge
+
+        bridge.setFeatureEnabled(scrubEngineFeatureEnabled)
+        bridge.setEditorVisible(true)
+        bridge.setActivityResumed(activityIsResumed)
+        bridge.setPlaybackActive(player.isPlaying)
+        Log.i(
+            "CAPCAKE_SCRUB_BRIDGE",
+            "PASSIVE_INSTALLED featureEnabled=$scrubEngineFeatureEnabled renderer=EXOPLAYER"
+        )
+    }
+
+    /**
+     * Dipanggil saat editor ditutup atau Activity dihancurkan.
+     * Pada tahap feature OFF tidak ada Surface yang pernah di-attach ke native.
+     */
+    private fun releaseScrubEngineLifecycleBridge() {
+        val bridge = scrubRendererBridge
+        val adapter = scrubEngineAdapter
+        scrubRendererBridge = null
+        scrubEngineTextureHost = null
+        scrubEngineAdapter = null
+
+        if (bridge != null && adapter != null) {
+            bridge.setEditorVisible(false)
+            // Adapter/native resources are released only after any pending attach
+            // and the matching native detach callback have completed.
+            bridge.close {
+                adapter.release()
+            }
+        } else {
+            adapter?.release()
+        }
+    }
+
     private fun showHome() {
         editorOpen = false
+        releaseScrubEngineLifecycleBridge()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1533,6 +1624,8 @@ class MainActivity : AppCompatActivity() {
             FrameLayout.LayoutParams(-1, -1)
         )
 
+        installScrubEngineLifecycleBridge(previewFrame)
+
         dreamyPreviewOverlay = View(this).apply {
             isClickable = false
             isFocusable = false
@@ -2099,6 +2192,7 @@ class MainActivity : AppCompatActivity() {
                 pendingScrubPositionMs = position
                 if (!isTimelineScrubbing) {
                     isTimelineScrubbing = true
+                    scrubRendererBridge?.setScrubGestureActive(true)
                     if (player.isPlaying) player.pause()
                     player.setScrubbingModeEnabled(true)
                     updatePlayButton()
@@ -2678,6 +2772,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                scrubRendererBridge?.setPlaybackActive(isPlaying)
                 updatePlayButton()
             }
         }
@@ -4511,6 +4606,18 @@ class MainActivity : AppCompatActivity() {
         content.rotation = (if (transformEnabled) previewRotation else 0f) + clipRotation
         content.translationX = if (transformEnabled) previewTranslateX + clipX else 0f
         content.translationY = if (transformEnabled) previewTranslateY + clipY else 0f
+
+        // Keep the passive native Surface host geometrically aligned with the
+        // exact transform currently applied to ExoPlayer's content frame.
+        // The host remains transparent while the native renderer feature is OFF.
+        scrubEngineTextureHost?.let { engineHost ->
+            engineHost.scaleX = content.scaleX
+            engineHost.scaleY = content.scaleY
+            engineHost.rotation = content.rotation
+            engineHost.translationX = content.translationX
+            engineHost.translationY = content.translationY
+        }
+
         previewRatioOverlay?.invalidate()
         if (::videoSelectionOverlay.isInitialized) videoSelectionOverlay.invalidate()
     }
@@ -7235,10 +7342,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        activityIsResumed = true
+        scrubRendererBridge?.setActivityResumed(true)
+    }
+
     override fun onPause() {
-
+        activityIsResumed = false
+        scrubRendererBridge?.setActivityResumed(false)
         saveCurrentProject()
-
         super.onPause()
     }
 
@@ -8413,6 +8526,7 @@ class MainActivity : AppCompatActivity() {
 
         saveCurrentProject()
 
+        releaseScrubEngineLifecycleBridge()
         handler.removeCallbacksAndMessages(null)
         exportFinalizeExecutor.shutdown()
 

@@ -1,0 +1,170 @@
+package com.kanzz.editor
+
+import android.content.Context
+import android.net.Uri
+import android.util.Log
+import android.view.Surface
+import android.view.SurfaceHolder
+import com.cupcake.scrubengine.CupcakeScrubEngine
+import com.cupcake.scrubengine.FrameStepResult
+import com.cupcake.scrubengine.NativeScrubEngine
+import com.cupcake.scrubengine.ScrubFrameResult
+import com.cupcake.scrubengine.ScrubMode
+import com.cupcake.scrubengine.VideoClipInfo
+
+/**
+ * Jembatan terisolasi antara waktu timeline CAPCAKE dan waktu sumber media.
+ * Dipasang pasif oleh MainActivity; feature flag tetap OFF sehingga ExoPlayer
+ * tetap menjadi renderer tunggal. Adapter tidak mengambil alih seek preview.
+ */
+class CupcakeScrubEngineAdapter(
+    context: Context,
+    private val clipManager: VideoClipManager,
+    private val engine: CupcakeScrubEngine = NativeScrubEngine()
+) {
+    data class SourceTarget(
+        val clipId: String,
+        val sourceKey: String,
+        val uri: Uri,
+        val sourcePositionMs: Long,
+        val timelinePositionMs: Long
+    )
+
+    private val appContext = context.applicationContext
+    @Volatile private var released = false
+
+    /**
+     * Mengubah posisi timeline menjadi waktu sumber.
+     * Posisi di luar klip/di area kosong menghasilkan null.
+     */
+    fun resolveTimelinePosition(timelinePositionMs: Long): SourceTarget? {
+        if (released || timelinePositionMs < 0L) return null
+
+        val mapped = CupcakeTimelineMapper.resolve(
+            clipManager.clips.toList(),
+            timelinePositionMs
+        ) ?: return null
+        val clip = mapped.clip
+        val uri = runCatching { Uri.parse(clip.sourceUri) }.getOrNull() ?: return null
+        if (uri.scheme.isNullOrBlank()) return null
+
+        return SourceTarget(
+            clipId = clip.id,
+            sourceKey = clip.sourceUri,
+            uri = uri,
+            sourcePositionMs = mapped.sourcePositionMs,
+            timelinePositionMs = timelinePositionMs
+        )
+    }
+
+    fun attachSurface(surface: Surface, onAttached: ((Boolean) -> Unit)? = null) {
+        if (released || !surface.isValid) {
+            onAttached?.invoke(false)
+            return
+        }
+        engine.attachSurface(surface, onAttached)
+    }
+
+    fun detachSurface(onDetached: (() -> Unit)? = null) {
+        if (released) {
+            onDetached?.invoke()
+            return
+        }
+        engine.detachSurface(onDetached)
+    }
+
+    fun detachSurfaceBlocking(timeoutMs: Long = 1200L) {
+        if (!released) engine.detachSurfaceBlocking(timeoutMs)
+    }
+
+    fun scrub(
+        timelinePositionMs: Long,
+        mode: ScrubMode,
+        direction: Int = 0,
+        forceFlush: Boolean = false,
+        onClipInfo: ((VideoClipInfo) -> Unit)? = null,
+        onFrameRendered: ((ScrubFrameResult) -> Unit)? = null
+    ): Boolean {
+        if (released) return false
+        val target = resolveTimelinePosition(timelinePositionMs) ?: return false
+        engine.scrubClip(
+            context = appContext,
+            clipSegmentId = target.clipId,
+            sourceKey = target.sourceKey,
+            uri = target.uri,
+            sourceOffsetMs = target.sourcePositionMs,
+            timelinePosMs = target.timelinePositionMs,
+            mode = mode,
+            forceFlush = forceFlush,
+            direction = direction.coerceIn(-1, 1),
+            onClipInfo = onClipInfo,
+            onFrameRendered = onFrameRendered
+        )
+        return true
+    }
+
+    fun stepFrame(
+        timelinePositionMs: Long,
+        direction: Int,
+        onClipInfo: ((VideoClipInfo) -> Unit)? = null,
+        onWorkerComplete: ((FrameStepResult) -> Unit)? = null,
+        onResult: (FrameStepResult) -> Unit
+    ): Boolean {
+        if (released) return false
+        val target = resolveTimelinePosition(timelinePositionMs) ?: return false
+        engine.stepFrameInClip(
+            context = appContext,
+            sourceKey = target.sourceKey,
+            uri = target.uri,
+            direction = if (direction < 0) -1 else 1,
+            fallbackSourceMs = target.sourcePositionMs,
+            onClipInfo = onClipInfo,
+            onWorkerComplete = onWorkerComplete,
+            onResult = onResult
+        )
+        return true
+    }
+
+    fun closeClip() {
+        if (!released) engine.closeClip()
+    }
+
+    /**
+     * Surface tetap dimiliki SurfaceHolder, bukan adapter.
+     * Panggil setelah Surface tidak lagi digunakan oleh renderer engine.
+     */
+    fun release() {
+        if (released) return
+        released = true
+        engine.detachSurfaceBlocking(1200L)
+        engine.release()
+    }
+}
+
+/**
+ * Lifecycle bridge untuk SurfaceView khusus engine.
+ * Jangan gunakan pada Surface milik PlayerView/ExoPlayer.
+ */
+class CupcakeScrubEngineSurfaceCallback(
+    private val adapter: CupcakeScrubEngineAdapter
+) : SurfaceHolder.Callback {
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        adapter.attachSurface(holder.surface) { attached ->
+            if (attached) Log.i(TAG, "ENGINE_SURFACE_ATTACHED")
+            else Log.e(TAG, "ENGINE_SURFACE_ATTACH_FAILED")
+        }
+    }
+
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        // Resize tidak membuka ulang decoder; ukuran output mengikuti EGL Surface.
+    }
+
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        adapter.detachSurfaceBlocking()
+        Log.i(TAG, "ENGINE_SURFACE_DETACHED")
+    }
+
+    private companion object {
+        const val TAG = "CupcakeScrubAdapter"
+    }
+}
