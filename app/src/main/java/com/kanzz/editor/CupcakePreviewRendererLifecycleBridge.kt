@@ -41,6 +41,7 @@ internal class CupcakePreviewRendererLifecycleBridge(
     private var closed = false
     private var closeCallback: (() -> Unit)? = null
     private var closeCallbackDelivered = false
+    private val fallbackCallbacks = mutableListOf<() -> Unit>()
 
     init {
         host.lifecycleListener = this
@@ -64,6 +65,25 @@ internal class CupcakePreviewRendererLifecycleBridge(
 
     fun setScrubGestureActive(active: Boolean) = dispatch {
         execute(controller.setScrubGestureActive(active))
+    }
+
+    /**
+     * Stop native preview and invoke callbacks only after its Surface is detached.
+     * This is the only safe point for MainActivity to issue the fallback ExoPlayer seek.
+     */
+    fun fallbackToExoPlayer(onDetached: () -> Unit) = dispatch {
+        fallbackCallbacks += onDetached
+        execute(controller.setScrubGestureActive(false))
+        completeFallbackIfIdle()
+    }
+
+    private fun completeFallbackIfIdle() {
+        val state = controller.snapshot()
+        if (state.attachPending || state.detachPending || state.nativeAttached) return
+        if (fallbackCallbacks.isEmpty()) return
+        val callbacks = fallbackCallbacks.toList()
+        fallbackCallbacks.clear()
+        callbacks.forEach { it.invoke() }
     }
 
     /** Generation expected by onFrameRendered for the currently active Surface. */
@@ -194,6 +214,7 @@ internal class CupcakePreviewRendererLifecycleBridge(
                     return@dispatch
                 }
                 execute(effects)
+                completeFallbackIfIdle()
             }
         }
     }
@@ -241,6 +262,7 @@ internal class CupcakePreviewRendererLifecycleBridge(
                     .forEach { releaseLease(it.controllerGeneration) }
             }
         }
+        completeFallbackIfIdle()
         finishCloseIfIdle()
     }
 
