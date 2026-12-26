@@ -23,7 +23,9 @@ internal class CupcakeScrubRequestCoordinator(
         val token: Long,
         val positionMs: Long,
         val mode: ScrubMode,
-        val direction: Int
+        val direction: Int,
+        val clipId: String,
+        val sourceKey: String
     )
 
     private var generation = 0L
@@ -32,6 +34,8 @@ internal class CupcakeScrubRequestCoordinator(
     private var pending: Request? = null
     private var accepting = false
     private var fallbackStarted = false
+    private var sessionClipId: String? = null
+    private var sessionSourceKey: String? = null
 
     private val timeout = Runnable {
         val request = active ?: return@Runnable
@@ -41,6 +45,8 @@ internal class CupcakeScrubRequestCoordinator(
     fun begin() {
         if (fallbackStarted) return
         generation++
+        sessionClipId = null
+        sessionSourceKey = null
         accepting = true
         bridge.setScrubGestureActive(true)
     }
@@ -60,11 +66,26 @@ internal class CupcakeScrubRequestCoordinator(
             onExoPlayerFallback(positionMs.coerceAtLeast(0L))
             return
         }
-        if (adapter.resolveTimelinePosition(positionMs) == null) {
+        val target = adapter.resolveTimelinePosition(positionMs)
+        if (target == null) {
             fallback(positionMs, "unmapped_timeline_target")
             return
         }
-        pending = Request(++nextToken, positionMs, mode, direction.coerceIn(-1, 1))
+        if (sessionClipId == null) {
+            sessionClipId = target.clipId
+            sessionSourceKey = target.sourceKey
+        } else if (sessionClipId != target.clipId || sessionSourceKey != target.sourceKey) {
+            fallback(positionMs, "clip_or_uri_changed")
+            return
+        }
+        pending = Request(
+            token = ++nextToken,
+            positionMs = positionMs,
+            mode = mode,
+            direction = direction.coerceIn(-1, 1),
+            clipId = target.clipId,
+            sourceKey = target.sourceKey
+        )
         pump()
     }
 
