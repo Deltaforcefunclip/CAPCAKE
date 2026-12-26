@@ -24,7 +24,7 @@ Sudah tersedia:
 - Native attach/detach diserialisasi pada satu worker. Callback detach baru dikirim setelah operasi native detach selesai.
 - ExoPlayer tidak disembunyikan permanen; fallback menunggu detach selesai.
 
-Bridge effect controller sudah tersedia sebagai kelas terisolasi. Pengaturan PlayerView/TextureView melalui implementasi visibility dan pemasangan ke MainActivity belum dilakukan. Tidak ada renderer switching runtime.
+Lifecycle bridge effect controller sudah tersedia sebagai kelas terisolasi (Tahap 6). Pengaturan PlayerView/TextureView melalui implementasi visibility dan pemasangan ke MainActivity belum dilakukan. Tidak ada renderer switching runtime.
 
 ## Tahap 4 — lifecycle controller (lulus CI)
 
