@@ -36,6 +36,7 @@ internal class CupcakeScrubRequestCoordinator(
     private var fallbackStarted = false
     private var sessionClipId: String? = null
     private var sessionSourceKey: String? = null
+    private var fallbackPositionMs = 0L
 
     private val timeout = Runnable {
         val request = active ?: return@Runnable
@@ -61,7 +62,10 @@ internal class CupcakeScrubRequestCoordinator(
     }
 
     fun request(positionMs: Long, mode: ScrubMode = ScrubMode.NORMAL_DRAG, direction: Int = 0) {
-        if (fallbackStarted) return
+        if (fallbackStarted) {
+            fallbackPositionMs = positionMs.coerceAtLeast(0L)
+            return
+        }
         if (!accepting) {
             onExoPlayerFallback(positionMs.coerceAtLeast(0L))
             return
@@ -140,6 +144,7 @@ internal class CupcakeScrubRequestCoordinator(
     }
 
     private fun fallback(positionMs: Long, reason: String) {
+        fallbackPositionMs = positionMs.coerceAtLeast(0L)
         if (fallbackStarted) return
         fallbackStarted = true
         accepting = false
@@ -152,7 +157,7 @@ internal class CupcakeScrubRequestCoordinator(
             "FALLBACK reason=$reason positionMs=$positionMs"
         )
         bridge.fallbackToExoPlayer {
-            onExoPlayerFallback(positionMs.coerceAtLeast(0L))
+            onExoPlayerFallback(fallbackPositionMs)
             fallbackStarted = false
         }
     }
