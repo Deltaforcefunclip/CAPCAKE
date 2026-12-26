@@ -101,3 +101,67 @@ class CupcakeTimelineMapperTest {
         assertEquals(600L, result?.sourcePositionMs)
     }
 }
+
+
+class CupcakePreviewRendererPolicyTest {
+
+    private fun readyConditions() = CupcakePreviewRendererPolicy.Conditions(
+        featureEnabled = true,
+        playbackActive = false,
+        scrubGestureActive = true,
+        engineSurfaceAttached = true,
+        engineFrameReady = true
+    )
+
+    @Test
+    fun switchesToEngineOnlyWhenPausedScrubbingAndFrameReady() {
+        val action = CupcakePreviewRendererPolicy.decide(
+            CupcakePreviewRendererPolicy.Renderer.EXOPLAYER,
+            readyConditions()
+        )
+        assertEquals(CupcakePreviewRendererPolicy.Action.SHOW_SCRUB_ENGINE, action)
+    }
+
+    @Test
+    fun playbackAlwaysKeepsExoPlayerAsRenderer() {
+        val conditions = readyConditions().copy(playbackActive = true)
+        val action = CupcakePreviewRendererPolicy.decide(
+            CupcakePreviewRendererPolicy.Renderer.EXOPLAYER,
+            conditions
+        )
+        assertEquals(CupcakePreviewRendererPolicy.Action.KEEP_CURRENT, action)
+    }
+
+    @Test
+    fun engineIsNotShownBeforeFirstFrameIsReady() {
+        val conditions = readyConditions().copy(engineFrameReady = false)
+        val action = CupcakePreviewRendererPolicy.decide(
+            CupcakePreviewRendererPolicy.Renderer.EXOPLAYER,
+            conditions
+        )
+        assertEquals(CupcakePreviewRendererPolicy.Action.KEEP_CURRENT, action)
+    }
+
+    @Test
+    fun engineMustDetachBeforeExoPlayerIsShownAgain() {
+        val conditions = readyConditions().copy(scrubGestureActive = false)
+        val action = CupcakePreviewRendererPolicy.decide(
+            CupcakePreviewRendererPolicy.Renderer.SCRUB_ENGINE,
+            conditions
+        )
+        assertEquals(
+            CupcakePreviewRendererPolicy.Action.DETACH_ENGINE_BEFORE_SHOWING_EXOPLAYER,
+            action
+        )
+    }
+
+    @Test
+    fun disabledFeatureCannotActivateEngine() {
+        val conditions = readyConditions().copy(featureEnabled = false)
+        val action = CupcakePreviewRendererPolicy.decide(
+            CupcakePreviewRendererPolicy.Renderer.EXOPLAYER,
+            conditions
+        )
+        assertEquals(CupcakePreviewRendererPolicy.Action.KEEP_CURRENT, action)
+    }
+}
