@@ -64,6 +64,14 @@ class CupcakeScrubEngineAdapter(
         engine.attachSurface(surface, onAttached)
     }
 
+    fun detachSurface(onDetached: (() -> Unit)? = null) {
+        if (released) {
+            onDetached?.invoke()
+            return
+        }
+        engine.detachSurface(onDetached)
+    }
+
     fun detachSurfaceBlocking(timeoutMs: Long = 1200L) {
         if (!released) engine.detachSurfaceBlocking(timeoutMs)
     }
