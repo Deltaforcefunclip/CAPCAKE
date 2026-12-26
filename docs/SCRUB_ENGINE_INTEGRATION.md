@@ -136,16 +136,17 @@ Review dilakukan pada branch integrasi setelah persetujuan untuk memeriksa ranca
 - Bridge menyediakan callback penyelesaian close(onClosed). Adapter hanya dilepas setelah attach/detach native yang sedang berjalan selesai dan controller tidak lagi mencatat native Surface terpasang.
 - Callback attach yang selesai setelah bridge ditutup diselesaikan melalui controller; jika attach sukses, controller mengeluarkan satu effect detach sebelum adapter boleh dilepas.
 - Callback detach selalu menyelesaikan status detachPending controller, termasuk jika close() diminta saat detach sedang berlangsung. Ini mencegah close callback tertahan selamanya.
+- Listener TextureView tetap terpasang selama close masih menunggu native attach/detach. Listener baru dilepas setelah controller memastikan tidak ada native Surface yang attached atau pending; ini mencegah SurfaceTexture dirilis terlalu dini ketika Activity/TextureView dihancurkan.
 - MainActivity melepas adapter hanya dari callback close. Pemanggilan release langsung saat native operation masih in-flight dihindari.
-- Tes lifecycle tambahan mencakup Activity pause saat attach pending, Surface destroy dengan attach gagal terlambat, dan editor hidden saat attach pending.
-- cupcake asli build #2122 SUCCESS pada commit 07bd6953d98d5d57b49295693c0b18aca42b3018. JVM unit tests, Debug APK, dan upload artifact lulus.
+- Tes lifecycle mencakup Activity pause saat attach pending, Surface destroy dengan attach gagal terlambat, editor hidden saat attach pending, dan editor close saat detach pending.
+- cupcake asli build #2122 SUCCESS pada commit 07bd6953d98d5d57b49295693c0b18aca42b3018. Pekerjaan preflight lanjutan diuji pada build Actions setelah commit terbaru.
 
 ### Pekerjaan preflight yang masih tersisa sebelum aktivasi renderer
 
 1. Validasi pada perangkat bahwa TextureView host benar-benar memperoleh Surface saat VISIBLE + alpha 0, tanpa menutupi/mengganggu PlayerView.
-2. Verifikasi geometri render: host saat ini menyalin transform scale/rotation/translation dari exo_content_frame, tetapi ukuran, pivot, aspect-fit, dan clipping harus dibuktikan sama pada rasio preview yang berbeda.
-3. Pasang pemilik tunggal request scrub native pada callback timeline, dengan coalescing/cancel dan generation guard. Jangan pernah mengirim target yang sama sekaligus ke ExoPlayer dan engine.
-4. Tentukan fallback untuk area kosong, posisi di luar klip, pergantian klip/URI, adapter resolve null, attach failure, request failure, dan frame timeout. Frame lama tidak boleh dianggap frame baru.
+2. Audit source geometri: host dan PlayerView adalah sibling berukuran penuh, sedangkan transform scale/rotation/translation disalin dari `exo_content_frame`. Namun `exo_content_frame` adalah area aspect-ratio Media3 dan dapat memiliki ukuran aktual berbeda dari PlayerView. Source saat ini belum menyamakan bounds, pivot, dan clipping secara eksplisit. Karena itu kesetaraan geometri belum terbukti; jangan aktifkan hand-off sebelum bounds konten host disamakan dan diuji pada rasio portrait/landscape, resize, serta rotasi.
+3. Kebijakan pemilik renderer: saat feature OFF, ExoPlayer tetap satu-satunya pemilik seek/preview dan MainActivity tidak memanggil `adapter.scrub` atau `stepFrame`. Saat feature ON kelak, hanya satu request owner boleh aktif; native scrub tidak boleh berjalan bersamaan dengan seek ExoPlayer. Posisi yang menghasilkan `resolveTimelinePosition()==null` (area kosong/di luar klip) harus tetap memakai preview ExoPlayer.
+4. Fallback runtime belum lengkap karena request owner belum dipasang: attach failure sudah fallback melalui controller, dan callback frame harus lolos generation guard; tetapi request failure, pergantian clip/URI, serta frame timeout masih memerlukan jalur eksplisit untuk membatalkan request, detach bila perlu, lalu mengembalikan ExoPlayer. Frame lama tidak boleh dianggap frame baru.
 5. Tambahkan validasi Surface resize/rotation, destroy/recreate, close berulang, dan perubahan project. CI JVM bukan pengganti pengujian Surface/EGL di perangkat.
 
 ### Batas aman
