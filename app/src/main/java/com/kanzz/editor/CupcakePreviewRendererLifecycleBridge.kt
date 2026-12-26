@@ -155,10 +155,15 @@ internal class CupcakePreviewRendererLifecycleBridge(
         adapter.attachSurface(lease.surface) { success ->
             dispatch {
                 if (closed) {
-                    // A successful attach still needs a matching native detach.
+                    // Resolve the controller's pending attach first; otherwise
+                    // close completion could wait forever on attachPending.
+                    execute(controller.onEngineAttached(success, generation))
                     if (success) {
+                        // Mark detachPending in the state machine before issuing JNI detach.
+                        execute(controller.setPlaybackActive(true))
                         adapter.detachSurface {
                             dispatch {
+                                execute(controller.onEngineDetached())
                                 releaseLeaseIfRetired(generation)
                                 finishCloseIfIdle()
                             }
