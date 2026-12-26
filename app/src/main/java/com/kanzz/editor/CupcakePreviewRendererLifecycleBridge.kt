@@ -170,6 +170,7 @@ internal class CupcakePreviewRendererLifecycleBridge(
         if (lease == null || lease.retired || !lease.surface.isValid) {
             execute(controller.onEngineAttached(false, generation))
             releaseLeaseIfRetired(generation)
+            completeFallbackIfIdle()
             return
         }
 
@@ -195,6 +196,7 @@ internal class CupcakePreviewRendererLifecycleBridge(
                 val effects = controller.onEngineAttached(success, generation)
                 if (!success) releaseLeaseIfRetired(generation)
                 execute(effects)
+                completeFallbackIfIdle()
             }
         }
     }
