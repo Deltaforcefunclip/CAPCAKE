@@ -182,13 +182,16 @@ internal class CupcakePreviewRendererLifecycleBridge(
         val generation = controller.snapshot().nativeSurfaceGeneration
         adapter.detachSurface {
             dispatch {
+                // Always settle the controller's pending detach, including when
+                // close() was requested while native detach was already in flight.
+                // Otherwise finishCloseIfIdle() would see detachPending forever
+                // and the owner could never safely release the adapter.
+                val effects = controller.onEngineDetached()
+                releaseLeaseIfRetired(generation)
                 if (closed) {
-                    releaseLeaseIfRetired(generation)
                     finishCloseIfIdle()
                     return@dispatch
                 }
-                val effects = controller.onEngineDetached()
-                releaseLeaseIfRetired(generation)
                 execute(effects)
             }
         }
