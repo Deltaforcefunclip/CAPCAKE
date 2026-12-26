@@ -110,3 +110,22 @@ Review dilakukan pada branch integrasi setelah persetujuan untuk memeriksa ranca
 - Tidak ada perubahan pada MainActivity.kt, layout preview, audio, timeline, efek, export, atau jalur playback.
 - Bridge belum dibuat instance-nya, feature flag belum diaktifkan, dan renderer engine belum ditampilkan.
 - Tahap berikutnya harus dikerjakan bertahap: wiring pasif + feature flag OFF terlebih dahulu, lalu build/tes; aktivasi renderer dan uji perangkat dilakukan terpisah setelah mendapat persetujuan.
+
+
+## Tahap 8 — pemasangan pasif ke MainActivity (selesai)
+
+- MainActivity sekarang membuat CupcakeScrubEngineTextureHost sebagai sibling PlayerView di dalam previewFrameContainer. Host ditempatkan tepat di atas PlayerView; overlay yang ditambahkan setelahnya tetap berada di atas host.
+- CupcakePreviewRendererLifecycleBridge dibuat dengan RendererVisibility yang hanya mengatur visibilitas PlayerView dan host engine.
+- Lifecycle editor visible/hidden, Activity resumed/paused, status playback, serta awal/akhir gesture scrub diteruskan ke bridge.
+- Feature flag scrubEngineFeatureEnabled bernilai false. Karena itu controller tidak pernah mengeluarkan perintah ATTACH_ENGINE_SURFACE; ExoPlayer tetap menjadi renderer tunggal.
+- Tidak ada pemanggilan adapter.scrub atau stepFrame dari MainActivity. Jalur seek Media3 dan perilaku scrub yang sudah ada tetap menjadi satu-satunya pemilik preview.
+- Saat editor ditutup atau Activity dihancurkan, bridge ditutup dan adapter dilepas. Host engine tetap GONE selama feature flag OFF.
+- Commit wiring: a6b010050c3efb906d45b94badec929d4a696a82.
+- cupcake asli build #2111 SUCCESS: JVM unit tests, Debug APK, dan upload artifact seluruhnya lulus.
+
+### Batas validasi Tahap 8
+
+- Build dan tes JVM berhasil. Belum dilakukan pengujian pada perangkat Android.
+- Renderer engine belum pernah di-attach, belum menerima request scrub, dan belum menggantikan PlayerView.
+- Audio, timeline seek, efek, export, dan MainActivity playback path yang lama tidak diubah selain penerusan event lifecycle ke bridge.
+- APK tidak perlu diinstal pada tahap pasif ini. Aktivasi feature flag dan uji runtime renderer memerlukan tahap serta persetujuan terpisah.
