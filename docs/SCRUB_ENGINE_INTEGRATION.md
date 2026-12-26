@@ -34,7 +34,7 @@ Bridge effect controller sudah tersedia sebagai kelas terisolasi. Pengaturan Pla
 - Kegagalan attach melakukan fallback tanpa retry loop.
 - cupcake asli build #2093 lulus 7 tes awal. Hardening berikutnya juga lulus build #2094–#2096.
 
-## Tahap 5 — Surface generation dan host pasif (source-ready, menunggu CI terbaru)
+## Tahap 5 — Surface generation dan host pasif (lulus cupcake asli build #2099)
 
 - Setiap Surface mempunyai generation ID.
 - Callback attach/frame dari Surface lama tidak boleh dianggap milik Surface baru.
@@ -43,7 +43,7 @@ Bridge effect controller sudah tersedia sebagai kelas terisolasi. Pengaturan Pla
 - `CupcakeScrubEngineTextureHost` sekarang pasif: tidak lagi memanggil adapter/JNI attach atau detach otomatis.
 - Host memberi Surface dan generation kepada listener lifecycle bridge.
 - Surface/SurfaceTexture yang sudah dihancurkan ditahan sampai bridge mengonfirmasi native detach selesai melalui `releaseAfterNativeDetach(generation)`. Jika attach untuk generation tersebut gagal atau belum pernah dimulai, bridge boleh melepaskannya setelah memastikan tidak ada native reference.
-- Perubahan host pasif dan bridge belum dihubungkan ke MainActivity dan sedang menunggu CI.
+- Perubahan host pasif lulus cupcake asli build #2099. Bridge Tahap 6 masih menunggu hasil CI terbaru. Keduanya belum dihubungkan ke MainActivity.
 
 ## Tahap 6 — lifecycle bridge terisolasi (source-ready, menunggu CI)
 
@@ -56,7 +56,7 @@ Bridge effect controller sudah tersedia sebagai kelas terisolasi. Pengaturan Pla
 - Frame callback stale/failed tidak dapat mengaktifkan renderer engine.
 - Visibilitas renderer diserahkan melalui interface; bridge belum dipasang ke MainActivity dan belum mengubah PlayerView.
 
-## Kontrak bridge berikutnya
+## Kontrak bridge yang wajib dipertahankan
 
 1. Semua event TextureView dan controller diproses di Main thread.
 2. Saat menerima Surface tersedia, bridge menyimpan pasangan `generation → Surface`, lalu memberi tahu controller.
