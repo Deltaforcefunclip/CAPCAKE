@@ -28,7 +28,8 @@ internal class CupcakePreviewRendererLifecycleController {
         val nativeAttached: Boolean,
         val attachPending: Boolean,
         val detachPending: Boolean,
-        val frameReady: Boolean
+        val frameReady: Boolean,
+        val attachFailed: Boolean
     )
 
     private var featureEnabled = false
@@ -41,6 +42,7 @@ internal class CupcakePreviewRendererLifecycleController {
     private var attachPending = false
     private var detachPending = false
     private var frameReady = false
+    private var attachFailed = false
     private var renderer = Renderer.NONE
 
     fun snapshot() = Snapshot(
@@ -51,7 +53,8 @@ internal class CupcakePreviewRendererLifecycleController {
         nativeAttached = nativeAttached,
         attachPending = attachPending,
         detachPending = detachPending,
-        frameReady = frameReady
+        frameReady = frameReady,
+        attachFailed = attachFailed
     )
 
     fun setFeatureEnabled(enabled: Boolean) = change {
@@ -74,12 +77,14 @@ internal class CupcakePreviewRendererLifecycleController {
     }
 
     fun setScrubGestureActive(active: Boolean) = change {
+        if (active && !scrubGestureActive) attachFailed = false
         scrubGestureActive = active
     }
 
     fun onSurfaceAvailable() = change {
         surfaceAvailable = true
         frameReady = false
+        attachFailed = false
     }
 
     fun onSurfaceDestroyed() = change {
@@ -92,6 +97,7 @@ internal class CupcakePreviewRendererLifecycleController {
         attachPending = false
         nativeAttached = success
         frameReady = false
+        attachFailed = !success
     }
 
     /** Call only after the engine confirms that a new preview frame is ready. */
@@ -155,6 +161,14 @@ internal class CupcakePreviewRendererLifecycleController {
         }
 
         if (detachPending || attachPending) return effects
+
+        if (attachFailed) {
+            if (renderer != Renderer.EXOPLAYER) {
+                renderer = Renderer.EXOPLAYER
+                effects += Effect.SHOW_EXOPLAYER
+            }
+            return effects
+        }
 
         if (!nativeAttached) {
             if (renderer == Renderer.EXOPLAYER) {
