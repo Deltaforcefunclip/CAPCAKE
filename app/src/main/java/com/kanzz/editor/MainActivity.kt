@@ -672,12 +672,22 @@ class MainActivity : AppCompatActivity() {
      * Pada tahap feature OFF tidak ada Surface yang pernah di-attach ke native.
      */
     private fun releaseScrubEngineLifecycleBridge() {
-        scrubRendererBridge?.setEditorVisible(false)
-        scrubRendererBridge?.close()
+        val bridge = scrubRendererBridge
+        val adapter = scrubEngineAdapter
         scrubRendererBridge = null
         scrubEngineTextureHost = null
-        scrubEngineAdapter?.release()
         scrubEngineAdapter = null
+
+        if (bridge != null && adapter != null) {
+            bridge.setEditorVisible(false)
+            // Adapter/native resources are released only after any pending attach
+            // and the matching native detach callback have completed.
+            bridge.close {
+                adapter.release()
+            }
+        } else {
+            adapter?.release()
+        }
     }
 
     private fun showHome() {
