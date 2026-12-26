@@ -85,7 +85,6 @@ internal class CupcakePreviewRendererLifecycleController {
     fun onSurfaceDestroyed() = change {
         surfaceAvailable = false
         frameReady = false
-        attachPending = false
     }
 
     /** Report completion of ATTACH_ENGINE_SURFACE. */
