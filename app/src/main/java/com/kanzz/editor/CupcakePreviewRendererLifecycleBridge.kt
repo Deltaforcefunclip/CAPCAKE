@@ -1,0 +1,226 @@
+package com.kanzz.editor
+
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import android.view.Surface
+
+/**
+ * Executes lifecycle-controller effects and owns the generation mapping between
+ * TextureHost leases and controller Surface generations.
+ *
+ * This bridge is deliberately not wired to MainActivity. The caller supplies
+ * renderer visibility callbacks when runtime integration is approved.
+ */
+internal class CupcakePreviewRendererLifecycleBridge(
+    private val host: CupcakeScrubEngineTextureHost,
+    private val adapter: CupcakeScrubEngineAdapter,
+    private val controller: CupcakePreviewRendererLifecycleController =
+        CupcakePreviewRendererLifecycleController(),
+    private val visibility: RendererVisibility,
+    private val mainHandler: Handler = Handler(Looper.getMainLooper())
+) : CupcakeScrubEngineTextureHost.Listener {
+
+    interface RendererVisibility {
+        fun showExoPlayer()
+        fun hideExoPlayer()
+        fun showScrubEngine()
+        fun hideScrubEngine()
+    }
+
+    private data class SurfaceLease(
+        val hostGeneration: Long,
+        val controllerGeneration: Long,
+        val surface: Surface,
+        var retired: Boolean = false
+    )
+
+    private val leasesByControllerGeneration = mutableMapOf<Long, SurfaceLease>()
+    private val controllerGenerationByHostGeneration = mutableMapOf<Long, Long>()
+    private var activeControllerGeneration = -1L
+    private var closed = false
+
+    init {
+        host.lifecycleListener = this
+    }
+
+    fun setFeatureEnabled(enabled: Boolean) = dispatch {
+        execute(controller.setFeatureEnabled(enabled))
+    }
+
+    fun setEditorVisible(visible: Boolean) = dispatch {
+        execute(controller.setEditorVisible(visible))
+    }
+
+    fun setActivityResumed(resumed: Boolean) = dispatch {
+        execute(controller.setActivityResumed(resumed))
+    }
+
+    fun setPlaybackActive(active: Boolean) = dispatch {
+        execute(controller.setPlaybackActive(active))
+    }
+
+    fun setScrubGestureActive(active: Boolean) = dispatch {
+        execute(controller.setScrubGestureActive(active))
+    }
+
+    /** Generation expected by onFrameRendered for the currently active Surface. */
+    fun currentSurfaceGeneration(): Long = controller.snapshot().surfaceGeneration
+
+    /**
+     * Called by the scrub request owner after adapter.scrub reports a successful
+     * frame. Stale or failed frames cannot switch the visible renderer.
+     */
+    fun onFrameRendered(generation: Long, success: Boolean) = dispatch {
+        if (success) execute(controller.onEngineFrameReady(generation))
+    }
+
+    override fun onEngineSurfaceAvailable(surface: Surface, generation: Long) = dispatch {
+        if (closed) {
+            surface.release()
+            return@dispatch
+        }
+
+        val effects = controller.onSurfaceAvailable()
+        val controllerGeneration = controller.snapshot().surfaceGeneration
+        activeControllerGeneration = controllerGeneration
+        val lease = SurfaceLease(generation, controllerGeneration, surface)
+        leasesByControllerGeneration[controllerGeneration] = lease
+        controllerGenerationByHostGeneration[generation] = controllerGeneration
+        execute(effects)
+    }
+
+    override fun onEngineSurfaceDestroyed(generation: Long) = dispatch {
+        val controllerGeneration = controllerGenerationByHostGeneration[generation]
+            ?: return@dispatch
+        val lease = leasesByControllerGeneration[controllerGeneration]
+            ?: return@dispatch
+        lease.retired = true
+        if (activeControllerGeneration == controllerGeneration) {
+            activeControllerGeneration = -1L
+        }
+
+        val effects = controller.onSurfaceDestroyed()
+        execute(effects)
+
+        // If this generation was neither attached nor in flight, native has
+        // no reference to it and its retained TextureView lease can be released.
+        val state = controller.snapshot()
+        val isAttachInFlight = state.attachPending &&
+            state.attachGeneration == controllerGeneration
+        val isNativeAttached = state.nativeAttached &&
+            state.nativeSurfaceGeneration == controllerGeneration
+        if (!isAttachInFlight && !isNativeAttached) {
+            releaseLease(controllerGeneration)
+        }
+    }
+
+    private fun execute(effects: List<CupcakePreviewRendererLifecycleController.Effect>) {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "Renderer lifecycle effects must execute on the main thread"
+        }
+        effects.forEach { effect ->
+            when (effect) {
+                CupcakePreviewRendererLifecycleController.Effect.SHOW_EXOPLAYER ->
+                    visibility.showExoPlayer()
+
+                CupcakePreviewRendererLifecycleController.Effect.HIDE_EXOPLAYER ->
+                    visibility.hideExoPlayer()
+
+                CupcakePreviewRendererLifecycleController.Effect.SHOW_SCRUB_ENGINE ->
+                    visibility.showScrubEngine()
+
+                CupcakePreviewRendererLifecycleController.Effect.HIDE_SCRUB_ENGINE ->
+                    visibility.hideScrubEngine()
+
+                CupcakePreviewRendererLifecycleController.Effect.ATTACH_ENGINE_SURFACE ->
+                    attachCurrentGeneration()
+
+                CupcakePreviewRendererLifecycleController.Effect.DETACH_ENGINE_SURFACE ->
+                    detachNativeGeneration()
+            }
+        }
+    }
+
+    private fun attachCurrentGeneration() {
+        val generation = controller.snapshot().attachGeneration
+        val lease = leasesByControllerGeneration[generation]
+        if (lease == null || lease.retired || !lease.surface.isValid) {
+            execute(controller.onEngineAttached(false, generation))
+            releaseLease(generation)
+            return
+        }
+
+        adapter.attachSurface(lease.surface) { success ->
+            dispatch {
+                if (closed) {
+                    // A successful attach still needs a matching native detach.
+                    if (success) {
+                        adapter.detachSurface {
+                            dispatch { releaseLease(generation) }
+                        }
+                    } else {
+                        releaseLease(generation)
+                    }
+                    return@dispatch
+                }
+
+                val effects = controller.onEngineAttached(success, generation)
+                if (!success) releaseLeaseIfRetired(generation)
+                execute(effects)
+            }
+        }
+    }
+
+    private fun detachNativeGeneration() {
+        val generation = controller.snapshot().nativeSurfaceGeneration
+        adapter.detachSurface {
+            dispatch {
+                val effects = controller.onEngineDetached()
+                releaseLease(generation)
+                execute(effects)
+            }
+        }
+    }
+
+    private fun releaseLeaseIfRetired(controllerGeneration: Long) {
+        val lease = leasesByControllerGeneration[controllerGeneration] ?: return
+        if (lease.retired) releaseLease(controllerGeneration)
+    }
+
+    private fun releaseLease(controllerGeneration: Long) {
+        val lease = leasesByControllerGeneration.remove(controllerGeneration) ?: return
+        controllerGenerationByHostGeneration.remove(lease.hostGeneration)
+        host.releaseAfterNativeDetach(lease.hostGeneration)
+    }
+
+    private inline fun dispatch(crossinline action: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            action()
+        } else {
+            mainHandler.post { action() }
+        }
+    }
+
+    /** Detach the listener; does not release the adapter or alter PlayerView. */
+    fun close() = dispatch {
+        if (closed) return@dispatch
+        closed = true
+        host.lifecycleListener = null
+        val state = controller.snapshot()
+        if (state.nativeAttached && !state.detachPending) {
+            // Controller owns the renderer hand-off state; route through its
+            // normal playback gate so ExoPlayer is never shown before detach.
+            execute(controller.setPlaybackActive(true))
+        } else if (state.attachPending) {
+            // The pending callback will be handled and detached by attachCurrentGeneration.
+        } else {
+            leasesByControllerGeneration.values.filter { it.retired }.toList()
+                .forEach { releaseLease(it.controllerGeneration) }
+        }
+    }
+
+    private companion object {
+        const val TAG = "CupcakeRendererBridge"
+    }
+}
