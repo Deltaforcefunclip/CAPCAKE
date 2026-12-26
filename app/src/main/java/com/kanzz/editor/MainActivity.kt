@@ -622,7 +622,9 @@ class MainActivity : AppCompatActivity() {
         releaseScrubEngineLifecycleBridge()
 
         val host = CupcakeScrubEngineTextureHost(this).apply {
-            visibility = View.GONE
+            // VISIBLE + alpha 0 provisions TextureView Surface without covering ExoPlayer.
+            visibility = View.VISIBLE
+            alpha = 0f
             isClickable = false
             isFocusable = false
         }
@@ -645,10 +647,13 @@ class MainActivity : AppCompatActivity() {
 
                 override fun showScrubEngine() {
                     host.visibility = View.VISIBLE
+                    host.alpha = 1f
                 }
 
                 override fun hideScrubEngine() {
-                    host.visibility = View.GONE
+                    // Retain the Surface for the next scrub; do not destroy it on handoff.
+                    host.visibility = View.VISIBLE
+                    host.alpha = 0f
                 }
             }
         )
