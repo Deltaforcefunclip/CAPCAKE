@@ -27,8 +27,11 @@ internal class CupcakeNativePlaybackScheduler(
     private val cancelFrames: () -> Unit,
     private val dispatcher: Dispatcher = MainHandlerDispatcher(),
     private val onPosition: (Long, FrameStepResult) -> Unit = { _, _ -> },
-    private val onStopped: (String, FrameStepResult?) -> Unit = { _, _ -> }
+    private val onStopped: (String, FrameStepResult?) -> Unit = { _, _ -> },
+    private val audioClockPositionMs: (() -> Long?)? = null,
+    private val onClockDiagnostic: (CupcakePlaybackClockSynchronizer.Sample) -> Unit = {}
 ) {
+    private val clockSynchronizer = CupcakePlaybackClockSynchronizer()
     data class Target(
         val clipId: String,
         val sourceKey: String,
@@ -73,6 +76,7 @@ internal class CupcakeNativePlaybackScheduler(
             generation++
             dispatcher.remove(tick)
         }
+        clockSynchronizer.reset()
         running = true
         timelinePositionMs = positionMs.coerceAtLeast(0L)
         playbackRate = rate.takeIf { it.isFinite() && it > 0f } ?: 1f
@@ -178,6 +182,29 @@ internal class CupcakeNativePlaybackScheduler(
             } else {
                 requestedPositionMs
             }.coerceAtLeast(0L)
+
+            val audioPosition = audioClockPositionMs?.invoke()
+            if (audioClockPositionMs != null) {
+                val sample = clockSynchronizer.evaluate(audioPosition, actualTimelineMs)
+                runCatching { onClockDiagnostic(sample) }
+                when (sample.action) {
+                    CupcakePlaybackClockSynchronizer.Action.FALLBACK -> {
+                        stopInternal(sample.reason, cancelNative = true, notify = true, result = result)
+                        return
+                    }
+                    CupcakePlaybackClockSynchronizer.Action.REANCHOR -> {
+                        // A new native serial makes the existing #450 path anchor
+                        // to the audio master's current source position on next request.
+                        cancelFrames()
+                        timelinePositionMs = sample.audioPositionMs!!.coerceAtLeast(0L)
+                        onPosition(timelinePositionMs, result)
+                        nextDeadlineNs = dispatcher.nowNanos()
+                        scheduleTick()
+                        return
+                    }
+                    CupcakePlaybackClockSynchronizer.Action.CONTINUE -> Unit
+                }
+            }
 
             timelinePositionMs = actualTimelineMs
             onPosition(actualTimelineMs, result)
