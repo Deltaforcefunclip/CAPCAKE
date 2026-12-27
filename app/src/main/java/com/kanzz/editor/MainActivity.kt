@@ -425,6 +425,9 @@ class MainActivity : AppCompatActivity() {
         if (!isTimelineScrubbing) {
             isTimelineScrubbing = true
             if (player.isPlaying) player.pause()
+            // Sinkronkan state bridge secara langsung; jangan menunggu callback
+            // onIsPlayingChanged sebelum native Surface mulai di-attach.
+            scrubRendererBridge?.setPlaybackActive(player.isPlaying)
             player.setScrubbingModeEnabled(true)
             scrubRequestCoordinator?.begin()
             updatePlayButton()
