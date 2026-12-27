@@ -145,9 +145,10 @@ class MainActivity : AppCompatActivity() {
     private val pilotTimeoutTasks = mutableMapOf<Pair<Long, CupcakeNativePlaybackPilotGate.Timeout>, Runnable>()
     private var activityIsResumed = false
     private val scrubEngineFeatureEnabled = true
-    // Pilot hanya aktif pada Debug APK untuk uji video native + audio ExoPlayer.
-    // Release APK tetap memakai playback ExoPlayer sampai hasil uji perangkat diterima.
-    private val nativePlaybackPilotEnabled = BuildConfig.DEBUG
+    // Playback utama CUPCAKE tetap memakai ExoPlayer (60 FPS).
+    // Native engine hanya menangani scrub, Fast Swipe, dan frame-step; pilot playback
+    // dinonaktifkan agar pergantian renderer tidak menimbulkan kedipan atau membatasi FPS.
+    private val nativePlaybackPilotEnabled = false
     private var fontPickerOriginalFont: String? = null
     private var fontPickerClipId: String? = null
     private val textClipManager = TextClipManager()
