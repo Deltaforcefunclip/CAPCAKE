@@ -3214,6 +3214,12 @@ class MainActivity : AppCompatActivity() {
 
     /** Posisi player dalam timeline hasil edit, bukan posisi file sumber. */
     private fun currentTimelinePosition(): Long {
+        // Selama native preview dipertahankan, ExoPlayer sengaja belum di-seek.
+        // Karena itu posisi player masih posisi lama; sumber kebenaran playhead
+        // harus tetap posisi scrub terakhir sampai handoff ke playback selesai.
+        if (nativePreviewRetained || isTimelineScrubbing) {
+            return pendingScrubPositionMs.coerceIn(0L, videoClipManager.durationMs)
+        }
         if (videoClipManager.clips.isEmpty()) return player.currentPosition.coerceAtLeast(0L)
         val group = playbackGroups.getOrNull(player.currentMediaItemIndex)
             ?: return timelineController.positionMs
