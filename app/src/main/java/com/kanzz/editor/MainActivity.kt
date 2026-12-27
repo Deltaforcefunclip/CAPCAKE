@@ -2822,12 +2822,6 @@ class MainActivity : AppCompatActivity() {
                 val landingPosition = timelineController.xToTime(width / 2f)
                 timelineController.offsetPx = savedOffset
                 val startPosition = timelineController.positionMs
-                val totalDistance = kotlin.math.abs(landingPosition - startPosition).coerceAtLeast(1L).toFloat()
-                // Geometric progress thresholds force samples to converge on landing.
-                val maxPreviewSamples = 8
-                var emittedPreviewSamples = 0
-                var nextPreviewProgress = 0.10f
-                var lastPreviewAtMs = SystemClock.uptimeMillis() - 16L
                 val direction = if (landingPosition >= startPosition) 1 else -1
                 val generation = ++flingGeneration
                 flingScroller = scroller
@@ -2854,19 +2848,16 @@ class MainActivity : AppCompatActivity() {
                         timelineController.clampOffset()
                         val position = timelineController.xToTime(width / 2f)
                         timelineController.positionMs = position
-                        val progress = (kotlin.math.abs(position - startPosition) / totalDistance).coerceIn(0f, 1f)
-                        val nowMs = SystemClock.uptimeMillis()
-                        if (
-                            emittedPreviewSamples < maxPreviewSamples &&
-                            progress >= nextPreviewProgress &&
-                            nowMs - lastPreviewAtMs >= 16L
-                        ) {
-                            emittedPreviewSamples++
-                            lastPreviewAtMs = nowMs
-                            // Each next threshold consumes 40% of the remaining distance.
-                            nextPreviewProgress += (1f - nextPreviewProgress) * 0.40f
-                            requestTimelineScrub(position, ScrubMode.FAST_SWIPE, direction)
+                        // Match the scrub-engine fling loop: publish the newest position
+                        // on every animation tick; the native coordinator coalesces to the
+                        // active decode plus the latest pending target.
+                        val speedDp = kotlin.math.abs(scroller.currVelocity) / resources.displayMetrics.density
+                        val mode = when {
+                            speedDp > 650f -> ScrubMode.FAST_SWIPE
+                            speedDp >= 140f -> ScrubMode.NORMAL_DRAG
+                            else -> ScrubMode.SLOW_DRAG
                         }
+                        requestTimelineScrub(position, mode, direction)
                         timeline.postInvalidateOnAnimation()
                         audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
                         invalidateTextTrackViews()
@@ -9197,12 +9188,6 @@ class TimelineView(
         controller.offsetPx = savedOffset
         val startPosition = controller.positionMs
         val direction = if (landingPosition >= startPosition) 1 else -1
-        val totalDistance = kotlin.math.abs(landingPosition - startPosition).coerceAtLeast(1L).toFloat()
-        // Geometric progress thresholds force samples to converge on landing.
-        val maxPreviewSamples = 8
-        var emittedPreviewSamples = 0
-        var nextPreviewProgress = 0.10f
-        var lastPreviewAtMs = SystemClock.uptimeMillis() - 16L
         val generation = ++scrubFlingGeneration
         scrubFlingScroller = scroller
         removeCallbacks(scrubSettleRunnable)
@@ -9226,19 +9211,16 @@ class TimelineView(
                 controller.clampOffset()
                 val position = controller.xToTime(width / 2f)
                 controller.positionMs = position
-                val progress = (kotlin.math.abs(position - startPosition) / totalDistance).coerceIn(0f, 1f)
-                val nowMs = SystemClock.uptimeMillis()
-                if (
-                    emittedPreviewSamples < maxPreviewSamples &&
-                    progress >= nextPreviewProgress &&
-                    nowMs - lastPreviewAtMs >= 16L
-                ) {
-                    emittedPreviewSamples++
-                    lastPreviewAtMs = nowMs
-                    // Each next threshold consumes 40% of the remaining distance.
-                    nextPreviewProgress += (1f - nextPreviewProgress) * 0.40f
-                    onChange(position, ScrubMode.FAST_SWIPE, direction)
+                // Match the scrub-engine fling loop: publish the newest position
+                // on every animation tick; the native coordinator coalesces to the
+                // active decode plus the latest pending target.
+                val speedDp = kotlin.math.abs(scroller.currVelocity) / density
+                val mode = when {
+                    speedDp > 650f -> ScrubMode.FAST_SWIPE
+                    speedDp >= 140f -> ScrubMode.NORMAL_DRAG
+                    else -> ScrubMode.SLOW_DRAG
                 }
+                onChange(position, mode, direction)
                 postInvalidateOnAnimation()
                 onViewportChanged()
                 postOnAnimation(this)
