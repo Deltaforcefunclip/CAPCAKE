@@ -192,7 +192,6 @@ internal class CupcakePreviewRendererLifecycleBridge(
 
         adapter.attachSurface(lease.surface) { success ->
             diagnostic("ATTACH_RESULT controllerGeneration=$generation success=$success")
-            runCatching { onPlaybackSurfaceAttached(generation, success) }
             dispatch {
                 if (closed) {
                     // Resolve the controller's pending attach first; otherwise
@@ -214,6 +213,7 @@ internal class CupcakePreviewRendererLifecycleBridge(
                 val effects = controller.onEngineAttached(success, generation)
                 if (!success) releaseLeaseIfRetired(generation)
                 execute(effects)
+                runCatching { onPlaybackSurfaceAttached(generation, success) }
                 completeFallbackIfIdle()
             }
         }
