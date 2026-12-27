@@ -61,8 +61,37 @@ class CupcakeScrubEngineAdapter(
     }
 
     fun timelinePositionForSource(referenceTimelineMs: Long, sourcePositionMs: Long): Long? {
-        val clip = CupcakeTimelineMapper.resolve(clipManager.clips.toList(), referenceTimelineMs)?.clip ?: return null
-        return timelinePositionForSource(clip.id, sourcePositionMs)
+        val clips = clipManager.clips.toList()
+        val current = CupcakeTimelineMapper.resolve(clips, referenceTimelineMs)?.clip ?: return null
+
+        // A reverse frame-step can decode one source frame before the current
+        // split's sourceStartMs. Mapping that PTS through the current segment
+        // clamps it to offset 0, so the timeline remains on the cut. The next
+        // reverse tap then anchors to the same frame and appears stuck.
+        // Resolve the neighboring split that actually owns the returned PTS.
+        val sourceClip = when {
+            sourcePositionMs < current.sourceStartMs -> clips
+                .asSequence()
+                .filter { it.sourceUri == current.sourceUri }
+                .filter { it.timelineStartMs < current.timelineStartMs }
+                .filter { sourcePositionMs >= it.sourceStartMs && sourcePositionMs <= it.sourceEndMs }
+                .maxByOrNull { it.sourceEndMs }
+            sourcePositionMs > current.sourceEndMs -> clips
+                .asSequence()
+                .filter { it.sourceUri == current.sourceUri }
+                .filter { it.timelineStartMs > current.timelineStartMs }
+                .filter { sourcePositionMs >= it.sourceStartMs && sourcePositionMs <= it.sourceEndMs }
+                .minByOrNull { it.sourceStartMs }
+            else -> current
+        } ?: current
+
+        val speed = sourceClip.speed
+            .takeIf { it.isFinite() && it > 0f }
+            ?.coerceIn(0.25f, 4f) ?: 1f
+        val sourceOffsetMs = (sourcePositionMs - sourceClip.sourceStartMs)
+            .coerceIn(0L, sourceClip.durationMs.coerceAtLeast(0L))
+        return sourceClip.timelineStartMs +
+            (sourceOffsetMs.toDouble() / speed.toDouble()).toLong()
     }
 
     /** Map native source PTS back to the exact split segment that issued the request. */
