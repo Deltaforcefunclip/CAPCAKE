@@ -275,6 +275,15 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        override fun onVideoDecoderReleased(
+            eventTime: AnalyticsListener.EventTime,
+            decoderName: String
+        ) {
+            recordPlaybackDiagnostic(
+                "DECODER_RELEASED item=${eventTime.windowIndex} name=$decoderName"
+            )
+        }
+
         override fun onVideoInputFormatChanged(
             eventTime: AnalyticsListener.EventTime,
             format: androidx.media3.common.Format,
@@ -454,11 +463,17 @@ class MainActivity : AppCompatActivity() {
         pendingScrubPositionMs = positionMs
         if (!isTimelineScrubbing) {
             isTimelineScrubbing = true
-            if (player.isPlaying) player.pause()
+            // Native Scrub Engine menangani seluruh preview scrub. ExoPlayer hanya
+            // dijeda; jangan aktifkan mode scrubbing ExoPlayer karena mode itu
+            // menaikkan codec operating rate dan dapat meminta codec diinisialisasi ulang.
+            player.pause()
             // Sinkronkan state bridge secara langsung; jangan menunggu callback
             // onIsPlayingChanged sebelum native Surface mulai di-attach.
             scrubRendererBridge?.setPlaybackActive(player.isPlaying)
-            player.setScrubbingModeEnabled(true)
+            recordPlaybackDiagnostic(
+                "NATIVE_SCRUB_BEGIN exoScrubbingMode=${player.isScrubbingModeEnabled()} " +
+                    "playWhenReady=${player.playWhenReady} state=${player.playbackState}"
+            )
             scrubRequestCoordinator?.begin()
             updatePlayButton()
         }
@@ -942,7 +957,6 @@ class MainActivity : AppCompatActivity() {
             adapter = adapter,
             bridge = bridge,
             onExoPlayerFallback = { positionMs ->
-                player.setScrubbingModeEnabled(false)
                 player.setSeekParameters(SeekParameters.EXACT)
                 seekTimelinePosition(positionMs)
                 nativePreviewRetained = false
@@ -955,7 +969,9 @@ class MainActivity : AppCompatActivity() {
                 recordScrubEngineDiagnostic(message)
             },
             onNativeSessionSettled = { positionMs ->
-                player.setScrubbingModeEnabled(false)
+                recordPlaybackDiagnostic(
+                    "NATIVE_SCRUB_SETTLED exoScrubbingMode=${player.isScrubbingModeEnabled()}"
+                )
                 pendingScrubPositionMs = positionMs
                 isTimelineScrubbing = false
                 nativePreviewRetained = true
@@ -2403,7 +2419,6 @@ class MainActivity : AppCompatActivity() {
                 keepNativePreviewUntilExoFirstFrame = true
                 scrubRendererBridge?.fallbackToExoPlayer {
                     nativePreviewRetained = false
-                    player.setScrubbingModeEnabled(false)
                     player.setSeekParameters(SeekParameters.EXACT)
                     recordPlaybackDiagnostic("SCRUB_PLAY_HANDOFF_REQUEST positionMs=$resumePosition")
                     seekTimelinePositionAndStartPlayback(resumePosition)
