@@ -219,6 +219,7 @@ class MainActivity : AppCompatActivity() {
 
     // Diagnostik sementara untuk mengukur jeda antar-klip tanpa mengubah jalur playback.
     private val playbackDiagnosticEntries = ArrayDeque<String>()
+    private val scrubEngineDiagnosticEntries = ArrayDeque<String>()
     private var lastTransitionElapsedMs = 0L
     private var lastTransitionItemIndex = C.INDEX_UNSET
 
@@ -231,6 +232,17 @@ class MainActivity : AppCompatActivity() {
             }
         }
         Log.d("CAPCAKE_RENDER", line)
+    }
+
+    private fun recordScrubEngineDiagnostic(message: String) {
+        val line = "${SystemClock.elapsedRealtime()}ms | $message"
+        synchronized(scrubEngineDiagnosticEntries) {
+            scrubEngineDiagnosticEntries.addLast(line)
+            while (scrubEngineDiagnosticEntries.size > 120) {
+                scrubEngineDiagnosticEntries.removeFirst()
+            }
+        }
+        Log.d("CAPCAKE_SCRUB_ENGINE", line)
     }
 
     private fun diagnosticClipLabel(index: Int): String {
@@ -666,20 +678,20 @@ class MainActivity : AppCompatActivity() {
                 override fun showExoPlayer() {
                     playerView.visibility = View.VISIBLE
                     Log.i("CAPCAKE_SCRUB_BRIDGE", "EXOPLAYER_VISIBLE")
-                    recordPlaybackDiagnostic("SCRUB_ENGINE EXOPLAYER_VISIBLE")
+                    recordScrubEngineDiagnostic("EXOPLAYER_VISIBLE")
                 }
 
                 override fun hideExoPlayer() {
                     playerView.visibility = View.INVISIBLE
                     Log.i("CAPCAKE_SCRUB_BRIDGE", "EXOPLAYER_HIDDEN")
-                    recordPlaybackDiagnostic("SCRUB_ENGINE EXOPLAYER_HIDDEN")
+                    recordScrubEngineDiagnostic("EXOPLAYER_HIDDEN")
                 }
 
                 override fun showScrubEngine() {
                     host.visibility = View.VISIBLE
                     host.alpha = 1f
                     Log.i("CAPCAKE_SCRUB_BRIDGE", "NATIVE_RENDERER_VISIBLE")
-                    recordPlaybackDiagnostic("SCRUB_ENGINE NATIVE_RENDERER_VISIBLE")
+                    recordScrubEngineDiagnostic("NATIVE_RENDERER_VISIBLE")
                 }
 
                 override fun hideScrubEngine() {
@@ -687,11 +699,11 @@ class MainActivity : AppCompatActivity() {
                     host.visibility = View.VISIBLE
                     host.alpha = 0f
                     Log.i("CAPCAKE_SCRUB_BRIDGE", "NATIVE_RENDERER_HIDDEN")
-                    recordPlaybackDiagnostic("SCRUB_ENGINE NATIVE_RENDERER_HIDDEN")
+                    recordScrubEngineDiagnostic("NATIVE_RENDERER_HIDDEN")
                 }
             },
             onDiagnostic = { message ->
-                recordPlaybackDiagnostic("SCRUB_ENGINE_BRIDGE $message")
+                recordScrubEngineDiagnostic("BRIDGE $message")
             }
         )
 
@@ -711,7 +723,7 @@ class MainActivity : AppCompatActivity() {
                 }, 150L)
             },
             onDiagnostic = { message ->
-                recordPlaybackDiagnostic("SCRUB_ENGINE $message")
+                recordScrubEngineDiagnostic(message)
             }
         )
 
@@ -3252,8 +3264,18 @@ class MainActivity : AppCompatActivity() {
     // =====================================
 
     private fun showPlaybackDiagnosticsDialog() {
-        val report = synchronized(playbackDiagnosticEntries) {
+        val playbackReport = synchronized(playbackDiagnosticEntries) {
             playbackDiagnosticEntries.joinToString("\n")
+        }
+        val scrubReport = synchronized(scrubEngineDiagnosticEntries) {
+            scrubEngineDiagnosticEntries.joinToString("\n")
+        }
+        val report = buildString {
+            append(playbackReport)
+            if (scrubReport.isNotBlank()) {
+                append("\n\n--- NATIVE SCRUB ENGINE ---\n")
+                append(scrubReport)
+            }
         }
         val content = TextView(this).apply {
             text = if (report.isBlank()) {
