@@ -2823,12 +2823,11 @@ class MainActivity : AppCompatActivity() {
                 timelineController.offsetPx = savedOffset
                 val startPosition = timelineController.positionMs
                 val totalDistance = kotlin.math.abs(landingPosition - startPosition).coerceAtLeast(1L).toFloat()
-                // Adaptive preview cadence: cap intermediate frames, but shrink
-                // both distance and time gaps as the fling approaches its landing.
+                // Geometric progress thresholds force samples to converge on landing.
                 val maxPreviewSamples = 8
                 var emittedPreviewSamples = 0
-                var lastPreviewProgress = 0f
-                var lastPreviewAtMs = SystemClock.uptimeMillis() - 48L
+                var nextPreviewProgress = 0.10f
+                var lastPreviewAtMs = SystemClock.uptimeMillis() - 16L
                 val direction = if (landingPosition >= startPosition) 1 else -1
                 val generation = ++flingGeneration
                 flingScroller = scroller
@@ -2857,26 +2856,15 @@ class MainActivity : AppCompatActivity() {
                         timelineController.positionMs = position
                         val progress = (kotlin.math.abs(position - startPosition) / totalDistance).coerceIn(0f, 1f)
                         val nowMs = SystemClock.uptimeMillis()
-                        val speedDpPerSec = kotlin.math.abs(scroller.currVelocity) /
-                            resources.displayMetrics.density.coerceAtLeast(0.1f)
-                        val remainingProgress = (1f - progress).coerceAtLeast(0f)
-                        val remainingSlots = (maxPreviewSamples - emittedPreviewSamples).coerceAtLeast(1)
-                        val speedFactor = (speedDpPerSec / 650f).coerceIn(0.65f, 1.35f)
-                        val adaptiveProgressStep = (
-                            remainingProgress / remainingSlots * 0.82f / speedFactor
-                        ).coerceIn(0.025f, 0.17f)
-                        val minimumGapMs = (
-                            36f - progress * 18f -
-                                ((speedDpPerSec - 650f).coerceAtLeast(0f) / 650f * 4f)
-                        ).toLong().coerceIn(16L, 36L)
                         if (
                             emittedPreviewSamples < maxPreviewSamples &&
-                            progress - lastPreviewProgress >= adaptiveProgressStep &&
-                            nowMs - lastPreviewAtMs >= minimumGapMs
+                            progress >= nextPreviewProgress &&
+                            nowMs - lastPreviewAtMs >= 16L
                         ) {
                             emittedPreviewSamples++
-                            lastPreviewProgress = progress
                             lastPreviewAtMs = nowMs
+                            // Each next threshold consumes 40% of the remaining distance.
+                            nextPreviewProgress += (1f - nextPreviewProgress) * 0.40f
                             requestTimelineScrub(position, ScrubMode.FAST_SWIPE, direction)
                         }
                         timeline.postInvalidateOnAnimation()
@@ -9210,12 +9198,11 @@ class TimelineView(
         val startPosition = controller.positionMs
         val direction = if (landingPosition >= startPosition) 1 else -1
         val totalDistance = kotlin.math.abs(landingPosition - startPosition).coerceAtLeast(1L).toFloat()
-        // Adaptive preview cadence: cap intermediate frames, but shrink
-        // both distance and time gaps as the fling approaches its landing.
+        // Geometric progress thresholds force samples to converge on landing.
         val maxPreviewSamples = 8
         var emittedPreviewSamples = 0
-        var lastPreviewProgress = 0f
-        var lastPreviewAtMs = SystemClock.uptimeMillis() - 48L
+        var nextPreviewProgress = 0.10f
+        var lastPreviewAtMs = SystemClock.uptimeMillis() - 16L
         val generation = ++scrubFlingGeneration
         scrubFlingScroller = scroller
         removeCallbacks(scrubSettleRunnable)
@@ -9241,26 +9228,15 @@ class TimelineView(
                 controller.positionMs = position
                 val progress = (kotlin.math.abs(position - startPosition) / totalDistance).coerceIn(0f, 1f)
                 val nowMs = SystemClock.uptimeMillis()
-                val speedDpPerSec = kotlin.math.abs(scroller.currVelocity) /
-                    resources.displayMetrics.density.coerceAtLeast(0.1f)
-                val remainingProgress = (1f - progress).coerceAtLeast(0f)
-                val remainingSlots = (maxPreviewSamples - emittedPreviewSamples).coerceAtLeast(1)
-                val speedFactor = (speedDpPerSec / 650f).coerceIn(0.65f, 1.35f)
-                val adaptiveProgressStep = (
-                    remainingProgress / remainingSlots * 0.82f / speedFactor
-                ).coerceIn(0.025f, 0.17f)
-                val minimumGapMs = (
-                    36f - progress * 18f -
-                        ((speedDpPerSec - 650f).coerceAtLeast(0f) / 650f * 4f)
-                ).toLong().coerceIn(16L, 36L)
                 if (
                     emittedPreviewSamples < maxPreviewSamples &&
-                    progress - lastPreviewProgress >= adaptiveProgressStep &&
-                    nowMs - lastPreviewAtMs >= minimumGapMs
+                    progress >= nextPreviewProgress &&
+                    nowMs - lastPreviewAtMs >= 16L
                 ) {
                     emittedPreviewSamples++
-                    lastPreviewProgress = progress
                     lastPreviewAtMs = nowMs
+                    // Each next threshold consumes 40% of the remaining distance.
+                    nextPreviewProgress += (1f - nextPreviewProgress) * 0.40f
                     onChange(position, ScrubMode.FAST_SWIPE, direction)
                 }
                 postInvalidateOnAnimation()
