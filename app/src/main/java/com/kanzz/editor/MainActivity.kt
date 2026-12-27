@@ -854,7 +854,6 @@ class MainActivity : AppCompatActivity() {
     private var previewRefreshGeneration = 0
     // Tahan sinkronisasi posisi dari callback player selama playlist hasil edit dibangun ulang.
     private var isRefreshingEditedPreview = false
-    private var previewQualityShortSide = 720
     private var selectedPreviewRatio = ""
     // Cache rasio sumber utama agar bingkai seleksi tidak bergantung pada ukuran jendela PlayerView.
     private var cachedMainVideoAspectSourceUri: String? = null
@@ -891,7 +890,6 @@ class MainActivity : AppCompatActivity() {
     private var proxyGeneratingScrubPass = false
     private var proxyGenerationIsAutomatic = false
     private var pendingAutomaticScrubProxy = false
-    private var previewProxyFps = 30
     private var dreamyIntensity = 0f
     private val dreamyPreviewState = DreamyPreviewState()
     private var liveColorGradingPreview: ColorGrading? = null
@@ -1756,8 +1754,6 @@ class MainActivity : AppCompatActivity() {
             "SCRUB_PARAMS_CONFIGURED ${scrubbingModeParameterSummary()}"
         )
 
-        previewQualityShortSide = prefs.getInt("preview_quality_short_side", 720)
-        previewProxyFps = prefs.getInt("preview_proxy_fps", 30)
         selectedPreviewRatio = prefs.getString("preview_ratio_${currentProject?.id ?: "default"}", "") ?: ""
 
         handler.post(playbackUpdater)
@@ -4386,83 +4382,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showPreviewQualityDialog() {
-        if (videoClipManager.clips.isEmpty()) {
-            showMessage("Impor video terlebih dahulu.")
-            return
-        }
-        if (proxyTransformer != null) {
-            showMessage("Proses proxy sedang berjalan.")
-            return
-        }
-
-        val modes = arrayOf(
-            "Proxy Normal • 720p",
-            "Proxy Ekstrem • 1080p / 30 FPS"
-        )
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Pilih Mode Proxy")
-            .setItems(modes) { _, which ->
-                when (which) {
-                    0 -> {
-                        previewQualityShortSide = 720
-                        prefs.edit().putInt("preview_quality_short_side", 720).apply()
-                        showProxyFpsDialog(720)
-                    }
-                    1 -> {
-                        androidx.appcompat.app.AlertDialog.Builder(this)
-                            .setTitle("Buat Proxy Ekstrem?")
-                            .setMessage(
-                                "Buat proxy 1080p dengan 30 FPS? " +
-                                    "Mode ini mengambil sekitar 1 dari setiap 2 frame " +
-                                    "video sumber 60 FPS untuk membantu penempatan sound effect."
-                            )
-                            .setNegativeButton("Batalkan", null)
-                            .setPositiveButton("Proses") { _, _ ->
-                                previewQualityShortSide = 1080
-                                previewProxyFps = 30
-                                prefs.edit()
-                                    .putInt("preview_quality_short_side", 1080)
-                                    .putInt("preview_proxy_fps", 30)
-                                    .apply()
-                                ensurePreviewProxies(1080, 30)
-                            }
-                            .show()
-                    }
-                }
-            }
-            .setNegativeButton("Tutup", null)
-            .show()
-    }
-
-    private fun showProxyFpsDialog(quality: Int) {
-        val fpsValues = intArrayOf(30, 60)
-        val fpsLabels = arrayOf("30 FPS", "60 FPS")
-
-        androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Pilih FPS Proxy Normal")
-            .setItems(fpsLabels) { _, which ->
-                val selectedFps = fpsValues[which]
-
-                androidx.appcompat.app.AlertDialog.Builder(this)
-                    .setTitle("Proses Proxy Normal?")
-                    .setMessage("Buat proxy dengan resolusi 720p dan $selectedFps FPS?")
-                    .setNegativeButton("Batalkan", null)
-                    .setPositiveButton("Proses") { _, _ ->
-                        previewQualityShortSide = quality
-                        previewProxyFps = selectedFps
-                        prefs.edit()
-                            .putInt("preview_quality_short_side", quality)
-                            .putInt("preview_proxy_fps", selectedFps)
-                            .apply()
-                        ensurePreviewProxies(quality, selectedFps)
-                    }
-                    .show()
-            }
-            .setNegativeButton("Batalkan", null)
-            .show()
-    }
-
     private fun previewProxyDirectory(): File {
         val projectId = currentProject?.id ?: "unassigned"
         return File(cacheDir, "preview_proxies/$projectId").apply { mkdirs() }
@@ -4519,61 +4438,6 @@ class MainActivity : AppCompatActivity() {
             .toLong()).coerceIn(0L, (clip.durationMs - 1L).coerceAtLeast(0L))
         val chunkStartMs = (sourceOffsetMs / scrubProxyChunkDurationMs) * scrubProxyChunkDurationMs
         return (sourceOffsetMs - chunkStartMs).coerceAtLeast(0L)
-    }
-
-    private fun ensurePreviewProxies(quality: Int, fps: Int) {
-        if (quality <= 0 || videoClipManager.clips.isEmpty() || proxyTransformer != null) return
-        proxyGenerationIsAutomatic = false
-        pendingAutomaticScrubProxy = false
-        proxyTargetQuality = quality
-        proxyTargetFps = fps
-        proxyGeneratingScrubPass = false
-        proxyQueue.clear()
-
-        // Setiap segmen timeline dibuatkan proxy sesuai batas potongannya,
-        // bukan mentranscode seluruh file sumber yang mungkin sangat panjang.
-        videoClipManager.clips.distinctBy { previewProxyFile(it, quality, fps).name }.forEach { clip ->
-            val cached = previewProxyFile(clip, quality, fps)
-            if (!cached.exists() || cached.length() < 1024L) {
-                cached.delete()
-                proxyQueue.addLast(clip)
-            }
-        }
-        if (proxyQueue.isEmpty()) {
-            refreshEditedPreview()
-            showMessage("Proxy untuk klip yang dipilih sudah tersedia.")
-            return
-        }
-
-        proxyCompletedCount = 0
-        proxyFailedCount = 0
-        proxyGenerationId++
-        val content = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(8))
-        }
-        proxyProgressText = TextView(this).apply {
-            text = "Menyiapkan proxy klip..."
-            setTextColor(Color.WHITE)
-            textSize = 13f
-        }
-        proxyProgressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progress = 0
-        }
-        content.addView(proxyProgressText)
-        content.addView(proxyProgressBar, LinearLayout.LayoutParams(-1, dp(8)).apply {
-            topMargin = dp(14)
-        })
-        proxyDialog = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("Membuat Proxy Klip")
-            .setMessage("Hanya bagian klip yang ada di timeline yang diproses. Ekspor tetap memakai video asli.")
-            .setView(content)
-            .setNegativeButton("Batal") { _, _ -> cancelPreviewProxyGeneration() }
-            .setCancelable(false)
-            .create()
-        proxyDialog?.show()
-        startNextPreviewProxy()
     }
 
     /**
@@ -8561,7 +8425,6 @@ class MainActivity : AppCompatActivity() {
                 "◉" to "Custom Filter",
                 "☺" to "Sticker",
                 "▤" to "LAPISAN",
-                "🎞" to "Proxy FPS",
                 "⚡" to "ACTION CUT"
             )
         }
@@ -8922,7 +8785,6 @@ class MainActivity : AppCompatActivity() {
                         showAspectRatioPicker()
                     }
                     "LAPISAN" -> showVisualLayerOrderDialog()
-                    "Proxy FPS" -> showPreviewQualityDialog()
                     "Effect" -> {
                         val switchingGroup = activeLayerGroup != "EFFECT"
                         activeLayerGroup = "EFFECT"
