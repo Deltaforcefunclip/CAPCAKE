@@ -216,3 +216,4 @@ PR #12 tetap Draft/Open dan belum di-merge. Aktivasi runtime di branch ini telah
 - Langkah berikutnya adalah menghubungkan scheduler pada pilot video-only ber-feature-flag, dengan ExoPlayer audio clock/fallback tetap aktif dan tanpa mengubah jalur playback normal sebelum uji perangkat.
 
 - CI gate untuk tahap ini: seluruh tes JVM dan `assembleDebug` harus lulus pada head PR terbaru; APK belum untuk instalasi karena scheduler belum diaktifkan runtime.
+- Scheduler tidak membatalkan sesi native pada start pertama; pembatalan hanya dilakukan saat benar-benar mengganti sesi yang masih aktif.
