@@ -21,7 +21,8 @@ internal class CupcakeScrubRequestCoordinator(
     private val handler: Handler = Handler(Looper.getMainLooper()),
     private val requestTimeoutMs: Long = 1800L,
     private val postFrameHandoffDelayMs: Long = 180L,
-    private val onDiagnostic: (String) -> Unit = {}
+    private val onDiagnostic: (String) -> Unit = {},
+    private val onNativeSessionSettled: (Long) -> Unit = {}
 ) {
     private data class Request(
         val token: Long,
@@ -51,7 +52,14 @@ internal class CupcakeScrubRequestCoordinator(
 
     private val finishHandoff = Runnable {
         if (finishRequested && nativeFrameReady && active == null && pending == null) {
-            fallback(fallbackPositionMs, "gesture_finished_after_native_frame")
+            // Gesture selesai bukan alasan untuk menyerahkan preview ke ExoPlayer.
+            // Native Surface tetap menampilkan frame terakhir sampai playback dimulai
+            // atau sesi scrub berikutnya mengambil alih.
+            finishRequested = false
+            accepting = false
+            handler.removeCallbacks(timeout)
+            diagnostic("NATIVE_SESSION_SETTLED generation=$generation positionMs=$fallbackPositionMs renderer=SCRUB_ENGINE")
+            runCatching { onNativeSessionSettled(fallbackPositionMs) }
         }
     }
 
@@ -128,8 +136,9 @@ internal class CupcakeScrubRequestCoordinator(
 
     /**
      * Called after the timeline has been quiet for its debounce interval.
-     * Do not invalidate an in-flight request here: wait for the newest native
-     * frame, briefly expose it, then hand the final position back to ExoPlayer.
+     * Do not invalidate an in-flight request: wait for the newest native frame,
+     * then keep that frame visible. ExoPlayer is only reactivated when playback
+     * starts or native preview genuinely fails.
      */
     fun finish(positionMs: Long) {
         fallbackPositionMs = positionMs.coerceAtLeast(0L)
