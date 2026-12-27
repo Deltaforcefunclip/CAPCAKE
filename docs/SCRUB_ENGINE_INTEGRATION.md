@@ -256,3 +256,15 @@ PR #12 tetap Draft/Open dan belum di-merge. Aktivasi runtime di branch ini telah
 - Tes JVM clock mencakup posisi timeline saat playing/ready, unavailable saat pause/buffering/invalid position, serta exception ketika player sudah dilepas.
 - Batas aman: `nativePlaybackPilotEnabled=false`; scheduler hanya dibuat dan belum dimulai dari tombol Play. ExoPlayer tetap satu-satunya pemilik playback dan audio. Belum ada perubahan runtime pada audio, seek, efek, export, atau jalur playback lama.
 - Langkah berikutnya adalah membuat pilot start/stop gate yang menunggu Surface native siap dan fallback yang mengembalikan renderer ExoPlayer setelah detach. Jangan mengaktifkan pilot sebelum seluruh gate lifecycle dan pengujian perangkat siap.
+
+
+## Tahap 17 — fail-closed native playback pilot gate (fondasi siap; runtime tetap OFF)
+
+- Menambahkan `CupcakeNativePlaybackPilotGate` sebagai state machine JVM murni untuk urutan pilot: menunggu Surface native terpasang, baru memulai scheduler, lalu menunggu frame native pertama yang sukses sebelum renderer native boleh ditampilkan.
+- ExoPlayer harus tetap terlihat selama menunggu Surface dan frame pertama.
+- Gate memiliki timeout terpisah untuk Surface attach (1.500 ms) dan frame pertama (1.800 ms). Kegagalan attach, timeout, scheduler berhenti, audio clock/drift fallback, Activity pause, Surface hilang, atau stop sesi mengembalikan kepemilikan ke ExoPlayer.
+- Generation token menolak callback attach/frame/timeout dari sesi lama. Stop/fallback dibuat idempotent untuk menghadapi callback lifecycle yang beradu.
+- Kontrak host mewajibkan `restoreToExoPlayer(reason)` menunggu native Surface detach selesai sebelum menampilkan ExoPlayer. Gate tidak mengakses Android View/JNI langsung agar alur ini mudah diuji.
+- Tes JVM mencakup attach sukses, frame pertama, attach gagal, timeout Surface, timeout frame pertama, scheduler/lifecycle fallback, dan callback stale.
+- **Batas aman:** gate baru berupa fondasi teruji dan belum dihubungkan ke tombol Play/lifecycle MainActivity. `nativePlaybackPilotEnabled=false` tetap dipertahankan. ExoPlayer tetap pemilik playback/audio; belum ada perubahan perilaku runtime.
+- Tahap berikutnya adalah wiring host bridge ke gate, kemudian build CI dan review log. Pilot tetap tidak boleh diaktifkan untuk pengujian perangkat tanpa persetujuan eksplisit.
