@@ -139,6 +139,9 @@ class MainActivity : AppCompatActivity() {
     private var scrubRendererBridge: CupcakePreviewRendererLifecycleBridge? = null
     private var scrubRequestCoordinator: CupcakeScrubRequestCoordinator? = null
     private var nativePlaybackScheduler: CupcakeNativePlaybackScheduler? = null
+    private var nativePlaybackPilotGate: CupcakeNativePlaybackPilotGate? = null
+    private var pilotSurfaceGeneration = -1L
+    private val pilotTimeoutTasks = mutableMapOf<Pair<Long, CupcakeNativePlaybackPilotGate.Timeout>, Runnable>()
     private var activityIsResumed = false
     private val scrubEngineFeatureEnabled = true
     // Native playback stays opt-in and OFF until video-only/A-V synchronization tests pass.
@@ -754,6 +757,22 @@ class MainActivity : AppCompatActivity() {
             },
             onDiagnostic = { message ->
                 recordScrubEngineDiagnostic("BRIDGE $message")
+            },
+            onPlaybackSurfaceAttached = { surfaceGeneration, success ->
+                if (surfaceGeneration == bridgeSurfaceGeneration()) {
+                    pilotSurfaceGeneration = surfaceGeneration
+                    nativePlaybackPilotGate?.onSurfaceAttached(
+                        nativePlaybackPilotGate?.generation ?: -1L,
+                        success
+                    )
+                } else {
+                    recordPlaybackDiagnostic("NATIVE_PILOT_STALE_SURFACE_ATTACH generation=$surfaceGeneration")
+                }
+            },
+            onPlaybackSurfaceLost = { surfaceGeneration ->
+                if (surfaceGeneration == pilotSurfaceGeneration) {
+                    nativePlaybackPilotGate?.onLifecycleLost("NATIVE_SURFACE_LOST")
+                }
             }
         )
 
@@ -797,6 +816,14 @@ class MainActivity : AppCompatActivity() {
             },
             cancelFrames = { adapter.cancelPlayback() },
             audioClockPositionMs = { exoMasterClock.positionMs() },
+            onPosition = { positionMs, result ->
+                val gate = nativePlaybackPilotGate
+                if (gate != null && gate.state != CupcakeNativePlaybackPilotGate.State.IDLE) {
+                    if (gate.onFramePresented(gate.generation)) {
+                        recordPlaybackDiagnostic("NATIVE_PILOT_FRAME_PRESENTED positionMs=$positionMs ptsMs=${result.renderedPtsMs}")
+                    }
+                }
+            },
             onClockDiagnostic = { sample ->
                 recordPlaybackDiagnostic(
                     "NATIVE_AV_CLOCK audio=${sample.audioPositionMs}ms " +
@@ -806,12 +833,82 @@ class MainActivity : AppCompatActivity() {
                 )
             },
             onStopped = { reason, result ->
+                nativePlaybackPilotGate?.onSchedulerStopped(
+                    nativePlaybackPilotGate?.generation ?: -1L,
+                    reason
+                )
                 recordPlaybackDiagnostic(
                     "NATIVE_PLAYBACK_SCHEDULER_STOP reason=$reason " +
                         "success=${result?.success} pts=${result?.renderedPtsMs}"
                 )
             }
         )
+        nativePlaybackPilotGate = CupcakeNativePlaybackPilotGate(
+            host = object : CupcakeNativePlaybackPilotGate.Host {
+                override fun requestNativeSurface() {
+                    recordPlaybackDiagnostic("NATIVE_PILOT_REQUEST_SURFACE")
+                    scrubRendererBridge?.setPlaybackPilotEnabled(true)
+                    scrubRendererBridge?.setPlaybackActive(player.isPlaying)
+                }
+
+                override fun startNativeScheduler() {
+                    if (!player.isPlaying) {
+                        nativePlaybackPilotGate?.onLifecycleLost("EXOPLAYER_NOT_PLAYING")
+                        return
+                    }
+                    recordPlaybackDiagnostic("NATIVE_PILOT_START_SCHEDULER")
+                    nativePlaybackScheduler?.start(
+                        currentTimelinePosition(),
+                        player.playbackParameters.speed
+                    )
+                }
+
+                override fun stopNativeScheduler() {
+                    if (nativePlaybackScheduler?.isRunning() == true) {
+                        nativePlaybackScheduler?.stop()
+                    }
+                }
+
+                override fun revealNativeRenderer() {
+                    recordPlaybackDiagnostic("NATIVE_PILOT_REVEAL_RENDERER")
+                    scrubRendererBridge?.onFrameRendered(
+                        scrubRendererBridge?.currentSurfaceGeneration() ?: -1L,
+                        true
+                    )
+                }
+
+                override fun restoreToExoPlayer(reason: String) {
+                    recordPlaybackDiagnostic("NATIVE_PILOT_FALLBACK reason=$reason")
+                    scrubRendererBridge?.setPlaybackActive(false)
+                    scrubRendererBridge?.setPlaybackPilotEnabled(false)
+                    pilotSurfaceGeneration = -1L
+                }
+
+                override fun scheduleTimeout(
+                    generation: Long,
+                    timeout: CupcakeNativePlaybackPilotGate.Timeout,
+                    delayMs: Long
+                ) {
+                    val key = generation to timeout
+                    pilotTimeoutTasks.remove(key)?.let(handler::removeCallbacks)
+                    val task = Runnable {
+                        pilotTimeoutTasks.remove(key)
+                        nativePlaybackPilotGate?.onTimeout(generation, timeout)
+                    }
+                    pilotTimeoutTasks[key] = task
+                    handler.postDelayed(task, delayMs)
+                }
+
+                override fun cancelTimeout(
+                    generation: Long,
+                    timeout: CupcakeNativePlaybackPilotGate.Timeout
+                ) {
+                    val key = generation to timeout
+                    pilotTimeoutTasks.remove(key)?.let(handler::removeCallbacks)
+                }
+            }
+        )
+
         scrubRequestCoordinator = CupcakeScrubRequestCoordinator(
             adapter = adapter,
             bridge = bridge,
@@ -853,9 +950,16 @@ class MainActivity : AppCompatActivity() {
      * Dipanggil saat editor ditutup atau Activity dihancurkan.
      * Bridge menunggu native attach/detach selesai sebelum adapter dilepas.
      */
+    private fun bridgeSurfaceGeneration(): Long = scrubRendererBridge?.currentSurfaceGeneration() ?: -1L
+
     private fun releaseScrubEngineLifecycleBridge() {
         val bridge = scrubRendererBridge
         val adapter = scrubEngineAdapter
+        nativePlaybackPilotGate?.stop("EDITOR_CLOSED")
+        nativePlaybackPilotGate = null
+        pilotTimeoutTasks.values.forEach(handler::removeCallbacks)
+        pilotTimeoutTasks.clear()
+        pilotSurfaceGeneration = -1L
         if (nativePlaybackScheduler?.isRunning() == true) nativePlaybackScheduler?.stop()
         nativePlaybackScheduler = null
         scrubRequestCoordinator?.close()
@@ -3055,7 +3159,12 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (isPlaying) scrubRequestCoordinator?.onPlaybackStarted()
+                if (isPlaying) {
+                    scrubRequestCoordinator?.onPlaybackStarted()
+                    if (nativePlaybackPilotEnabled) nativePlaybackPilotGate?.start()
+                } else {
+                    nativePlaybackPilotGate?.onLifecycleLost("PLAYBACK_PAUSED")
+                }
                 scrubRendererBridge?.setPlaybackActive(isPlaying)
                 updatePlayButton()
             }
@@ -7650,6 +7759,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         activityIsResumed = false
+        nativePlaybackPilotGate?.onLifecycleLost("ACTIVITY_PAUSED")
         scrubRendererBridge?.setActivityResumed(false)
         saveCurrentProject()
         super.onPause()
