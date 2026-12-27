@@ -268,3 +268,12 @@ PR #12 tetap Draft/Open dan belum di-merge. Aktivasi runtime di branch ini telah
 - Tes JVM mencakup attach sukses, frame pertama, attach gagal, timeout Surface, timeout frame pertama, scheduler/lifecycle fallback, dan callback stale.
 - **Batas aman:** gate baru berupa fondasi teruji dan belum dihubungkan ke tombol Play/lifecycle MainActivity. `nativePlaybackPilotEnabled=false` tetap dipertahankan. ExoPlayer tetap pemilik playback/audio; belum ada perubahan perilaku runtime.
 - Tahap berikutnya adalah wiring host bridge ke gate, kemudian build CI dan review log. Pilot tetap tidak boleh diaktifkan untuk pengujian perangkat tanpa persetujuan eksplisit.
+
+## Tahap 19 — pilot playback native khusus Debug (uji perangkat; Release tetap aman)
+
+- Setelah lifecycle gate, callback Surface attach/lost, timeout, frame pertama, dan fallback terhubung serta CI #2206 sukses, pilot diaktifkan hanya untuk Debug APK melalui `BuildConfig.DEBUG`.
+- Release APK tetap memakai ExoPlayer untuk playback normal. Tidak ada perubahan ke jalur export, efek, scrub, frame-step, atau fitur editor lainnya.
+- Arsitektur pilot saat ini adalah **video native C++ + audio ExoPlayer**. ExoPlayer tetap master clock; native scheduler hanya mengirim frame video dan melakukan drift guard. Jika audio clock tidak tersedia atau drift melewati batas, pilot berhenti dan renderer kembali ke ExoPlayer setelah Surface native dilepas.
+- Audit source native: `scrub_engine.cpp` memakai `AMediaExtractor`/`AMediaCodec` untuk jalur video dan OpenGL ES untuk render. Tidak ditemukan implementasi output audio seperti AAudio, OpenSL ES, Oboe, atau native AudioTrack. Karena itu, jangan menyebut build integrasi ini sebagai playback audio-video native penuh.
+- Urutan uji Debug: mulai playback, pastikan frame native pertama sukses sebelum ExoPlayer disembunyikan; pantau `NATIVE_AV_CLOCK`, drift, fallback, dan lifecycle Surface; uji pause/resume, scrub lalu Play, step lalu Play, pindah klip, dan Activity pause/resume.
+- **Jangan merge PR #12.** Pilot Debug ini untuk pengujian terkontrol saja. Release tetap aman sampai hasil sinkronisasi audio-video dan stabilitas perangkat disetujui.
