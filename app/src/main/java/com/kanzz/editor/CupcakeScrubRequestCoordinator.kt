@@ -47,6 +47,7 @@ internal class CupcakeScrubRequestCoordinator(
     private var fallbackPositionMs = 0L
     private var pendingStepDirection = 0
     private var pendingStepCallback: ((FrameStepResult) -> Unit)? = null
+    private var pendingStepFailureCallback: (() -> Unit)? = null
 
     private fun diagnostic(message: String) {
         Log.i(TAG, message)
@@ -141,11 +142,20 @@ internal class CupcakeScrubRequestCoordinator(
      * Native frame-step. If this is the first native interaction, first present
      * the current position so the Surface is attached and valid, then step.
      */
-    fun stepFrame(positionMs: Long, direction: Int, onResult: (FrameStepResult) -> Unit) {
-        if (fallbackStarted) return
+    fun stepFrame(
+        positionMs: Long,
+        direction: Int,
+        onResult: (FrameStepResult) -> Unit,
+        onFailure: (() -> Unit)? = null
+    ) {
+        if (fallbackStarted) {
+            onFailure?.invoke()
+            return
+        }
         fallbackPositionMs = positionMs.coerceAtLeast(0L)
         pendingStepDirection = if (direction < 0) -1 else 1
         pendingStepCallback = onResult
+        pendingStepFailureCallback = onFailure
         if (nativeFrameReady && active == null && pending == null) {
             performNativeStep()
             return
@@ -153,6 +163,26 @@ internal class CupcakeScrubRequestCoordinator(
         if (!accepting) begin()
         diagnostic("STEP_WAIT_NATIVE_BASE positionMs=$fallbackPositionMs direction=$pendingStepDirection")
         request(fallbackPositionMs, ScrubMode.SETTLE_EXACT, 0)
+    }
+
+    /** Playback mengambil alih Surface native; step berikutnya wajib membuat base frame baru. */
+    fun onPlaybackStarted() {
+        generation++
+        active = null
+        pending = null
+        accepting = false
+        finishRequested = false
+        nativeFrameReady = false
+        fallbackStarted = false
+        sessionClipId = null
+        sessionSourceKey = null
+        pendingStepDirection = 0
+        pendingStepCallback = null
+        pendingStepFailureCallback?.invoke()
+        pendingStepFailureCallback = null
+        handler.removeCallbacks(timeout)
+        handler.removeCallbacks(finishHandoff)
+        diagnostic("PLAYBACK_STARTED_RESET generation=$generation")
     }
 
     private fun performNativeStep() {
@@ -182,6 +212,7 @@ internal class CupcakeScrubRequestCoordinator(
                 bridge.onFrameRendered(surfaceGeneration, true)
                 pendingStepCallback?.invoke(result)
                 pendingStepCallback = null
+                pendingStepFailureCallback = null
                 diagnostic("NATIVE_STEP_FRAME_READY direction=$direction surfaceGeneration=$surfaceGeneration")
             }
         )
@@ -296,6 +327,8 @@ internal class CupcakeScrubRequestCoordinator(
         active = null
         pendingStepDirection = 0
         pendingStepCallback = null
+        pendingStepFailureCallback?.invoke()
+        pendingStepFailureCallback = null
         handler.removeCallbacks(timeout)
         handler.removeCallbacks(finishHandoff)
         diagnostic("FALLBACK reason=$reason positionMs=$fallbackPositionMs generation=$generation")
