@@ -20,7 +20,8 @@ internal class CupcakeScrubRequestCoordinator(
     private val onExoPlayerFallback: (Long) -> Unit,
     private val handler: Handler = Handler(Looper.getMainLooper()),
     private val requestTimeoutMs: Long = 1800L,
-    private val postFrameHandoffDelayMs: Long = 180L
+    private val postFrameHandoffDelayMs: Long = 180L,
+    private val onDiagnostic: (String) -> Unit = {}
 ) {
     private data class Request(
         val token: Long,
@@ -43,6 +44,11 @@ internal class CupcakeScrubRequestCoordinator(
     private var sessionSourceKey: String? = null
     private var fallbackPositionMs = 0L
 
+    private fun diagnostic(message: String) {
+        Log.i(TAG, message)
+        runCatching { onDiagnostic(message) }
+    }
+
     private val finishHandoff = Runnable {
         if (finishRequested && nativeFrameReady && active == null && pending == null) {
             fallback(fallbackPositionMs, "gesture_finished_after_native_frame")
@@ -64,7 +70,7 @@ internal class CupcakeScrubRequestCoordinator(
         accepting = true
         finishRequested = false
         nativeFrameReady = false
-        Log.i(TAG, "BEGIN generation=$generation")
+        diagnostic("BEGIN generation=$generation")
         bridge.setScrubGestureActive(true)
     }
 
@@ -116,7 +122,7 @@ internal class CupcakeScrubRequestCoordinator(
             sourceKey = target.sourceKey
         )
         pending = request
-        Log.d(TAG, "REQUEST token=${request.token} generation=$generation timelineMs=$positionMs sourceMs=${target.sourcePositionMs} clip=${target.clipId}")
+        diagnostic("REQUEST token=${request.token} generation=$generation timelineMs=$positionMs sourceMs=${target.sourcePositionMs} clip=${target.clipId}")
         pump()
     }
 
@@ -130,7 +136,7 @@ internal class CupcakeScrubRequestCoordinator(
         if (fallbackStarted) return
         finishRequested = true
         accepting = false
-        Log.i(TAG, "FINISH_WAIT generation=$generation positionMs=$fallbackPositionMs active=${active?.token} pending=${pending?.token} frameReady=$nativeFrameReady")
+        diagnostic("FINISH_WAIT generation=$generation positionMs=$fallbackPositionMs active=${active?.token} pending=${pending?.token} frameReady=$nativeFrameReady")
         if (active != null || pending != null) {
             pump()
         } else if (nativeFrameReady) {
@@ -154,7 +160,7 @@ internal class CupcakeScrubRequestCoordinator(
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, requestTimeoutMs)
 
-        Log.d(TAG, "NATIVE_SUBMIT token=${request.token} generation=$requestGeneration surfaceGeneration=$surfaceGeneration")
+        diagnostic("NATIVE_SUBMIT token=${request.token} generation=$requestGeneration surfaceGeneration=$surfaceGeneration")
         val accepted = adapter.scrub(
             timelinePositionMs = request.positionMs,
             mode = request.mode,
@@ -163,7 +169,7 @@ internal class CupcakeScrubRequestCoordinator(
                 onNativeResult(requestGeneration, surfaceGeneration, request, result)
             }
         )
-        Log.d(TAG, "NATIVE_SUBMIT_RESULT token=${request.token} accepted=$accepted")
+        diagnostic("NATIVE_SUBMIT_RESULT token=${request.token} accepted=$accepted")
         if (!accepted && active?.token == request.token) {
             fallback(request.positionMs, "native_request_rejected")
         }
@@ -181,7 +187,7 @@ internal class CupcakeScrubRequestCoordinator(
         }
         handler.removeCallbacks(timeout)
         active = null
-        Log.i(TAG, "NATIVE_FRAME_RESULT token=${request.token} success=${result.success} targetMs=${result.targetMs} renderedPtsMs=${result.renderedPtsMs} decodeMs=${result.decodeMs} surfaceGeneration=$surfaceGeneration pending=${pending?.token}")
+        diagnostic("NATIVE_FRAME_RESULT token=${request.token} success=${result.success} targetMs=${result.targetMs} renderedPtsMs=${result.renderedPtsMs} decodeMs=${result.decodeMs} surfaceGeneration=$surfaceGeneration pending=${pending?.token}")
         if (!result.success) {
             // A newer pointer target increments the native serial and may abort
             // this decode intentionally. That is not a renderer failure.
@@ -198,7 +204,7 @@ internal class CupcakeScrubRequestCoordinator(
         if (pending == null) {
             nativeFrameReady = true
             bridge.onFrameRendered(surfaceGeneration, true)
-            Log.i(TAG, "NATIVE_FRAME_READY token=${request.token} surfaceGeneration=$surfaceGeneration")
+            diagnostic("NATIVE_FRAME_READY token=${request.token} surfaceGeneration=$surfaceGeneration")
             if (finishRequested) scheduleFinishHandoff()
         }
         pump()
@@ -220,12 +226,12 @@ internal class CupcakeScrubRequestCoordinator(
         active = null
         handler.removeCallbacks(timeout)
         handler.removeCallbacks(finishHandoff)
-        Log.w(TAG, "FALLBACK reason=$reason positionMs=$fallbackPositionMs generation=$generation")
+        diagnostic("FALLBACK reason=$reason positionMs=$fallbackPositionMs generation=$generation")
         bridge.fallbackToExoPlayer {
             onExoPlayerFallback(fallbackPositionMs)
             fallbackStarted = false
             nativeFrameReady = false
-            Log.i(TAG, "EXOPLAYER_HANDOFF_COMPLETE positionMs=$fallbackPositionMs")
+            diagnostic("EXOPLAYER_HANDOFF_COMPLETE positionMs=$fallbackPositionMs")
         }
     }
 
