@@ -17748,7 +17748,14 @@ class TimelineView(
     private var scrubFlingScroller: android.widget.OverScroller? = null
     private var scrubFlingLastX = 0
     private var scrubFlingSampleIndex = 0
-    private val scrubFlingSampleFractions = floatArrayOf(0.08f, 0.18f, 0.30f, 0.44f, 0.60f, 0.74f, 0.86f, 0.94f)
+    // Samakan Fast Swipe dengan standalone #450: waypoint awal jarang,
+    // lalu preview berbasis waktu semakin rapat mendekati landing.
+    private val scrubFlingSampleFractions = floatArrayOf(0.10f, 0.30f, 0.52f, 0.68f)
+    private var scrubFlingStartOffsetPx = 0f
+    private var scrubFlingStartedAtMs = 0L
+    private var scrubFlingEstimatedDurationMs = 0L
+    private var scrubFlingLastLandingPreviewAtMs = 0L
+    private var scrubFlingLastPreviewMs = Long.MIN_VALUE
     private val scrubFlingRunnable = object : Runnable {
         override fun run() {
             val scroller = scrubFlingScroller ?: return
@@ -17761,30 +17768,75 @@ class TimelineView(
                     controller.clampOffset()
                     controller.positionMs = centerTime()
                     val totalDistance = kotlin.math.abs(scroller.finalX).coerceAtLeast(1)
-                    val progress = kotlin.math.abs(x).toFloat() / totalDistance.toFloat()
-                    if (scrubFlingSampleIndex < scrubFlingSampleFractions.size &&
+                    val progress = (kotlin.math.abs(x).toFloat() / totalDistance.toFloat())
+                        .coerceIn(0f, 1f)
+
+                    // Ambil waypoint terakhir yang terlewati, seperti #450.
+                    // Jika satu VSYNC melompati beberapa ambang, target tetap
+                    // dihitung dari lintasan prediksi, bukan posisi yang kebetulan lewat.
+                    var selectedIndex = -1
+                    while (scrubFlingSampleIndex < scrubFlingSampleFractions.size &&
                         progress >= scrubFlingSampleFractions[scrubFlingSampleIndex]
                     ) {
-                        // Kirim maksimal delapan waypoint; interval makin rapat
-                        // mendekati landing. Frame UI tetap bergerak setiap VSYNC.
-                        onFlingPreview(controller.positionMs)
+                        selectedIndex = scrubFlingSampleIndex
                         scrubFlingSampleIndex++
-                        while (scrubFlingSampleIndex < scrubFlingSampleFractions.size &&
-                            progress >= scrubFlingSampleFractions[scrubFlingSampleIndex]
-                        ) scrubFlingSampleIndex++
                     }
+                    if (selectedIndex >= 0 && pixelsPerMs > 0f) {
+                        val fraction = scrubFlingSampleFractions[selectedIndex]
+                        val candidateOffset = scrubFlingStartOffsetPx + scroller.finalX * fraction
+                        val candidateMs = ((candidateOffset + width / 2f) / pixelsPerMs)
+                            .roundToLong().coerceIn(0L, duration)
+                        if (candidateMs != scrubFlingLastPreviewMs) {
+                            scrubFlingLastPreviewMs = candidateMs
+                            onFlingPreview(candidateMs)
+                        }
+                    }
+
+                    emitFlingLandingTailPreview(scroller)
                     invalidate()
                     onViewportChanged()
+                } else {
+                    emitFlingLandingTailPreview(scroller)
                 }
                 postOnAnimation(this)
             } else {
                 scrubFlingScroller = null
+                // Gunakan endpoint prediksi OverScroller, bukan currX dari tick
+                // sebelumnya, agar SETTLE_EXACT tidak tertinggal satu frame animasi.
+                controller.offsetPx = scrubFlingStartOffsetPx + scroller.finalX.toFloat()
+                controller.clampOffset()
                 controller.positionMs = centerTime()
-                // Satu target final wajib dikirim agar coordinator melakukan SETTLE_EXACT.
-                onFlingSettled(controller.positionMs)
+                val finalPosition = controller.positionMs
+                scrubFlingLastPreviewMs = finalPosition
+                onFlingSettled(finalPosition)
                 removeCallbacks(scrubSettleRunnable)
                 postDelayed(scrubSettleRunnable, 140L)
+                scrubFlingLastLandingPreviewAtMs = 0L
             }
+        }
+    }
+
+    private fun emitFlingLandingTailPreview(scroller: android.widget.OverScroller) {
+        val elapsedMs = (android.os.SystemClock.uptimeMillis() - scrubFlingStartedAtMs)
+            .coerceAtLeast(0L)
+        val remainingMs = (scrubFlingEstimatedDurationMs - elapsedMs).coerceAtLeast(0L)
+        if (remainingMs > 1_500L) return
+
+        val now = android.os.SystemClock.uptimeMillis()
+        val intervalMs = when {
+            remainingMs <= 500L -> 50L
+            remainingMs <= 1_000L -> 66L
+            else -> 100L
+        }
+        if (scrubFlingLastLandingPreviewAtMs != 0L &&
+            now - scrubFlingLastLandingPreviewAtMs < intervalMs
+        ) return
+
+        scrubFlingLastLandingPreviewAtMs = now
+        val candidateMs = centerTime().coerceIn(0L, duration)
+        if (candidateMs != scrubFlingLastPreviewMs) {
+            scrubFlingLastPreviewMs = candidateMs
+            onFlingPreview(candidateMs)
         }
     }
 
@@ -17799,8 +17851,7 @@ class TimelineView(
     }
 
     private fun startTimelineFling(velocityX: Float) {
-        // Gunakan fling fisik Android agar velocity dan landing mengikuti gesture asli.
-        // Delapan waypoint native saja; posisi visual tetap mengikuti setiap VSYNC.
+        // Ambang 420 dp/s dan OverScroller mengikuti standalone #450.
         val densityScale = density.coerceAtLeast(0.1f)
         val velocityDp = kotlin.math.abs(velocityX) / densityScale
         if (velocityDp < 420f) return
@@ -17812,12 +17863,22 @@ class TimelineView(
         scrubFlingScroller = scroller
         scrubFlingLastX = 0
         scrubFlingSampleIndex = 0
+        scrubFlingStartOffsetPx = controller.offsetPx
+        scrubFlingStartedAtMs = android.os.SystemClock.uptimeMillis()
+        scrubFlingLastLandingPreviewAtMs = 0L
+        scrubFlingLastPreviewMs = controller.positionMs
         scroller.fling(
             0, 0,
             -velocityPx.toInt(), 0,
             -1_000_000, 1_000_000,
             0, 0
         )
+        // Estimasi durasi deceleration dari jarak prediksi dan velocity awal,
+        // sama seperti perhitungan standalone #450.
+        scrubFlingEstimatedDurationMs = if (kotlin.math.abs(velocityPx) > 0f) {
+            (kotlin.math.abs(scroller.finalX).toDouble() * 2_000.0 /
+                kotlin.math.abs(velocityPx).toDouble()).toLong().coerceAtLeast(1L)
+        } else 0L
         postOnAnimation(scrubFlingRunnable)
     }
 
