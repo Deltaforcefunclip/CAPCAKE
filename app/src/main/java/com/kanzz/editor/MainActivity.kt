@@ -856,7 +856,7 @@ class MainActivity : AppCompatActivity() {
     private fun releaseScrubEngineLifecycleBridge() {
         val bridge = scrubRendererBridge
         val adapter = scrubEngineAdapter
-        nativePlaybackScheduler?.stop()
+        if (nativePlaybackScheduler?.isRunning() == true) nativePlaybackScheduler?.stop()
         nativePlaybackScheduler = null
         scrubRequestCoordinator?.close()
         scrubRequestCoordinator = null
