@@ -67,8 +67,12 @@ internal class CupcakeNativePlaybackScheduler(
 
     @Synchronized
     fun start(positionMs: Long, rate: Float = 1f) {
-        stopInternal("RESTART", cancelNative = true, notify = false)
-        generation++
+        if (running || inFlight) {
+            stopInternal("RESTART", cancelNative = true, notify = false)
+        } else {
+            generation++
+            dispatcher.remove(tick)
+        }
         running = true
         timelinePositionMs = positionMs.coerceAtLeast(0L)
         playbackRate = rate.takeIf { it.isFinite() && it > 0f } ?: 1f
