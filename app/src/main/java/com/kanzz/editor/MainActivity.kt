@@ -2821,11 +2821,14 @@ class MainActivity : AppCompatActivity() {
                 timelineController.clampOffset()
                 val landingPosition = timelineController.xToTime(width / 2f)
                 timelineController.offsetPx = savedOffset
-                val direction = if (landingPosition >= timelineController.positionMs) 1 else -1
+                val startPosition = timelineController.positionMs
+                val totalDistance = kotlin.math.abs(landingPosition - startPosition).coerceAtLeast(1L).toFloat()
+                val sampleProgress = floatArrayOf(0.18f, 0.38f, 0.58f, 0.74f, 0.86f, 0.94f, 0.985f)
+                var nextSample = 0
+                val direction = if (landingPosition >= startPosition) 1 else -1
                 val generation = ++flingGeneration
-                var lastPreviewPosition = Long.MIN_VALUE
                 flingScroller = scroller
-                recordScrubEngineDiagnostic("FAST_SWIPE_FLING_START velocityPx=" + velocity + " landingMs=" + landingPosition)
+                recordScrubEngineDiagnostic("FAST_SWIPE_FLING_START velocityPx=$velocity landingMs=$landingPosition")
 
                 val runner = object : Runnable {
                     override fun run() {
@@ -2839,6 +2842,7 @@ class MainActivity : AppCompatActivity() {
                             invalidateTextTrackViews()
                             invalidateEffectTrackViews()
                             handler.removeCallbacks(scrubFinishRunnable)
+                            recordScrubEngineDiagnostic("FAST_SWIPE_FLING_LANDING positionMs=${timelineController.positionMs} previews=$nextSample")
                             requestTimelineScrub(timelineController.positionMs, ScrubMode.SETTLE_EXACT, direction)
                             flingScroller = null
                             flingRunnable = null
@@ -2848,16 +2852,11 @@ class MainActivity : AppCompatActivity() {
                         timelineController.clampOffset()
                         val position = timelineController.xToTime(width / 2f)
                         timelineController.positionMs = position
-                        if (position != lastPreviewPosition) {
-                            lastPreviewPosition = position
-                            // Coordinator coalesces every visual tick to the newest pending target.
-                            val speedDp = kotlin.math.abs(scroller.currVelocity) / resources.displayMetrics.density
-                            val mode = when {
-                                speedDp > 650f -> ScrubMode.FAST_SWIPE
-                                speedDp >= 140f -> ScrubMode.NORMAL_DRAG
-                                else -> ScrubMode.SLOW_DRAG
-                            }
-                            requestTimelineScrub(position, mode, direction)
+                        val progress = (kotlin.math.abs(position - startPosition) / totalDistance).coerceIn(0f, 1f)
+                        if (nextSample < sampleProgress.size && progress >= sampleProgress[nextSample]) {
+                            nextSample++
+                            recordScrubEngineDiagnostic("FAST_SWIPE_SAMPLE index=$nextSample progress=${(progress * 100f).roundToInt()} positionMs=$position")
+                            requestTimelineScrub(position, ScrubMode.FAST_SWIPE, direction)
                         }
                         timeline.postInvalidateOnAnimation()
                         audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
@@ -9189,11 +9188,14 @@ class TimelineView(
         controller.offsetPx = savedOffset
         val startPosition = controller.positionMs
         val direction = if (landingPosition >= startPosition) 1 else -1
+        val totalDistance = kotlin.math.abs(landingPosition - startPosition).coerceAtLeast(1L).toFloat()
+        val sampleProgress = floatArrayOf(0.18f, 0.38f, 0.58f, 0.74f, 0.86f, 0.94f, 0.985f)
+        var nextSample = 0
         val generation = ++scrubFlingGeneration
-        var lastPreviewPosition = Long.MIN_VALUE
         scrubFlingScroller = scroller
+        recordScrubEngineDiagnostic("FAST_SWIPE_FLING_START velocityPx=${velocity.roundToInt()} landingMs=$landingPosition")
         removeCallbacks(scrubSettleRunnable)
-        
+
         val runner = object : Runnable {
             override fun run() {
                 if (generation != scrubFlingGeneration || scrubFlingScroller !== scroller) return
@@ -9203,6 +9205,7 @@ class TimelineView(
                     controller.positionMs = controller.xToTime(width / 2f)
                     postInvalidateOnAnimation()
                     onViewportChanged()
+                    recordScrubEngineDiagnostic("FAST_SWIPE_FLING_LANDING positionMs=${controller.positionMs} previews=$nextSample")
                     onChange(controller.positionMs, ScrubMode.SETTLE_EXACT, direction)
                     scrubFlingScroller = null
                     scrubFlingRunnable = null
@@ -9213,15 +9216,11 @@ class TimelineView(
                 controller.clampOffset()
                 val position = controller.xToTime(width / 2f)
                 controller.positionMs = position
-                if (position != lastPreviewPosition) {
-                    lastPreviewPosition = position
-                    val speedDp = kotlin.math.abs(scroller.currVelocity) / density
-                    val mode = when {
-                        speedDp > 650f -> ScrubMode.FAST_SWIPE
-                        speedDp >= 140f -> ScrubMode.NORMAL_DRAG
-                        else -> ScrubMode.SLOW_DRAG
-                    }
-                    onChange(position, mode, direction)
+                val progress = (kotlin.math.abs(position - startPosition) / totalDistance).coerceIn(0f, 1f)
+                if (nextSample < sampleProgress.size && progress >= sampleProgress[nextSample]) {
+                    nextSample++
+                    recordScrubEngineDiagnostic("FAST_SWIPE_SAMPLE index=$nextSample progress=${(progress * 100f).roundToInt()} positionMs=$position")
+                    onChange(position, ScrubMode.FAST_SWIPE, direction)
                 }
                 postInvalidateOnAnimation()
                 onViewportChanged()
