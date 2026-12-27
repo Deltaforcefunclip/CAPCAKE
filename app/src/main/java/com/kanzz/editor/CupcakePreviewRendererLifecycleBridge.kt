@@ -19,7 +19,9 @@ internal class CupcakePreviewRendererLifecycleBridge(
         CupcakePreviewRendererLifecycleController(),
     private val visibility: RendererVisibility,
     private val mainHandler: Handler = Handler(Looper.getMainLooper()),
-    private val onDiagnostic: (String) -> Unit = {}
+    private val onDiagnostic: (String) -> Unit = {},
+    private val onPlaybackSurfaceAttached: (Long, Boolean) -> Unit = { _, _ -> },
+    private val onPlaybackSurfaceLost: () -> Unit = {}
 ) : CupcakeScrubEngineTextureHost.Listener {
 
     interface RendererVisibility {
@@ -130,6 +132,7 @@ internal class CupcakePreviewRendererLifecycleBridge(
         val lease = leasesByControllerGeneration[controllerGeneration]
             ?: return@dispatch
         lease.retired = true
+        runCatching { onPlaybackSurfaceLost() }
         if (activeControllerGeneration == controllerGeneration) {
             activeControllerGeneration = -1L
         }
@@ -189,6 +192,7 @@ internal class CupcakePreviewRendererLifecycleBridge(
 
         adapter.attachSurface(lease.surface) { success ->
             diagnostic("ATTACH_RESULT controllerGeneration=$generation success=$success")
+            runCatching { onPlaybackSurfaceAttached(generation, success) }
             dispatch {
                 if (closed) {
                     // Resolve the controller's pending attach first; otherwise
