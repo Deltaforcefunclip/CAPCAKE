@@ -126,12 +126,20 @@ internal class CupcakeScrubRequestCoordinator(
             fallback(positionMs, "unmapped_timeline_target")
             return
         }
-        if (sessionClipId == null) {
+        if (sessionSourceKey == null) {
             sessionClipId = target.clipId
             sessionSourceKey = target.sourceKey
-        } else if (sessionClipId != target.clipId || sessionSourceKey != target.sourceKey) {
-            fallback(positionMs, "clip_or_uri_changed")
+        } else if (sessionSourceKey != target.sourceKey) {
+            // Match standalone Scrub Engine behavior: decoder continuity is
+            // keyed by media source, not by the editor's split-segment ID.
+            // Crossing a cut between segments backed by the same URI only
+            // changes the source timestamp; NativeScrubEngine already reuses
+            // its open decoder while sourceKey/URI remain unchanged.
+            fallback(positionMs, "source_uri_changed")
             return
+        } else if (sessionClipId != target.clipId) {
+            diagnostic("SAME_SOURCE_SEGMENT_CONTINUITY from=" + sessionClipId + " to=" + target.clipId + " source=" + target.sourceKey.takeLast(24))
+            sessionClipId = target.clipId
         }
         val request = Request(
             token = ++nextToken,
