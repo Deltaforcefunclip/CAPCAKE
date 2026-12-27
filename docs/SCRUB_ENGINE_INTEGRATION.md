@@ -188,4 +188,5 @@ PR #12 tetap Draft/Open dan belum di-merge. Aktivasi runtime di branch ini telah
 - Setelah callback native sukses, bridge menerima frame untuk Surface generation yang sama; frame native diberi jeda singkat sebelum handoff final ke ExoPlayer.
 - Jika tidak ada frame native, request ditolak/gagal, Surface/lifecycle tidak valid, atau timeout 1,8 detik tercapai, fallback tetap menunggu native detach sebelum ExoPlayer melakukan seek.
 - Log coordinator membedakan request submission/accepted dari hasil frame native dan handoff ExoPlayer. Status accepted bukan bukti frame sudah tampil.
+- Callback gagal dari request yang sudah tersupersede oleh target pending terbaru tidak langsung memicu fallback; coordinator melanjutkan request terbaru.
 - Playback normal, audio, export, efek, dan engine scrub baseline tidak diubah.
