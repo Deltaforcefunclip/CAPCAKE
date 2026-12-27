@@ -8,12 +8,12 @@ import android.view.Surface
 import android.view.TextureView
 
 /**
- * Passive Surface host for the future renderer lifecycle bridge.
+ * Surface host for the native scrub-preview lifecycle bridge.
  *
- * This view owns Surface/SurfaceTexture objects, but NEVER attaches or detaches
- * them to the native engine. Only the lifecycle bridge may do that in response
- * to controller effects. A destroyed SurfaceTexture is retained until the
- * bridge confirms that native detach for its generation has completed.
+ * This view owns Surface/SurfaceTexture objects, but never attaches or detaches
+ * them to the native engine directly. Only the lifecycle bridge may do that in
+ * response to controller effects. A destroyed SurfaceTexture is retained until
+ * the bridge confirms that native detach for its generation has completed.
  */
 class CupcakeScrubEngineTextureHost(
     context: Context,
