@@ -304,6 +304,15 @@ class MainActivity : AppCompatActivity() {
                     "currentEventPosition=${eventTime.currentPlaybackPositionMs}ms " +
                     "playWhenReady=${player.playWhenReady} state=${player.playbackState} $transitionDelay"
             )
+            if (keepNativePreviewUntilExoFirstFrame && player.playWhenReady &&
+                player.playbackState == Player.STATE_READY) {
+                keepNativePreviewUntilExoFirstFrame = false
+                scrubEngineTextureHost?.let { host ->
+                    host.visibility = View.VISIBLE
+                    host.alpha = 0f
+                }
+                recordScrubEngineDiagnostic("HANDOFF_NATIVE_PREVIEW_HIDDEN_AFTER_EXO_FIRST_FRAME")
+            }
         }
 
         override fun onDroppedVideoFrames(
@@ -433,6 +442,8 @@ class MainActivity : AppCompatActivity() {
     private var pendingScrubPositionMs = 0L
     private var isTimelineScrubbing = false
     private var nativePreviewRetained = false
+    // Keep the last native scrub frame visible while ExoPlayer seeks and primes its decoder.
+    private var keepNativePreviewUntilExoFirstFrame = false
 
     private fun requestTimelineScrub(
         positionMs: Long,
@@ -759,11 +770,18 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun hideScrubEngine() {
-                    // Retain the Surface for the next scrub; do not destroy it on handoff.
+                    // During Play handoff, keep the last scrub frame as a cover until
+                    // ExoPlayer confirms that its first playback frame is rendered.
                     host.visibility = View.VISIBLE
-                    host.alpha = 0f
-                    Log.i("CAPCAKE_SCRUB_BRIDGE", "NATIVE_RENDERER_HIDDEN")
-                    recordScrubEngineDiagnostic("NATIVE_RENDERER_HIDDEN")
+                    if (keepNativePreviewUntilExoFirstFrame) {
+                        host.alpha = 1f
+                        Log.i("CAPCAKE_SCRUB_BRIDGE", "NATIVE_RENDERER_RETAINED_FOR_EXO_FIRST_FRAME")
+                        recordScrubEngineDiagnostic("NATIVE_RENDERER_RETAINED_FOR_EXO_FIRST_FRAME")
+                    } else {
+                        host.alpha = 0f
+                        Log.i("CAPCAKE_SCRUB_BRIDGE", "NATIVE_RENDERER_HIDDEN")
+                        recordScrubEngineDiagnostic("NATIVE_RENDERER_HIDDEN")
+                    }
                 }
             },
             onDiagnostic = { message ->
@@ -2382,6 +2400,7 @@ class MainActivity : AppCompatActivity() {
                 // Native preview tetap tampil setelah scrub. Saat Play ditekan,
                 // detach native dengan aman, sinkronkan posisi ExoPlayer, lalu mulai.
                 val resumePosition = pendingScrubPositionMs
+                keepNativePreviewUntilExoFirstFrame = true
                 scrubRendererBridge?.fallbackToExoPlayer {
                     nativePreviewRetained = false
                     player.setScrubbingModeEnabled(false)
