@@ -265,7 +265,7 @@ internal class CupcakeScrubRequestCoordinator(
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, requestTimeoutMs)
 
-        diagnostic("NATIVE_SUBMIT token=${request.token} generation=$requestGeneration surfaceGeneration=$surfaceGeneration")
+        diagnostic("NATIVE_SUBMIT token=${request.token} generation=$requestGeneration mode=${request.mode} surfaceGeneration=$surfaceGeneration")
         val accepted = adapter.scrub(
             timelinePositionMs = request.positionMs,
             mode = request.mode,
@@ -299,7 +299,7 @@ internal class CupcakeScrubRequestCoordinator(
         }
         handler.removeCallbacks(timeout)
         active = null
-        diagnostic("NATIVE_FRAME_RESULT token=${request.token} success=${result.success} targetMs=${result.targetMs} renderedPtsMs=${result.renderedPtsMs} decodeMs=${result.decodeMs} surfaceGeneration=$surfaceGeneration pending=${pending?.token}")
+        diagnostic("NATIVE_FRAME_RESULT token=${request.token} mode=${request.mode} success=${result.success} targetMs=${result.targetMs} renderedPtsMs=${result.renderedPtsMs} decodeMs=${result.decodeMs} surfaceGeneration=$surfaceGeneration pending=${pending?.token}")
         if (!result.success) {
             // A newer pointer target increments the native serial and may abort
             // this decode intentionally. That is not a renderer failure.
