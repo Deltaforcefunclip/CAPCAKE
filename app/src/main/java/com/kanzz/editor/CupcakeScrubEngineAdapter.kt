@@ -58,8 +58,8 @@ class CupcakeScrubEngineAdapter(
         )
     }
 
-    fun timelinePositionForSource(clipId: String, sourcePositionMs: Long): Long? {
-        val clip = clipManager.clips.firstOrNull { it.id == clipId } ?: return null
+    fun timelinePositionForSource(referenceTimelineMs: Long, sourcePositionMs: Long): Long? {
+        val clip = CupcakeTimelineMapper.resolve(clipManager.clips.toList(), referenceTimelineMs)?.clip ?: return null
         val speed = clip.speed.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.25f, 4f) ?: 1f
         val sourceOffsetMs = (sourcePositionMs - clip.sourceStartMs).coerceAtLeast(0L)
         return clip.timelineStartMs + (sourceOffsetMs.toDouble() / speed.toDouble()).toLong()
