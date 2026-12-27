@@ -655,9 +655,8 @@ class MainActivity : AppCompatActivity() {
             isClickable = false
             isFocusable = false
         }
-        // Sibling tepat di atas PlayerView; overlay preview yang ditambahkan
-        // setelah ini tetap berada di atas host engine.
-        previewFrame.addView(host, 1, FrameLayout.LayoutParams(-1, -1))
+        // Listener bridge dipasang sebelum host ditambahkan ke window agar callback
+        // SurfaceTexture pertama tidak mungkin terlewat.
 
         // Keep the host's untransformed bounds equal to Media3's actual content
         // frame. PlayerView itself fills the preview, but exo_content_frame may
@@ -709,6 +708,12 @@ class MainActivity : AppCompatActivity() {
                 recordScrubEngineDiagnostic("BRIDGE $message")
             }
         )
+
+        // Tambahkan setelah bridge menjadi lifecycleListener, sehingga Surface
+        // yang pertama kali dibuat pasti diteruskan ke controller/native engine.
+        // Sibling tepat di atas PlayerView; overlay preview berikutnya tetap di atas host.
+        previewFrame.addView(host, 1, FrameLayout.LayoutParams(-1, -1))
+        host.post { syncScrubEngineHostGeometry() }
 
         scrubEngineTextureHost = host
         scrubEngineAdapter = adapter
