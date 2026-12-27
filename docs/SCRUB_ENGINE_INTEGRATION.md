@@ -218,3 +218,4 @@ PR #12 tetap Draft/Open dan belum di-merge. Aktivasi runtime di branch ini telah
 - CI gate untuk tahap ini: seluruh tes JVM dan `assembleDebug` harus lulus pada head PR terbaru; APK belum untuk instalasi karena scheduler belum diaktifkan runtime.
 - Scheduler tidak membatalkan sesi native pada start pertama; pembatalan hanya dilakukan saat benar-benar mengganti sesi yang masih aktif.
 - Jika URI sudah dibuka oleh scrub/step sebelum scheduler dimulai, engine mengirim ulang metadata FPS/frame interval yang tersimpan agar cadence tetap sesuai sumber.
+- Metadata frame interval diterapkan secara tersinkron sebelum callback worker memulai cadence berikutnya, dan metadata dari URI lama diabaikan setelah batas klip.
