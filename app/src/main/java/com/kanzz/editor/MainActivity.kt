@@ -4564,7 +4564,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 scrubRendererBridge?.setPlaybackActive(isPlaying)
-                if (isPlaying) { scrubRequestCoordinator?.onPlaybackStarted(); nativePreviewRetained = false; keepNativePreviewUntilExoFirstFrame = false }
+                if (isPlaying) { scrubRequestCoordinator?.onPlaybackStarted(); nativePreviewRetained = false }
                 updatePlayButton()
                 if (isPlaying) {
                     handler.removeCallbacks(frameStepPrewarmRunnable)
@@ -6012,6 +6012,9 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(scrubFinishRunnable); handler.removeCallbacks(scrubSeekRunnable); handler.removeCallbacks(scrubSettleRunnable)
         handler.removeCallbacks(scrubSeekWatchdogRunnable); handler.removeCallbacks(scrubExactHoverRunnable); handler.removeCallbacks(scrubResumeRunnable)
         if (isLayerTailPlaying) pauseLayerTailPlayback()
+        pauseAutomaticScrubProxy("native-timeline-scrub")
+        stopDedicatedScrubProxy()
+        hideScrubPreviewFrame()
         nativePreviewRetained = false; isTimelineScrubbing = true; scrubFinishing = false
         pendingScrubPositionMs = timelineController.positionMs.coerceIn(0L, projectDurationMs())
         lastScrubInputPositionMs = pendingScrubPositionMs; lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
