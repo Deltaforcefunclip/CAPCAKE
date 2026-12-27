@@ -5,6 +5,7 @@ import android.os.Looper
 import android.util.Log
 import com.cupcake.scrubengine.ScrubMode
 import com.cupcake.scrubengine.ScrubFrameResult
+import com.cupcake.scrubengine.FrameStepResult
 
 /**
  * Single owner for native preview requests.
@@ -44,6 +45,8 @@ internal class CupcakeScrubRequestCoordinator(
     private var sessionClipId: String? = null
     private var sessionSourceKey: String? = null
     private var fallbackPositionMs = 0L
+    private var pendingStepDirection = 0
+    private var pendingStepCallback: ((FrameStepResult) -> Unit)? = null
 
     private fun diagnostic(message: String) {
         Log.i(TAG, message)
@@ -135,6 +138,60 @@ internal class CupcakeScrubRequestCoordinator(
     }
 
     /**
+     * Native frame-step. If this is the first native interaction, first present
+     * the current position so the Surface is attached and valid, then step.
+     */
+    fun stepFrame(positionMs: Long, direction: Int, onResult: (FrameStepResult) -> Unit) {
+        if (fallbackStarted) return
+        fallbackPositionMs = positionMs.coerceAtLeast(0L)
+        pendingStepDirection = if (direction < 0) -1 else 1
+        pendingStepCallback = onResult
+        if (nativeFrameReady && active == null && pending == null) {
+            performNativeStep()
+            return
+        }
+        if (!accepting) begin()
+        diagnostic("STEP_WAIT_NATIVE_BASE positionMs=$fallbackPositionMs direction=$pendingStepDirection")
+        request(fallbackPositionMs, ScrubMode.SETTLE_EXACT, 0)
+    }
+
+    private fun performNativeStep() {
+        val direction = pendingStepDirection
+        if (direction == 0) return
+        pendingStepDirection = 0
+        val requestGeneration = generation
+        val surfaceGeneration = bridge.currentSurfaceGeneration()
+        diagnostic("NATIVE_STEP_SUBMIT generation=$requestGeneration direction=$direction positionMs=$fallbackPositionMs surfaceGeneration=$surfaceGeneration")
+        val accepted = adapter.stepFrame(
+            timelinePositionMs = fallbackPositionMs,
+            direction = direction,
+            onResult = { result ->
+                if (requestGeneration != generation || fallbackStarted) {
+                    diagnostic("NATIVE_STEP_STALE direction=$direction generation=$requestGeneration current=$generation")
+                    return@stepFrame
+                }
+                diagnostic("NATIVE_STEP_RESULT success=${result.success} direction=$direction ptsMs=${result.renderedPtsMs} decodeMs=${result.decodeMs} cacheHit=${result.cacheHit} cached=${result.cachedCount}")
+                if (!result.success) {
+                    pendingStepCallback = null
+                    fallback(fallbackPositionMs, "native_frame_step_failed")
+                    return@stepFrame
+                }
+                nativeFrameReady = true
+                accepting = false
+                finishRequested = false
+                bridge.onFrameRendered(surfaceGeneration, true)
+                pendingStepCallback?.invoke(result)
+                pendingStepCallback = null
+                diagnostic("NATIVE_STEP_FRAME_READY direction=$direction surfaceGeneration=$surfaceGeneration")
+            }
+        )
+        diagnostic("NATIVE_STEP_ACCEPTED accepted=$accepted direction=$direction")
+        if (!accepted) {
+            pendingStepCallback = null
+            fallback(fallbackPositionMs, "native_frame_step_rejected")
+        }
+    }
+    /**
      * Called after the timeline has been quiet for its debounce interval.
      * Do not invalidate an in-flight request: wait for the newest native frame,
      * then keep that frame visible. ExoPlayer is only reactivated when playback
@@ -214,6 +271,10 @@ internal class CupcakeScrubRequestCoordinator(
             nativeFrameReady = true
             bridge.onFrameRendered(surfaceGeneration, true)
             diagnostic("NATIVE_FRAME_READY token=${request.token} surfaceGeneration=$surfaceGeneration")
+            if (pendingStepDirection != 0) {
+                performNativeStep()
+                return
+            }
             if (finishRequested) scheduleFinishHandoff()
         }
         pump()
@@ -233,6 +294,8 @@ internal class CupcakeScrubRequestCoordinator(
         generation++
         pending = null
         active = null
+        pendingStepDirection = 0
+        pendingStepCallback = null
         handler.removeCallbacks(timeout)
         handler.removeCallbacks(finishHandoff)
         diagnostic("FALLBACK reason=$reason positionMs=$fallbackPositionMs generation=$generation")
