@@ -2,6 +2,7 @@ package com.kanzz.editor
 
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import com.cupcake.scrubengine.ScrubMode
 import com.cupcake.scrubengine.ScrubFrameResult
 
@@ -9,15 +10,17 @@ import com.cupcake.scrubengine.ScrubFrameResult
  * Single owner for native preview requests.
  *
  * Requests are serialized at the app boundary and only the newest pending
- * timeline target is retained. A timeout never exposes ExoPlayer immediately:
- * the lifecycle bridge first waits for native Surface detach to complete.
+ * timeline target is retained. Gesture end is a quiet-period signal, not a
+ * cancellation: an in-flight native request is allowed to finish before the
+ * final ExoPlayer handoff. A timeout/failure still detaches native first.
  */
 internal class CupcakeScrubRequestCoordinator(
     private val adapter: CupcakeScrubEngineAdapter,
     private val bridge: CupcakePreviewRendererLifecycleBridge,
     private val onExoPlayerFallback: (Long) -> Unit,
     private val handler: Handler = Handler(Looper.getMainLooper()),
-    private val requestTimeoutMs: Long = 1800L
+    private val requestTimeoutMs: Long = 1800L,
+    private val postFrameHandoffDelayMs: Long = 180L
 ) {
     private data class Request(
         val token: Long,
@@ -33,41 +36,55 @@ internal class CupcakeScrubRequestCoordinator(
     private var active: Request? = null
     private var pending: Request? = null
     private var accepting = false
+    private var finishRequested = false
+    private var nativeFrameReady = false
     private var fallbackStarted = false
     private var sessionClipId: String? = null
     private var sessionSourceKey: String? = null
     private var fallbackPositionMs = 0L
 
+    private val finishHandoff = Runnable {
+        if (finishRequested && nativeFrameReady && active == null && pending == null) {
+            fallback(fallbackPositionMs, "gesture_finished_after_native_frame")
+        }
+    }
+
     private val timeout = Runnable {
-        val request = active ?: return@Runnable
-        fallback(request.positionMs, "native_request_timeout")
+        if (active != null) {
+            fallback(fallbackPositionMs, "native_request_timeout")
+        }
     }
 
     fun begin() {
         if (fallbackStarted) return
+        handler.removeCallbacks(finishHandoff)
         generation++
         sessionClipId = null
         sessionSourceKey = null
         accepting = true
+        finishRequested = false
+        nativeFrameReady = false
+        Log.i(TAG, "BEGIN generation=$generation")
         bridge.setScrubGestureActive(true)
     }
 
     fun close() {
         accepting = false
+        finishRequested = false
         fallbackStarted = true
         generation++
         active = null
         pending = null
         handler.removeCallbacks(timeout)
+        handler.removeCallbacks(finishHandoff)
+        Log.i(TAG, "CLOSE generation=$generation")
     }
 
     fun request(positionMs: Long, mode: ScrubMode = ScrubMode.NORMAL_DRAG, direction: Int = 0) {
-        if (fallbackStarted) {
-            fallbackPositionMs = positionMs.coerceAtLeast(0L)
-            return
-        }
+        fallbackPositionMs = positionMs.coerceAtLeast(0L)
+        if (fallbackStarted) return
         if (!accepting) {
-            onExoPlayerFallback(positionMs.coerceAtLeast(0L))
+            onExoPlayerFallback(fallbackPositionMs)
             return
         }
         val target = adapter.resolveTimelinePosition(positionMs)
@@ -82,7 +99,7 @@ internal class CupcakeScrubRequestCoordinator(
             fallback(positionMs, "clip_or_uri_changed")
             return
         }
-        pending = Request(
+        val request = Request(
             token = ++nextToken,
             positionMs = positionMs,
             mode = mode,
@@ -90,12 +107,29 @@ internal class CupcakeScrubRequestCoordinator(
             clipId = target.clipId,
             sourceKey = target.sourceKey
         )
+        pending = request
+        Log.d(TAG, "REQUEST token=${request.token} generation=$generation timelineMs=$positionMs sourceMs=${target.sourcePositionMs} clip=${target.clipId}")
         pump()
     }
 
-    /** End the native preview session and seek ExoPlayer only after native detach. */
+    /**
+     * Called after the timeline has been quiet for its debounce interval.
+     * Do not invalidate an in-flight request here: wait for the newest native
+     * frame, briefly expose it, then hand the final position back to ExoPlayer.
+     */
     fun finish(positionMs: Long) {
-        fallback(positionMs, "gesture_finished")
+        fallbackPositionMs = positionMs.coerceAtLeast(0L)
+        if (fallbackStarted) return
+        finishRequested = true
+        accepting = false
+        Log.i(TAG, "FINISH_WAIT generation=$generation positionMs=$fallbackPositionMs active=${active?.token} pending=${pending?.token} frameReady=$nativeFrameReady")
+        if (active != null || pending != null) {
+            pump()
+        } else if (nativeFrameReady) {
+            scheduleFinishHandoff()
+        } else {
+            fallback(fallbackPositionMs, "gesture_finished_without_native_frame")
+        }
     }
 
     fun cancel(positionMs: Long) {
@@ -103,7 +137,7 @@ internal class CupcakeScrubRequestCoordinator(
     }
 
     private fun pump() {
-        if (!accepting || fallbackStarted || active != null) return
+        if ((!accepting && !finishRequested) || fallbackStarted || active != null) return
         val request = pending ?: return
         pending = null
         active = request
@@ -112,6 +146,7 @@ internal class CupcakeScrubRequestCoordinator(
         handler.removeCallbacks(timeout)
         handler.postDelayed(timeout, requestTimeoutMs)
 
+        Log.d(TAG, "NATIVE_SUBMIT token=${request.token} generation=$requestGeneration surfaceGeneration=$surfaceGeneration")
         val accepted = adapter.scrub(
             timelinePositionMs = request.positionMs,
             mode = request.mode,
@@ -120,6 +155,7 @@ internal class CupcakeScrubRequestCoordinator(
                 onNativeResult(requestGeneration, surfaceGeneration, request, result)
             }
         )
+        Log.d(TAG, "NATIVE_SUBMIT_RESULT token=${request.token} accepted=$accepted")
         if (!accepted && active?.token == request.token) {
             fallback(request.positionMs, "native_request_rejected")
         }
@@ -131,20 +167,31 @@ internal class CupcakeScrubRequestCoordinator(
         request: Request,
         result: ScrubFrameResult
     ) {
-        if (requestGeneration != generation || active?.token != request.token) return
+        if (requestGeneration != generation || active?.token != request.token) {
+            Log.w(TAG, "STALE_RESULT token=${request.token} requestGeneration=$requestGeneration currentGeneration=$generation")
+            return
+        }
         handler.removeCallbacks(timeout)
         active = null
+        Log.i(TAG, "NATIVE_FRAME_RESULT token=${request.token} success=${result.success} targetMs=${result.targetMs} renderedPtsMs=${result.renderedPtsMs} decodeMs=${result.decodeMs} surfaceGeneration=$surfaceGeneration pending=${pending?.token}")
         if (!result.success) {
-            fallback(request.positionMs, "native_frame_failed")
+            fallback(fallbackPositionMs, "native_frame_failed")
             return
         }
 
-        // Do not expose an intermediate frame when a newer pointer target is queued.
-        // Keep ExoPlayer visible until the latest coalesced request succeeds.
+        // Never expose an intermediate frame while a newer pointer target waits.
         if (pending == null) {
+            nativeFrameReady = true
             bridge.onFrameRendered(surfaceGeneration, true)
+            Log.i(TAG, "NATIVE_FRAME_READY token=${request.token} surfaceGeneration=$surfaceGeneration")
+            if (finishRequested) scheduleFinishHandoff()
         }
         pump()
+    }
+
+    private fun scheduleFinishHandoff() {
+        handler.removeCallbacks(finishHandoff)
+        handler.postDelayed(finishHandoff, postFrameHandoffDelayMs)
     }
 
     private fun fallback(positionMs: Long, reason: String) {
@@ -152,17 +199,22 @@ internal class CupcakeScrubRequestCoordinator(
         if (fallbackStarted) return
         fallbackStarted = true
         accepting = false
+        finishRequested = false
         generation++
         pending = null
         active = null
         handler.removeCallbacks(timeout)
-        android.util.Log.w(
-            "CAPCAKE_SCRUB_COORDINATOR",
-            "FALLBACK reason=$reason positionMs=$positionMs"
-        )
+        handler.removeCallbacks(finishHandoff)
+        Log.w(TAG, "FALLBACK reason=$reason positionMs=$fallbackPositionMs generation=$generation")
         bridge.fallbackToExoPlayer {
             onExoPlayerFallback(fallbackPositionMs)
             fallbackStarted = false
+            nativeFrameReady = false
+            Log.i(TAG, "EXOPLAYER_HANDOFF_COMPLETE positionMs=$fallbackPositionMs")
         }
+    }
+
+    private companion object {
+        const val TAG = "CAPCAKE_SCRUB_COORDINATOR"
     }
 }
