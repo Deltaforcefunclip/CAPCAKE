@@ -10154,8 +10154,7 @@ class TimelineView(
             MotionEvent.ACTION_CANCEL -> {
                 scrubVelocityTracker?.recycle()
                 scrubVelocityTracker = null
-                scrubFlingAnimator?.cancel()
-                scrubFlingAnimator = null
+                stopScrubFling()
                 pressedTransition = null
                 pointerDown = false
                 removeCallbacks(scrubSettleRunnable)
