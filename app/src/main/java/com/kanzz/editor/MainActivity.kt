@@ -429,7 +429,12 @@ class MainActivity : AppCompatActivity() {
     private var isTimelineScrubbing = false
     private var nativePreviewRetained = false
 
-    private fun requestTimelineScrub(positionMs: Long, mode: ScrubMode = ScrubMode.NORMAL_DRAG, direction: Int = 0) {
+    private fun requestTimelineScrub(
+        positionMs: Long,
+        mode: ScrubMode = ScrubMode.NORMAL_DRAG,
+        direction: Int = 0,
+        finishDelayMs: Long = if (mode == ScrubMode.FAST_SWIPE) 900L else 140L
+    ) {
         pendingScrubPositionMs = positionMs
         if (!isTimelineScrubbing) {
             isTimelineScrubbing = true
@@ -445,7 +450,7 @@ class MainActivity : AppCompatActivity() {
             ?: seekTimelinePosition(positionMs)
 
         handler.removeCallbacks(scrubFinishRunnable)
-        handler.postDelayed(scrubFinishRunnable, 140L)
+        handler.postDelayed(scrubFinishRunnable, finishDelayMs.coerceAtLeast(0L))
         updateTime()
     }
 
@@ -2577,8 +2582,13 @@ class MainActivity : AppCompatActivity() {
             timelineController,
             videoClipManager,
             onTransitionClick = { transition -> showTransitionPicker(transition) },
-            onChange = { position ->
-                requestTimelineScrub(position)
+            onChange = { position, mode, direction ->
+                when (mode) {
+                    ScrubMode.FAST_SWIPE -> recordScrubEngineDiagnostic("FAST_SWIPE_PREVIEW positionMs=$position direction=$direction")
+                    ScrubMode.SETTLE_EXACT -> recordScrubEngineDiagnostic("FAST_SWIPE_LANDING_EXACT positionMs=$position direction=$direction")
+                    else -> Unit
+                }
+                requestTimelineScrub(position, mode, direction)
             },
             onTap = { tappedClip ->
                 selectedAudioClipId = null
@@ -8963,7 +8973,7 @@ class TimelineView(
     private val controller: SharedTimelineController,
     private val videoClips: VideoClipManager,
     private val onTransitionClick: (VideoTransition) -> Unit,
-    private val onChange: (Long) -> Unit,
+    private val onChange: (Long, ScrubMode, Int) -> Unit,
     private val onTap: (VideoClip?) -> Unit,
     private val onViewportChanged: () -> Unit,
     private val onPreviewMoveClip: (String, Long) -> Unit,
@@ -9078,6 +9088,8 @@ class TimelineView(
     private var lastX = 0f
     private var downX = 0f
     private var downY = 0f
+    private var scrubVelocityTracker: VelocityTracker? = null
+    private var scrubFlingAnimator: android.animation.ValueAnimator? = null
 
     private var moved = false
     private var isSelected = false
@@ -9110,6 +9122,88 @@ class TimelineView(
     private var trimEdge: Int = 0 // -1 = kiri, +1 = kanan
     private var trimDeltaMs: Long = 0L
     private var trimDownX: Float = 0f
+
+    /**
+     * Fast swipe is a release-velocity gesture, not a stream of seeks while
+     * the finger is moving quickly. Four representative previews are sampled
+     * during inertial travel; the predicted landing is always requested
+     * separately with SETTLE_EXACT so it cannot be starved by skipped frames.
+     */
+    private fun startScrubFling(velocityX: Float): Boolean {
+        if (!velocityX.isFinite() || kotlin.math.abs(velocityX) < 900f || width <= 0) {
+            return false
+        }
+
+        val boundedVelocity = velocityX.coerceIn(-5_000f, 5_000f)
+        val flingDurationMs = (kotlin.math.abs(boundedVelocity) * 0.16f)
+            .toLong().coerceIn(220L, 850L)
+        val travelPx = boundedVelocity * flingDurationMs / 2_000f
+        val startOffset = controller.offsetPx
+        val startPosition = controller.positionMs
+
+        // Resolve the predicted landing through the same viewport clamp used
+        // by normal dragging, then restore the gesture's current visual state.
+        controller.offsetPx = startOffset - travelPx
+        controller.clampOffset()
+        val landingOffset = controller.offsetPx
+        val landingPosition = controller.xToTime(width / 2f)
+        controller.offsetPx = startOffset
+        controller.positionMs = startPosition
+
+        if (kotlin.math.abs(landingPosition - startPosition) < 1L) return false
+
+        val direction = if (landingPosition > startPosition) 1 else -1
+        val previewFractions = floatArrayOf(0.18f, 0.42f, 0.68f, 0.88f)
+        var nextPreview = 0
+        var cancelled = false
+
+        removeCallbacks(scrubSettleRunnable)
+        scrubFlingAnimator?.cancel()
+        val animator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = flingDurationMs
+            interpolator = android.view.animation.DecelerateInterpolator(1.8f)
+            addUpdateListener { update ->
+                val fraction = update.animatedValue as Float
+                controller.offsetPx = startOffset +
+                    (landingOffset - startOffset) * fraction
+                controller.clampOffset()
+                controller.positionMs = controller.xToTime(width / 2f)
+                postInvalidateOnAnimation()
+                onViewportChanged()
+
+                while (nextPreview < previewFractions.size &&
+                    fraction >= previewFractions[nextPreview]
+                ) {
+                    nextPreview++
+                    onChange(controller.positionMs, ScrubMode.FAST_SWIPE, direction)
+                }
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (cancelled || scrubFlingAnimator !== this@apply) return
+                    controller.offsetPx = landingOffset
+                    controller.clampOffset()
+                    controller.positionMs = controller.xToTime(width / 2f)
+                    postInvalidateOnAnimation()
+                    onViewportChanged()
+
+                    // Always prioritize the exact predicted landing over any
+                    // representative preview that may still be decoding.
+                    onChange(controller.positionMs, ScrubMode.SETTLE_EXACT, direction)
+                    scrubFlingAnimator = null
+                    postDelayed(scrubSettleRunnable, 450L)
+                }
+            })
+        }
+        scrubFlingAnimator = animator
+        animator.start()
+        return true
+    }
+
     private val dragLongPress = Runnable {
         if (pointerDown && pressedClip != null) {
             isDraggingClip = true
@@ -9768,6 +9862,10 @@ class TimelineView(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 removeCallbacks(scrubSettleRunnable)
+                scrubFlingAnimator?.cancel()
+                scrubFlingAnimator = null
+                scrubVelocityTracker?.recycle()
+                scrubVelocityTracker = VelocityTracker.obtain().also { it.addMovement(event) }
                 // Deteksi tombol transisi langsung saat DOWN. Jangan bergantung pada
                 // hit-box hasil onDraw karena redraw bisa belum terjadi saat disentuh.
                 pressedTransition = null
@@ -9855,6 +9953,7 @@ class TimelineView(
             }
 
             MotionEvent.ACTION_MOVE -> {
+                scrubVelocityTracker?.addMovement(event)
                 // Jika jari bergerak dari tombol transisi, batalkan kandidat tap.
                 // Gesture kemudian diproses normal sebagai trim, drag, atau scrub.
                 if (pressedTransition != null &&
@@ -9920,7 +10019,14 @@ class TimelineView(
                                 clampOffset()
                                 lastX = event.x
                                 position = centerTime()
-                                onChange(position)
+                                scrubVelocityTracker?.computeCurrentVelocity(1000)
+                                val fingerVelocity = scrubVelocityTracker?.xVelocity ?: 0f
+                                // Saat gerakan sudah berupa flick, perbarui playhead visual
+                                // saja. Preview dijadwalkan sebagai sampel momentum setelah
+                                // ACTION_UP, bukan untuk setiap frame yang dilewati.
+                                if (kotlin.math.abs(fingerVelocity) < 900f) {
+                                    onChange(position, ScrubMode.NORMAL_DRAG, 0)
+                                }
                                 invalidate()
                                 onViewportChanged()
                             }
@@ -9936,6 +10042,9 @@ class TimelineView(
             }
 
             MotionEvent.ACTION_UP -> {
+                scrubVelocityTracker?.addMovement(event)
+                scrubVelocityTracker?.computeCurrentVelocity(1000)
+                val releaseVelocityX = scrubVelocityTracker?.xVelocity ?: 0f
                 pointerDown = false
                 val tappedTransition = pressedTransition
                 pressedTransition = null
@@ -9944,6 +10053,8 @@ class TimelineView(
                     pressedClip = null
                     trimClipId = null
                     removeCallbacks(dragLongPress)
+                    scrubVelocityTracker?.recycle()
+                    scrubVelocityTracker = null
                     parent?.requestDisallowInterceptTouchEvent(false)
                     invalidate()
                     return true
@@ -9963,6 +10074,8 @@ class TimelineView(
                     pressedClip = null
                     trimClipId = null
                     isDraggingClip = false
+                    scrubVelocityTracker?.recycle()
+                    scrubVelocityTracker = null
                     parent?.requestDisallowInterceptTouchEvent(false)
                     invalidate()
                     return true
@@ -10004,12 +10117,25 @@ class TimelineView(
 
                 isDraggingClip = false
                 pressedClip = null
+                if (isScrubbingTimeline && moved) {
+                    val startedFling = startScrubFling(releaseVelocityX)
+                    if (!startedFling) {
+                        onChange(position, ScrubMode.NORMAL_DRAG, 0)
+                        postDelayed(scrubSettleRunnable, 450L)
+                    }
+                }
+                scrubVelocityTracker?.recycle()
+                scrubVelocityTracker = null
                 parent?.requestDisallowInterceptTouchEvent(false)
                 performClick()
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                scrubVelocityTracker?.recycle()
+                scrubVelocityTracker = null
+                scrubFlingAnimator?.cancel()
+                scrubFlingAnimator = null
                 pressedTransition = null
                 pointerDown = false
                 removeCallbacks(scrubSettleRunnable)
