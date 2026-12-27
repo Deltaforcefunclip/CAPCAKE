@@ -3150,8 +3150,38 @@ class MainActivity : AppCompatActivity() {
         var initialPositionApplied = false
 
         player.volume = if (muteAudio) 0f else 1f
-        player.setMediaItem(MediaItem.fromUri(uri))
         player.playWhenReady = false
+
+        // Durasi metadata biasanya cukup untuk membangun timeline dan playlist edit.
+        // Hindari prepare sumber asli hanya untuk membaca durasinya.
+        val metadataDuration = readVideoDurationMs(uri)
+        if (metadataDuration > 0L) {
+            if (videoClipManager.clips.isEmpty()) {
+                videoClipManager.setSource(uri.toString(), metadataDuration)
+            }
+            if (videoClipManager.clips.isNotEmpty()) {
+                playlistInstalled = true
+                selectedVideoClipId = selectedVideoClipId
+                    ?.takeIf { id -> videoClipManager.find(id) != null }
+                    ?: videoClipManager.clips.firstOrNull()?.id
+
+                timeline.setDuration(
+                    videoClipManager.durationMs,
+                    savedPosition.coerceIn(0L, videoClipManager.durationMs)
+                )
+                timeline.loadThumbnails(uri, metadataDuration)
+                player.setMediaItems(buildEditedVideoItems())
+                recordPlaybackDiagnostic(
+                    "LOAD_VIDEO_PLAYLIST_DIRECT sourceDuration=${metadataDuration}ms clips=${videoClipManager.clips.size}"
+                )
+            }
+        }
+
+        // Jika metadata tidak valid, pertahankan jalur lama sebagai fallback.
+        if (!playlistInstalled) {
+            player.setMediaItem(MediaItem.fromUri(uri))
+            recordPlaybackDiagnostic("LOAD_VIDEO_METADATA_FALLBACK")
+        }
 
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
@@ -3162,10 +3192,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (state != Player.STATE_READY) return
 
-                // First prepare the source once so its real duration is known.
                 if (!playlistInstalled) {
-                    // ExoPlayer dapat sementara melaporkan durasi pendek/tidak lengkap
-                    // pada sebagian container. Cocokkan dengan metadata dan track video.
                     val sourceDuration = max(
                         player.duration.coerceAtLeast(0L),
                         readVideoDurationMs(uri)
@@ -3182,15 +3209,15 @@ class MainActivity : AppCompatActivity() {
                     selectedVideoClipId = selectedVideoClipId
                         ?.takeIf { id -> videoClipManager.find(id) != null }
                         ?: videoClipManager.clips.firstOrNull()?.id
-
                     timeline.setDuration(
                         videoClipManager.durationMs,
                         savedPosition.coerceIn(0L, videoClipManager.durationMs)
                     )
                     timeline.loadThumbnails(uri, sourceDuration)
-
-                    // Replace the original full-length source with the edited clip sequence.
                     player.setMediaItems(buildEditedVideoItems())
+                    recordPlaybackDiagnostic(
+                        "LOAD_VIDEO_PLAYLIST_FALLBACK sourceDuration=${sourceDuration}ms clips=${videoClipManager.clips.size}"
+                    )
                     player.prepare()
                     return
                 }
@@ -3204,17 +3231,12 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                // Catat waktu perpindahan agar jeda sampai frame pertama dapat diukur.
                 lastTransitionElapsedMs = SystemClock.elapsedRealtime()
                 lastTransitionItemIndex = player.currentMediaItemIndex
                 recordPlaybackDiagnostic(
                     "TRANSITION item=$lastTransitionItemIndex reason=$reason " +
                         diagnosticClipLabel(lastTransitionItemIndex)
                 )
-                // Terapkan volume, opacity, dan speed tepat saat item berganti.
-                // Pembaruan timeline tidak dipanggil di callback transisi karena
-                // timelineFrameUpdater sudah menyegarkannya setiap 33 ms.
-                // Menghindari pekerjaan UI tambahan tepat pada pergantian decoder.
                 syncVideoClipProperties()
             }
 
