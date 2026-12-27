@@ -419,6 +419,7 @@ class MainActivity : AppCompatActivity() {
     // harus melewati satu pintu scrub agar tidak diam-diam kembali ke seek ExoPlayer.
     private var pendingScrubPositionMs = 0L
     private var isTimelineScrubbing = false
+    private var nativePreviewRetained = false
 
     private fun requestTimelineScrub(positionMs: Long) {
         pendingScrubPositionMs = positionMs
@@ -725,6 +726,7 @@ class MainActivity : AppCompatActivity() {
                 player.setScrubbingModeEnabled(false)
                 player.setSeekParameters(SeekParameters.EXACT)
                 seekTimelinePosition(positionMs)
+                nativePreviewRetained = false
                 handler.postDelayed({
                     isTimelineScrubbing = false
                     updateTime()
@@ -732,6 +734,14 @@ class MainActivity : AppCompatActivity() {
             },
             onDiagnostic = { message ->
                 recordScrubEngineDiagnostic(message)
+            },
+            onNativeSessionSettled = { positionMs ->
+                player.setScrubbingModeEnabled(false)
+                pendingScrubPositionMs = positionMs
+                isTimelineScrubbing = false
+                nativePreviewRetained = true
+                recordScrubEngineDiagnostic("NATIVE_PREVIEW_RETAINED positionMs=$positionMs")
+                updateTime()
             }
         )
 
@@ -2157,6 +2167,22 @@ class MainActivity : AppCompatActivity() {
 
             if (player.isPlaying) {
                 player.pause()
+            } else if (nativePreviewRetained) {
+                // Native preview tetap tampil setelah scrub. Saat Play ditekan,
+                // detach native dengan aman, sinkronkan posisi ExoPlayer, lalu mulai.
+                val resumePosition = pendingScrubPositionMs
+                scrubRendererBridge?.fallbackToExoPlayer {
+                    nativePreviewRetained = false
+                    player.setScrubbingModeEnabled(false)
+                    player.setSeekParameters(SeekParameters.EXACT)
+                    seekTimelinePosition(resumePosition)
+                    player.play()
+                    updatePlayButton()
+                } ?: run {
+                    nativePreviewRetained = false
+                    seekTimelinePosition(resumePosition)
+                    player.play()
+                }
             } else {
                 player.play()
             }
