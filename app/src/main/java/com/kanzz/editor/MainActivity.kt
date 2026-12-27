@@ -2800,7 +2800,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             private fun startPanFling(velocityX: Float) {
-                val minimumVelocity = 650f * resources.displayMetrics.density
+                val minimumVelocity = 420f * resources.displayMetrics.density
                 if (!velocityX.isFinite() || kotlin.math.abs(velocityX) < minimumVelocity) return
 
                 stopPanFling()
@@ -2851,7 +2851,13 @@ class MainActivity : AppCompatActivity() {
                         if (position != lastPreviewPosition) {
                             lastPreviewPosition = position
                             // Coordinator coalesces every visual tick to the newest pending target.
-                            requestTimelineScrub(position, ScrubMode.FAST_SWIPE, direction)
+                            val speedDp = kotlin.math.abs(scroller.currVelocity) / resources.displayMetrics.density
+                            val mode = when {
+                                speedDp > 650f -> ScrubMode.FAST_SWIPE
+                                speedDp >= 140f -> ScrubMode.NORMAL_DRAG
+                                else -> ScrubMode.SLOW_DRAG
+                            }
+                            requestTimelineScrub(position, mode, direction)
                         }
                         timeline.postInvalidateOnAnimation()
                         audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
@@ -9161,7 +9167,7 @@ class TimelineView(
     }
 
     private fun startScrubFling(velocityX: Float): Boolean {
-        val minimumVelocity = 650f * density
+        val minimumVelocity = 420f * density
         if (!velocityX.isFinite() || kotlin.math.abs(velocityX) < minimumVelocity || width <= 0) return false
         stopScrubFling()
         val velocity = velocityX.coerceIn(-8_000f, 8_000f)
@@ -9210,7 +9216,13 @@ class TimelineView(
                 controller.positionMs = position
                 if (position != lastPreviewPosition) {
                     lastPreviewPosition = position
-                    onChange(position, ScrubMode.FAST_SWIPE, direction)
+                    val speedDp = kotlin.math.abs(scroller.currVelocity) / density
+                    val mode = when {
+                        speedDp > 650f -> ScrubMode.FAST_SWIPE
+                        speedDp >= 140f -> ScrubMode.NORMAL_DRAG
+                        else -> ScrubMode.SLOW_DRAG
+                    }
+                    onChange(position, mode, direction)
                 }
                 postInvalidateOnAnimation()
                 onViewportChanged()
