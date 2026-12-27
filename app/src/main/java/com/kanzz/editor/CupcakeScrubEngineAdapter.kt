@@ -13,9 +13,10 @@ import com.cupcake.scrubengine.ScrubMode
 import com.cupcake.scrubengine.VideoClipInfo
 
 /**
- * Jembatan terisolasi antara waktu timeline CAPCAKE dan waktu sumber media.
- * Dipasang pasif oleh MainActivity; feature flag tetap OFF sehingga ExoPlayer
- * tetap menjadi renderer tunggal. Adapter tidak mengambil alih seek preview.
+ * Jembatan antara waktu timeline CAPCAKE dan waktu sumber media.
+ * Adapter meneruskan request scrub ke implementasi engine C++/JNI dan
+ * mengembalikan hasil setelah native renderer menyelesaikan presentasi frame.
+ * Surface tetap dimiliki host; bukan Surface milik PlayerView/ExoPlayer.
  */
 class CupcakeScrubEngineAdapter(
     context: Context,
