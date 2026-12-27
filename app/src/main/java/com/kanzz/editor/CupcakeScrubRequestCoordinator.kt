@@ -83,6 +83,14 @@ internal class CupcakeScrubRequestCoordinator(
     fun request(positionMs: Long, mode: ScrubMode = ScrubMode.NORMAL_DRAG, direction: Int = 0) {
         fallbackPositionMs = positionMs.coerceAtLeast(0L)
         if (fallbackStarted) return
+        if (finishRequested) {
+            // Pointer movement resumed during the quiet-period handoff window.
+            // Reopen the same session instead of seeking ExoPlayer beside native.
+            finishRequested = false
+            accepting = true
+            handler.removeCallbacks(finishHandoff)
+            Log.i(TAG, "GESTURE_RESUMED generation=$generation positionMs=$fallbackPositionMs")
+        }
         if (!accepting) {
             onExoPlayerFallback(fallbackPositionMs)
             return
