@@ -132,15 +132,14 @@ internal class CupcakeNativePlaybackScheduler(
         val accepted = requestFrame(
             requestPosition,
             { info ->
-                dispatcher.postDelayed(Runnable {
-                    synchronized(this) {
-                        if (running && generation == requestGeneration &&
-                            info.clipId == target.sourceKey && info.frameDeltaMs > 0L
-                        ) {
-                            sourceFrameDeltaMs = info.frameDeltaMs.toDouble()
-                        }
+                synchronized(this) {
+                    if (running && generation == requestGeneration &&
+                        activeSourceKey == target.sourceKey &&
+                        info.clipId == target.sourceKey && info.frameDeltaMs > 0L
+                    ) {
+                        sourceFrameDeltaMs = info.frameDeltaMs.toDouble()
                     }
-                }, 0L)
+                }
             },
             { result ->
                 dispatcher.postDelayed(Runnable {
