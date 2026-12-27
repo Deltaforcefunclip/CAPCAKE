@@ -403,9 +403,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // Scrubbing preview memakai optimasi decoder bawaan Media3.
+    // Semua gerakan playhead (video, audio, teks, efek, dan pan timeline)
+    // harus melewati satu pintu scrub agar tidak diam-diam kembali ke seek ExoPlayer.
     private var pendingScrubPositionMs = 0L
     private var isTimelineScrubbing = false
+
+    private fun requestTimelineScrub(positionMs: Long) {
+        pendingScrubPositionMs = positionMs
+        if (!isTimelineScrubbing) {
+            isTimelineScrubbing = true
+            if (player.isPlaying) player.pause()
+            player.setScrubbingModeEnabled(true)
+            scrubRequestCoordinator?.begin()
+            updatePlayButton()
+        }
+        scrubRequestCoordinator?.request(positionMs)
+            ?: seekTimelinePosition(positionMs)
+
+        handler.removeCallbacks(scrubFinishRunnable)
+        handler.postDelayed(scrubFinishRunnable, 140L)
+        updateTime()
+    }
+
     private val scrubFinishRunnable = Runnable {
         if (isTimelineScrubbing) {
             // Native Surface harus selesai detach sebelum ExoPlayer menerima seek akhir.
@@ -2213,21 +2232,7 @@ class MainActivity : AppCompatActivity() {
             videoClipManager,
             onTransitionClick = { transition -> showTransitionPicker(transition) },
             onChange = { position ->
-                // Coordinator native menserialkan request dan hanya menyimpan target terbaru.
-                pendingScrubPositionMs = position
-                if (!isTimelineScrubbing) {
-                    isTimelineScrubbing = true
-                    if (player.isPlaying) player.pause()
-                    player.setScrubbingModeEnabled(true)
-                    scrubRequestCoordinator?.begin()
-                    updatePlayButton()
-                }
-                scrubRequestCoordinator?.request(position)
-                    ?: seekTimelinePosition(position)
-
-                handler.removeCallbacks(scrubFinishRunnable)
-                handler.postDelayed(scrubFinishRunnable, 140L)
-                updateTime()
+                requestTimelineScrub(position)
             },
             onTap = { tappedClip ->
                 selectedAudioClipId = null
@@ -2420,17 +2425,7 @@ class MainActivity : AppCompatActivity() {
                 timelineController.clampOffset()
                 val position = timelineController.xToTime(width / 2f)
                 timelineController.positionMs = position
-                pendingScrubPositionMs = position
-                if (!isTimelineScrubbing) {
-                    isTimelineScrubbing = true
-                    if (player.isPlaying) player.pause()
-                    player.setScrubbingModeEnabled(true)
-                    updatePlayButton()
-                }
-                seekTimelinePosition(position)
-                handler.removeCallbacks(scrubFinishRunnable)
-                handler.postDelayed(scrubFinishRunnable, 140L)
-                updateTime()
+                requestTimelineScrub(position)
                 timeline.postInvalidateOnAnimation()
                 audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
                 invalidateTextTrackViews()
@@ -4846,17 +4841,7 @@ class MainActivity : AppCompatActivity() {
                     updateToolMenu()
                 },
                 onTimelineScrolled = { position ->
-                    pendingScrubPositionMs = position
-                    if (!isTimelineScrubbing) {
-                        isTimelineScrubbing = true
-                        if (player.isPlaying) player.pause()
-                        player.setScrubbingModeEnabled(true)
-                        updatePlayButton()
-                    }
-                    seekTimelinePosition(position)
-                    handler.removeCallbacks(scrubFinishRunnable)
-                    handler.postDelayed(scrubFinishRunnable, 140L)
-                    updateTime()
+                    requestTimelineScrub(position)
                     // Semua layer membaca offset timeline yang sama; wajib digambar ulang bersama.
                     timeline.postInvalidateOnAnimation()
                     audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
@@ -4912,17 +4897,7 @@ class MainActivity : AppCompatActivity() {
                     invalidateTextTrackViews()
                 },
                 onTimelineScrolled = { position ->
-                    pendingScrubPositionMs = position
-                    if (!isTimelineScrubbing) {
-                        isTimelineScrubbing = true
-                        if (player.isPlaying) player.pause()
-                        player.setScrubbingModeEnabled(true)
-                        updatePlayButton()
-                    }
-                    seekTimelinePosition(position)
-                    handler.removeCallbacks(scrubFinishRunnable)
-                    handler.postDelayed(scrubFinishRunnable, 140L)
-                    updateTime()
+                    requestTimelineScrub(position)
                     timeline.postInvalidateOnAnimation()
                     invalidateTextTrackViews()
                 },
@@ -6283,17 +6258,7 @@ class MainActivity : AppCompatActivity() {
                     syncAudioPlayback()
                 },
                 onTimelineScrolled = { position ->
-                    pendingScrubPositionMs = position
-                    if (!isTimelineScrubbing) {
-                        isTimelineScrubbing = true
-                        if (player.isPlaying) player.pause()
-                        player.setScrubbingModeEnabled(true)
-                        updatePlayButton()
-                    }
-                    seekTimelinePosition(position)
-                    handler.removeCallbacks(scrubFinishRunnable)
-                    handler.postDelayed(scrubFinishRunnable, 140L)
-                    updateTime()
+                    requestTimelineScrub(position)
                     timeline.postInvalidateOnAnimation()
                     audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
                 },
