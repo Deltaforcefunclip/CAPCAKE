@@ -1037,6 +1037,35 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeMarkNeedsResync(JNIEnv*, jo
     eng->resyncTargetUs = sourceUs;
 }
 
+JNIEXPORT void JNICALL
+Java_com_cupcake_scrubengine_NativeScrubEngine_nativeSetStepAnchor(
+    JNIEnv*, jobject, jlong handle, jlong sourceUs) {
+    auto* eng = reinterpret_cast<NativeScrubEngine*>(handle);
+    if (!eng || !eng->codec || !eng->extractor) return;
+
+    // ExoPlayer may have advanced while the native decoder was idle. Set the
+    // visible source PTS before reusing the established #450 frame-step path.
+    if (eng->playbackQueueSerial != -1) {
+        eng->clearPlaybackReadyQueue();
+        eng->playbackQueueSerial = -1;
+    }
+    eng->lastPlayWallUs = 0;
+    eng->resumeCatchupPending = false;
+    eng->needsResync = false;
+    eng->resumeNeedsResync = false;
+    eng->lastPtsUs = std::max<int64_t>(0, std::min<int64_t>(sourceUs, eng->durationUs));
+    // The next forward step uses the existing direction-transition resync,
+    // seeking from anchor + one source frame; reverse still uses #450 cache/GOP.
+    eng->lastManualStepDirection = -1;
+    eng->scrubForwardSeekPending = false;
+    eng->scrubForwardSeekTargetUs = -1;
+    eng->reverseRefillPending = false;
+    eng->reverseRefillCursorUs = -1;
+    eng->reverseRefillLastCallUs = 0;
+    LOGI("STEP_ANCHOR_SYNC sourceUs=%lld lastPtsUs=%lld",
+         (long long)sourceUs, (long long)eng->lastPtsUs);
+}
+
 JNIEXPORT jboolean JNICALL
 Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     JNIEnv* env, jobject, jlong handle, jlong targetUs, jint mode, jint direction,
