@@ -702,6 +702,9 @@ class MainActivity : AppCompatActivity() {
                     isTimelineScrubbing = false
                     updateTime()
                 }, 150L)
+            },
+            onDiagnostic = { message ->
+                recordPlaybackDiagnostic("SCRUB_ENGINE $message")
             }
         )
 
