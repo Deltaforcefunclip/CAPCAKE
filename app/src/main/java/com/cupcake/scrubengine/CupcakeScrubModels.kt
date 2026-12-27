@@ -151,6 +151,17 @@ interface CupcakeScrubEngine {
         onWorkerComplete: ((FrameStepResult) -> Unit)? = null,
         onResult: (FrameStepResult) -> Unit
     )
+    /** Present the next native playback frame. Calls are serialized by the engine worker. */
+    fun playFrameInClip(
+        context: Context,
+        sourceKey: String,
+        uri: Uri,
+        fallbackSourceMs: Long,
+        onClipInfo: ((VideoClipInfo) -> Unit)? = null,
+        onWorkerComplete: ((FrameStepResult) -> Unit)? = null,
+        onResult: (FrameStepResult) -> Unit
+    )
+    fun cancelInFlightFrame()
     fun closeClip()
     fun release()
 }
