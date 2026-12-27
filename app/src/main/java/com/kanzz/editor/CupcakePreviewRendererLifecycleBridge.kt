@@ -18,7 +18,8 @@ internal class CupcakePreviewRendererLifecycleBridge(
     private val controller: CupcakePreviewRendererLifecycleController =
         CupcakePreviewRendererLifecycleController(),
     private val visibility: RendererVisibility,
-    private val mainHandler: Handler = Handler(Looper.getMainLooper())
+    private val mainHandler: Handler = Handler(Looper.getMainLooper()),
+    private val onDiagnostic: (String) -> Unit = {}
 ) : CupcakeScrubEngineTextureHost.Listener {
 
     interface RendererVisibility {
@@ -42,6 +43,10 @@ internal class CupcakePreviewRendererLifecycleBridge(
     private var closeCallback: (() -> Unit)? = null
     private var closeCallbackDelivered = false
     private val fallbackCallbacks = mutableListOf<() -> Unit>()
+
+    private fun diagnostic(message: String) {
+        runCatching { onDiagnostic(message) }
+    }
 
     init {
         host.lifecycleListener = this
@@ -94,10 +99,12 @@ internal class CupcakePreviewRendererLifecycleBridge(
      * frame. Stale or failed frames cannot switch the visible renderer.
      */
     fun onFrameRendered(generation: Long, success: Boolean) = dispatch {
+        diagnostic("FRAME_CALLBACK generation=$generation success=$success")
         if (success) execute(controller.onEngineFrameReady(generation))
     }
 
     override fun onEngineSurfaceAvailable(surface: Surface, generation: Long) = dispatch {
+        diagnostic("SURFACE_AVAILABLE hostGeneration=$generation valid=${surface.isValid} closed=$closed")
         if (closed) {
             surface.release()
             return@dispatch
@@ -166,6 +173,7 @@ internal class CupcakePreviewRendererLifecycleBridge(
 
     private fun attachCurrentGeneration() {
         val generation = controller.snapshot().attachGeneration
+        diagnostic("ATTACH_REQUEST controllerGeneration=$generation")
         val lease = leasesByControllerGeneration[generation]
         if (lease == null || lease.retired || !lease.surface.isValid) {
             execute(controller.onEngineAttached(false, generation))
@@ -175,6 +183,7 @@ internal class CupcakePreviewRendererLifecycleBridge(
         }
 
         adapter.attachSurface(lease.surface) { success ->
+            diagnostic("ATTACH_RESULT controllerGeneration=$generation success=$success")
             dispatch {
                 if (closed) {
                     // Resolve the controller's pending attach first; otherwise
@@ -203,7 +212,9 @@ internal class CupcakePreviewRendererLifecycleBridge(
 
     private fun detachNativeGeneration() {
         val generation = controller.snapshot().nativeSurfaceGeneration
+        diagnostic("DETACH_REQUEST controllerGeneration=$generation")
         adapter.detachSurface {
+            diagnostic("DETACH_RESULT controllerGeneration=$generation")
             dispatch {
                 // Always settle the controller's pending detach, including when
                 // close() was requested while native detach was already in flight.
