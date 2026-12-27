@@ -244,3 +244,15 @@ PR #12 tetap Draft/Open dan belum di-merge. Aktivasi runtime di branch ini telah
 - Perubahan ini hanya menyiapkan kebijakan dan integrasi scheduler. nativePlaybackPilotEnabled tetap OFF; scheduler belum dihubungkan ke tombol Play. ExoPlayer tetap pemilik playback dan audio.
 - Audio clock #414, pause/resume #417, native playback #450, efek, export, dan jalur playback normal tidak diubah.
 - Build wajib menjalankan seluruh JVM tests dan assembleDebug sebelum APK dipertimbangkan. Aktivasi pilot tetap menunggu tahap wiring/fallback UI dan persetujuan pengujian perangkat.
+
+
+## Tahap 16 — Hubungkan scheduler ke clock aktual ExoPlayer (selesai; pilot tetap OFF)
+
+- MainActivity kini membuat `CupcakeExoPlayerMasterClock` sebagai sumber posisi master read-only untuk scheduler.
+- Clock hanya mengembalikan posisi ketika ExoPlayer sedang `isPlaying` dan `STATE_READY`; ketika pause, buffering, player dilepas, atau posisi tidak valid, clock mengembalikan unavailable sehingga pilot akan fallback dengan aman.
+- Posisi yang dibaca menggunakan `currentTimelinePosition()`, bukan `player.currentPosition` mentah. Dengan begitu mapping timeline CAPCAKE tetap memperhitungkan playback group, trim, split, proxy, dan speed klip.
+- Scheduler dipasangkan dengan adapter native: resolve target, pemetaan PTS kembali ke timeline, request `playFrame`, cancel serial, diagnostic drift, dan callback stop.
+- Lifecycle cleanup hanya menghentikan scheduler jika benar-benar sedang berjalan; scheduler dormant tidak boleh membatalkan request scrub yang masih dimiliki coordinator.
+- Tes JVM clock mencakup posisi timeline saat playing/ready, unavailable saat pause/buffering/invalid position, serta exception ketika player sudah dilepas.
+- Batas aman: `nativePlaybackPilotEnabled=false`; scheduler hanya dibuat dan belum dimulai dari tombol Play. ExoPlayer tetap satu-satunya pemilik playback dan audio. Belum ada perubahan runtime pada audio, seek, efek, export, atau jalur playback lama.
+- Langkah berikutnya adalah membuat pilot start/stop gate yang menunggu Surface native siap dan fallback yang mengembalikan renderer ExoPlayer setelah detach. Jangan mengaktifkan pilot sebelum seluruh gate lifecycle dan pengujian perangkat siap.
