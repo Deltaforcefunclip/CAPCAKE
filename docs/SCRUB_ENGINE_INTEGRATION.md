@@ -201,3 +201,16 @@ PR #12 tetap Draft/Open dan belum di-merge. Aktivasi runtime di branch ini telah
 - Pemanggil nantinya wajib menjaga cadence dan hanya mengirim satu request playback aktif. Callback worker dipakai untuk melepas scheduler; callback utama untuk pembaruan UI/diagnostik.
 - Tahap ini hanya membuka API. MainActivity belum memanggil `playFrame()`; ExoPlayer tetap satu-satunya pemilik playback dan audio. Tidak ada perubahan pada audio clock, seek, playback normal, atau renderer visibility.
 - Berikutnya: buat scheduler native yang mengikuti clock playback yang dipilih, uji serial/cancel/clip-boundary, lalu lakukan pilot video-only secara feature-flagged. Jangan alihkan playback produksi sebelum sinkronisasi A/V dan fallback diuji di perangkat.
+
+
+## Tahap 13 — native playback scheduler terisolasi (belum diaktifkan)
+
+- Scheduler video-only dibuat terpisah dari MainActivity dan ExoPlayer.
+- Hanya satu native frame request boleh aktif. Request berikutnya baru dijadwalkan setelah callback worker menyelesaikan request sebelumnya.
+- Cadence mengikuti interval frame sumber, batas maksimum 30fps yang digunakan engine #450, kecepatan klip, dan playback rate.
+- Posisi timeline diperbarui dari PTS frame yang benar-benar dipresentasikan, bukan dari timer yang berjalan sendiri.
+- Generation membatalkan callback terlambat setelah pause/stop/restart. Request ditolak, frame gagal, dan target timeline yang tidak valid menghentikan scheduler dengan alasan terdiagnosis.
+- Pergantian klip mengikuti hasil timeline mapper; kecepatan dan interval frame disegarkan untuk klip baru. PTS dikembalikan ke split segment yang mengeluarkan request, bukan sekadar klip pertama dari file yang sama.
+- Tes JVM mencakup larangan request tumpang tindih, cadence speed 2x, callback stale setelah cancel, batas klip, dan kegagalan frame.
+- Scheduler belum dipanggil MainActivity. ExoPlayer tetap satu-satunya pemilik playback dan audio; tidak ada perubahan audio clock, seek, efek, export, atau renderer.
+- Langkah berikutnya adalah menghubungkan scheduler pada pilot video-only ber-feature-flag, dengan ExoPlayer audio clock/fallback tetap aktif dan tanpa mengubah jalur playback normal sebelum uji perangkat.

@@ -28,7 +28,8 @@ class CupcakeScrubEngineAdapter(
         val sourceKey: String,
         val uri: Uri,
         val sourcePositionMs: Long,
-        val timelinePositionMs: Long
+        val timelinePositionMs: Long,
+        val speed: Float
     )
 
     private val appContext = context.applicationContext
@@ -54,14 +55,22 @@ class CupcakeScrubEngineAdapter(
             sourceKey = clip.sourceUri,
             uri = uri,
             sourcePositionMs = mapped.sourcePositionMs,
-            timelinePositionMs = timelinePositionMs
+            timelinePositionMs = timelinePositionMs,
+            speed = clip.speed.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.25f, 4f) ?: 1f
         )
     }
 
     fun timelinePositionForSource(referenceTimelineMs: Long, sourcePositionMs: Long): Long? {
         val clip = CupcakeTimelineMapper.resolve(clipManager.clips.toList(), referenceTimelineMs)?.clip ?: return null
+        return timelinePositionForSource(clip.id, sourcePositionMs)
+    }
+
+    /** Map native source PTS back to the exact split segment that issued the request. */
+    fun timelinePositionForSource(clipId: String, sourcePositionMs: Long): Long? {
+        val clip = clipManager.find(clipId) ?: return null
         val speed = clip.speed.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.25f, 4f) ?: 1f
-        val sourceOffsetMs = (sourcePositionMs - clip.sourceStartMs).coerceAtLeast(0L)
+        val sourceOffsetMs = (sourcePositionMs - clip.sourceStartMs)
+            .coerceIn(0L, clip.durationMs.coerceAtLeast(0L))
         return clip.timelineStartMs + (sourceOffsetMs.toDouble() / speed.toDouble()).toLong()
     }
 
