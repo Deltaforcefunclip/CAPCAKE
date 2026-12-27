@@ -1046,82 +1046,14 @@ class MainActivity : AppCompatActivity() {
 
     // Jika decoder tidak mengirim frame (mis. seek tersangkut), buka antrean agar scrub pulih.
     private val scrubResumeRunnable: Runnable = Runnable {
-        if (scrubResumeAfterSettle && !isTimelineScrubbing && !isFinishing && !isDestroyed) {
-            scrubResumeAfterSettle = false
-            if (scrubResumeTargetMs < videoClipManager.durationMs) {
-                player.play()
-            } else if (scrubResumeTargetMs < projectDurationMs()) {
-                startLayerTailPlayback()
-            }
-            recordPlaybackDiagnostic("SCRUB_RESUME target=${scrubResumeTargetMs}ms")
-        }
+        scrubResumeAfterSettle = false
     }
 
-    private val scrubExactHoverRunnable: Runnable = Runnable {
-        if (!isTimelineScrubbing || scrubFinishing) return@Runnable
-        val hoverTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-        if (!dedicatedScrubProxyActive && normalScrubFrameAlreadyMatches(hoverTarget)) {
-            scrubForceExactNextSeek = false
-            recordPlaybackDiagnostic(
-                "SCRUB_HOVER_EXACT_SKIPPED_FRAME_READY target=${hoverTarget}ms " +
-                    "frame=${lastScrubRenderedFramePositionMs}ms age=" +
-                    "${SystemClock.elapsedRealtime() - lastScrubRenderedFrameElapsedMs}ms"
-            )
-            return@Runnable
-        }
-        scrubForceExactNextSeek = true
-        player.setSeekParameters(SeekParameters.EXACT)
-        if (!scrubSeekInFlight && !scrubSeekScheduled) {
-            scrubSeekScheduled = true
-            handler.post(scrubSeekRunnable)
-        }
-        recordPlaybackDiagnostic("SCRUB_HOVER_EXACT target=${hoverTarget}ms")
-    }
+    private val scrubExactHoverRunnable: Runnable = Runnable { }
 
     private val scrubSeekWatchdogRunnable: Runnable = Runnable {
-        if (isTimelineScrubbing && scrubSeekInFlight) {
-            val proxy = if (dedicatedScrubProxyActive) dedicatedScrubPlayer else null
-            val proxyPosition = proxy?.currentPosition ?: -1L
-            // currentPosition/STATE_READY hanya membuktikan posisi internal player,
-            // bukan bahwa frame target baru sudah sampai ke renderer. Jangan lagi
-            // menganggapnya sebagai konfirmasi frame; watchdog hanya membuka antrean
-            // agar target terbaru dapat dicoba tanpa menumpuk seek lama.
-            scrubSeekInFlight = false
-            scrubForceExactNextSeek = true
-            scrubConsecutiveSeekTimeouts++
-            recordPlaybackDiagnostic(
-                "SCRUB_SEEK_WATCHDOG_TIMEOUT state=${proxy?.playbackState ?: player.playbackState} " +
-                    "target=${pendingScrubPositionMs}ms proxyPosition=${proxyPosition}ms " +
-                    "mainPosition=${player.currentPosition}ms finishing=${scrubFinishing}"
-            )
-            if (dedicatedScrubProxyActive &&
-                (scrubConsecutiveSeekTimeouts >= 2 || scrubFinishing) &&
-                !scrubDecoderRecoveryAttempted
-            ) {
-                scrubDecoderRecoveryAttempted = true
-                val recoveryTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-                recordPlaybackDiagnostic(
-                    "SCRUB_PROXY_DECODER_RECOVERY reason=consecutive-seek-timeouts " +
-                        "target=${recoveryTarget}ms finishing=${scrubFinishing}"
-                )
-                resetDedicatedScrubDecoderForRecovery(recoveryTarget)
-                if (dedicatedScrubProxyActive) {
-                    scrubSeekInFlight = true
-                    scrubSeekRequestSerial++
-                    handler.postDelayed(scrubSeekWatchdogRunnable, 1800L)
-                    return@Runnable
-                }
-            }
-            if (scrubFinishing) {
-                // Fallback penutup tetap dibatasi waktu; diagnostik membedakan ini
-                // dari frame yang benar-benar dikonfirmasi metadata decoder.
-                scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
-                handler.postDelayed(scrubSettleRunnable, 150L)
-            } else if (!scrubSeekScheduled) {
-                scrubSeekScheduled = true
-                handler.post(scrubSeekRunnable)
-            }
-        }
+        scrubSeekScheduled = false
+        scrubSeekInFlight = false
     }
 
     private val scrubVideoFrameMetadataListener = object : VideoFrameMetadataListener {
@@ -1283,159 +1215,14 @@ class MainActivity : AppCompatActivity() {
     // Jangan lepaskan kunci posisi hanya berdasarkan jeda waktu tetap.
     // Seek Media3 bisa selesai lebih lambat saat auto-scroll/drag berlangsung lama;
     // jika kunci dilepas terlalu cepat, posisi player lama menarik playhead mundur.
-    private val scrubSettleRunnable: Runnable = object : Runnable {
-        override fun run() {
-            if (!isTimelineScrubbing) return
-
-            val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-            val now = SystemClock.elapsedRealtime()
-            val elapsed = (now - scrubSettleStartedAtMs).coerceAtLeast(0L)
-            val isMainVideoTarget = videoClipManager.clips.isNotEmpty() &&
-                target < videoClipManager.durationMs
-            val actualTimelinePosition = if (dedicatedScrubProxyActive) {
-                // Saat proxy memegang preview, posisi player utama memang sengaja
-                // tertinggal. Jangan gunakan posisi player utama untuk menilai settle.
-                timelineController.positionMs.coerceIn(0L, projectDurationMs())
-            } else runCatching {
-                currentTimelinePosition()
-            }.getOrDefault(timelineController.positionMs)
-            val finalFramePending = isMainVideoTarget && !dedicatedScrubProxyActive &&
-                !scrubFinalFrameConfirmed
-            val playerStillCatchingUp = isMainVideoTarget && !dedicatedScrubProxyActive && (
-                finalFramePending ||
-                    player.playbackState == Player.STATE_BUFFERING ||
-                    kotlin.math.abs(actualTimelinePosition - target) > 220L
-                )
-
-            // Bila frame final belum tiba, lakukan satu retry exact setelah memberi
-            // decoder kesempatan. Ini hanya jalur landing; dispatch saat gesture
-            // dan seluruh parameter kecepatannya tetap tidak berubah.
-            if (finalFramePending && !scrubSeekInFlight &&
-                scrubFinalSeekRetryCount < 1 && elapsed >= 500L
-            ) {
-                scrubFinalSeekRetryCount++
-                scrubSeekInFlight = true
-                scrubSeekRequestSerial++
-                lastScrubDispatchedTargetMs = target
-                normalScrubExpectedFramePositionMs = expectedMainPlayerFramePositionMs(target)
-                player.setSeekParameters(SeekParameters.EXACT)
-                handler.removeCallbacks(scrubSeekWatchdogRunnable)
-                handler.postDelayed(scrubSeekWatchdogRunnable, 900L)
-                recordPlaybackDiagnostic(
-                    "SCRUB_FINAL_SEEK_RETRY target=${target}ms " +
-                        "expectedPts=${normalScrubExpectedFramePositionMs}ms"
-                )
-                seekTimelinePosition(target)
-                return
-            }
-
-            if (playerStillCatchingUp && elapsed < 2_500L) {
-                if (elapsed < 250L || elapsed / 500L != (elapsed - 100L).coerceAtLeast(0L) / 500L) {
-                    recordPlaybackDiagnostic(
-                        "SCRUB_SETTLE_WAIT target=${target}ms actual=${actualTimelinePosition}ms " +
-                            "state=${player.playbackState} elapsed=${elapsed}ms"
-                    )
-                }
-                handler.postDelayed(this, 100L)
-                return
-            }
-
-            if (playerStillCatchingUp) {
-                recordPlaybackDiagnostic(
-                    "SCRUB_SETTLE_TIMEOUT target=${target}ms actual=${actualTimelinePosition}ms " +
-                        "state=${player.playbackState} finalFrameConfirmed=${scrubFinalFrameConfirmed} " +
-                        "elapsed=${elapsed}ms"
-                )
-            } else {
-                recordPlaybackDiagnostic(
-                    "SCRUB_SETTLE_DONE target=${target}ms actual=${actualTimelinePosition}ms"
-                )
-            }
-            isTimelineScrubbing = false
-            scrubFinishing = false
-            scrubSeekInFlight = false
-            scrubFinalTargetMs = -1L
-            scrubFinalFrameConfirmed = false
-            scrubFinalSeekRetryCount = 0
-            handler.removeCallbacks(scrubExactHoverRunnable)
-            player.volume = scrubPreviousPlayerVolume
-            scrubVolumeTemporarilyMuted = false
-            scrubResumeAfterSettle = scrubWasPlayingBeforeGesture
-            scrubResumeTargetMs = target
-            scrubWasPlayingBeforeGesture = false
-            scrubGestureForcedPrecision = false
-            hideScrubPreviewFrame()
-            handler.removeCallbacks(scrubSeekWatchdogRunnable)
-            updateTime()
-            if (previewVisualPipelineUpdatePending) updatePreviewVisualPipeline()
-
-            if (scrubResumeAfterSettle) {
-                handler.removeCallbacks(scrubResumeRunnable)
-                handler.postDelayed(scrubResumeRunnable, 60L)
-            }
-
-            // Scrub tidak memicu pembuatan proxy latar belakang.
-        }
+    private val scrubSettleRunnable: Runnable = Runnable {
+        scrubSeekScheduled = false
+        scrubSeekInFlight = false
     }
 
     private val scrubSeekRunnable: Runnable = Runnable {
+        // Legacy ExoPlayer seek loop intentionally disabled: native coordinator owns scrub preview.
         scrubSeekScheduled = false
-        if (!isTimelineScrubbing || scrubFinishing) return@Runnable
-        val activeScrubPlayerReady = if (dedicatedScrubProxyActive) {
-            dedicatedScrubPlayer?.playbackState == Player.STATE_READY ||
-                dedicatedScrubPlayer?.playbackState == Player.STATE_ENDED
-        } else {
-            player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_ENDED
-        }
-        if (activeScrubPlayerReady) {
-            val now = SystemClock.elapsedRealtime()
-            val elapsed = now - lastScrubSeekElapsedMs
-            // Satu seek saja yang boleh menunggu decoder pada semua mode. Posisi jari
-            // tetap diperbarui ke pendingScrubPositionMs; setelah frame/timeout,
-            // antrean berikutnya selalu mengambil target terbaru, bukan seek lama.
-            val interval = scrubFrameIntervalMs
-            if (scrubSeekInFlight) return@Runnable
-            if (elapsed < interval) {
-                scrubSeekScheduled = true
-                handler.postDelayed(scrubSeekRunnable, interval - elapsed)
-            } else {
-                val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-                if (scrubForceExactNextSeek || lastScrubDispatchedTargetMs < 0L ||
-                    kotlin.math.abs(target - lastScrubDispatchedTargetMs) > 16L
-                ) {
-                    lastScrubSeekElapsedMs = now
-                    lastScrubDispatchedTargetMs = target
-                    scrubSeekInFlight = true
-                    scrubSeekRequestSerial++
-                    handler.removeCallbacks(scrubSeekWatchdogRunnable)
-                    // Beri decoder waktu menghasilkan frame setelah seek.
-                    // 650ms terlalu cepat pada decoder MediaTek: watchdog sebelumnya
-                    // melepas slot lalu mengirim seek baru sebelum frame tersedia.
-                    handler.postDelayed(scrubSeekWatchdogRunnable, 700L)
-                    recordPlaybackDiagnostic("SCRUB_SEEK_DISPATCH target=${target}ms velocity=${lastScrubVelocity}")
-                    player.setSeekParameters(
-                        if (scrubForceExactNextSeek || lastScrubVelocity <= 6f) {
-                            SeekParameters.EXACT
-                        } else {
-                            SeekParameters.CLOSEST_SYNC
-                        }
-                    )
-                    scrubForceExactNextSeek = false
-                    val targetClip = videoClipManager.clips.firstOrNull {
-                        target >= it.timelineStartMs && target < it.timelineEndMs && !it.isImage
-                    }
-                    normalScrubExpectedFramePositionMs = if (targetClip != null) {
-                        expectedMainPlayerFramePositionMs(target)
-                    } else -1L
-                    dedicatedScrubExpectedFramePositionMs = -1L
-                    seekTimelinePosition(target)
-                    // Seek berikutnya hanya dijadwalkan setelah frame diterima
-                    // atau watchdog membuka slot. Ini menjaga single in-flight
-                    // tanpa polling 16ms yang dapat membuat target lama mendahului
-                    // target terakhir ketika jari berhenti.
-                }
-            }
-        }
     }
 
     private val scrubFinishRunnable: Runnable = Runnable {
