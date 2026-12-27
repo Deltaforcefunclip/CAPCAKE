@@ -298,7 +298,10 @@ class MainActivity : AppCompatActivity() {
                 "no matching transition timestamp"
             }
             recordPlaybackDiagnostic(
-                "FIRST_FRAME item=$index (${diagnosticClipLabel(index)}) $transitionDelay"
+                "FIRST_FRAME item=$index (${diagnosticClipLabel(index)}) " +
+                    "playerPosition=${player.currentPosition}ms eventPosition=${eventTime.eventPlaybackPositionMs}ms " +
+                    "currentEventPosition=${eventTime.currentPlaybackPositionMs}ms " +
+                    "playWhenReady=${player.playWhenReady} state=${player.playbackState} $transitionDelay"
             )
         }
 
@@ -2382,13 +2385,12 @@ class MainActivity : AppCompatActivity() {
                     nativePreviewRetained = false
                     player.setScrubbingModeEnabled(false)
                     player.setSeekParameters(SeekParameters.EXACT)
-                    seekTimelinePosition(resumePosition)
-                    player.play()
-                    updatePlayButton()
+                    recordPlaybackDiagnostic("SCRUB_PLAY_HANDOFF_REQUEST positionMs=$resumePosition")
+                    seekTimelinePositionAndStartPlayback(resumePosition)
                 } ?: run {
                     nativePreviewRetained = false
-                    seekTimelinePosition(resumePosition)
-                    player.play()
+                    recordPlaybackDiagnostic("SCRUB_PLAY_HANDOFF_NO_BRIDGE positionMs=$resumePosition")
+                    seekTimelinePositionAndStartPlayback(resumePosition)
                 }
             } else {
                 player.play()
@@ -3547,6 +3549,63 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return timelineController.positionMs
+    }
+
+    /**
+     * Resume only after ExoPlayer confirms that the requested seek was processed.
+     * Calling play() immediately after seekTo() can briefly expose the previous
+     * decoder frame while the native preview Surface is being handed back.
+     */
+    private fun seekTimelinePositionAndStartPlayback(positionMs: Long) {
+        var completed = false
+        lateinit var listener: Player.Listener
+        val timeout = Runnable {
+            if (completed) return@Runnable
+            completed = true
+            player.removeListener(listener)
+            recordPlaybackDiagnostic(
+                "SCRUB_PLAY_SEEK_TIMEOUT targetMs=$positionMs actualMs=${player.currentPosition}; starting playback"
+            )
+            player.play()
+            updatePlayButton()
+        }
+        fun complete(reason: String) {
+            if (completed) return
+            completed = true
+            handler.removeCallbacks(timeout)
+            player.removeListener(listener)
+            recordPlaybackDiagnostic(
+                "SCRUB_PLAY_SEEK_CONFIRMED targetMs=$positionMs actualMs=${player.currentPosition} reason=$reason"
+            )
+            player.play()
+            updatePlayButton()
+        }
+        listener = object : Player.Listener {
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    complete("POSITION_DISCONTINUITY")
+                }
+            }
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                if (!completed) {
+                    handler.removeCallbacks(timeout)
+                    player.removeListener(this)
+                    completed = true
+                    recordPlaybackDiagnostic("SCRUB_PLAY_SEEK_ERROR code=${error.errorCodeName}")
+                }
+            }
+        }
+        player.addListener(listener)
+        recordPlaybackDiagnostic(
+            "SCRUB_PLAY_SEEK_BEGIN targetMs=$positionMs item=${player.currentMediaItemIndex} actualMs=${player.currentPosition}"
+        )
+        seekTimelinePosition(positionMs)
+        handler.postDelayed(timeout, 2500L)
     }
 
     /** Memetakan waktu timeline ke grup playback dan offset sumber yang benar. */
