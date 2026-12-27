@@ -9202,7 +9202,6 @@ class TimelineView(
                     controller.positionMs = controller.xToTime(width / 2f)
                     postInvalidateOnAnimation()
                     onViewportChanged()
-                    recordScrubEngineDiagnostic("FAST_SWIPE_FLING_LANDING positionMs=${controller.positionMs} previews=$nextSample")
                     onChange(controller.positionMs, ScrubMode.SETTLE_EXACT, direction)
                     scrubFlingScroller = null
                     scrubFlingRunnable = null
@@ -9216,7 +9215,6 @@ class TimelineView(
                 val progress = (kotlin.math.abs(position - startPosition) / totalDistance).coerceIn(0f, 1f)
                 if (nextSample < sampleProgress.size && progress >= sampleProgress[nextSample]) {
                     nextSample++
-                    recordScrubEngineDiagnostic("FAST_SWIPE_SAMPLE index=$nextSample progress=${(progress * 100f).roundToInt()} positionMs=$position")
                     onChange(position, ScrubMode.FAST_SWIPE, direction)
                 }
                 postInvalidateOnAnimation()
