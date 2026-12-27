@@ -442,12 +442,19 @@ class MainActivity : AppCompatActivity() {
         updateTime()
     }
 
-    private fun requestNativeFrameStep(direction: Int) {
-        val adapter = scrubEngineAdapter ?: return
-        val coordinator = scrubRequestCoordinator ?: return
+    private fun requestNativeFrameStep(direction: Int, onComplete: ((Boolean) -> Unit)? = null) {
+        val adapter = scrubEngineAdapter
+        val coordinator = scrubRequestCoordinator
+        if (adapter == null || coordinator == null) {
+            onComplete?.invoke(false)
+            return
+        }
         val position = if (nativePreviewRetained) pendingScrubPositionMs else currentTimelinePosition()
         coordinator.stepFrame(position, direction) { result ->
-            if (!result.success || result.renderedPtsMs < 0L) return@stepFrame
+            if (!result.success || result.renderedPtsMs < 0L) {
+                onComplete?.invoke(false)
+                return@stepFrame
+            }
             val steppedPosition = adapter.timelinePositionForSource(position, result.renderedPtsMs) ?: position
             pendingScrubPositionMs = steppedPosition
             timelineController.positionMs = steppedPosition
@@ -459,8 +466,10 @@ class MainActivity : AppCompatActivity() {
             invalidateTextTrackViews()
             invalidateEffectTrackViews()
             updateTime()
+            onComplete?.invoke(true)
         }
     }
+
     private val scrubFinishRunnable = Runnable {
         if (isTimelineScrubbing) {
             // Native Surface harus selesai detach sebelum ExoPlayer menerima seek akhir.
@@ -2161,10 +2170,6 @@ class MainActivity : AppCompatActivity() {
             requestTimelineScrub(target)
             updateTime()
         }
-        backButton.setOnLongClickListener {
-            requestNativeFrameStep(-1)
-            true
-        }
 
         playButton = button("▶").apply {
             textSize = 30f
@@ -2225,10 +2230,89 @@ class MainActivity : AppCompatActivity() {
             requestTimelineScrub(target)
             updateTime()
         }
-        forwardButton.setOnLongClickListener {
-            requestNativeFrameStep(1)
-            true
+
+        // Tahan tombol untuk mengulang frame-step native. Tap singkat tetap menjalankan ±1 menit.
+        fun installFrameStepHold(button: View, direction: Int) {
+            var holdActive = false
+            var holdStarted = false
+            var requestInFlight = false
+            var session = 0
+            lateinit var repeatRunnable: Runnable
+            lateinit var holdStartRunnable: Runnable
+            val requestTimeout = Runnable {
+                if (requestInFlight) {
+                    requestInFlight = false
+                    holdActive = false
+                    recordScrubEngineDiagnostic("STEP_HOLD_STOP direction=$direction reason=request_timeout")
+                }
+            }
+            fun requestNextStep() {
+                if (!holdActive || requestInFlight) return
+                requestInFlight = true
+                val requestSession = session
+                handler.removeCallbacks(requestTimeout)
+                handler.postDelayed(requestTimeout, 700L)
+                requestNativeFrameStep(direction) { success ->
+                    if (requestSession != session) return@requestNativeFrameStep
+                    handler.removeCallbacks(requestTimeout)
+                    requestInFlight = false
+                    if (!holdActive) return@requestNativeFrameStep
+                    if (!success) {
+                        holdActive = false
+                        recordScrubEngineDiagnostic("STEP_HOLD_STOP direction=$direction reason=native_step_failed")
+                        return@requestNativeFrameStep
+                    }
+                    handler.postDelayed(repeatRunnable, 90L)
+                }
+            }
+            repeatRunnable = Runnable { requestNextStep() }
+            holdStartRunnable = Runnable {
+                if (holdActive) {
+                    holdStarted = true
+                    recordScrubEngineDiagnostic("STEP_HOLD_START direction=$direction")
+                    requestNextStep()
+                }
+            }
+            button.setOnTouchListener { view, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        session++
+                        holdActive = true
+                        holdStarted = false
+                        requestInFlight = false
+                        view.isPressed = true
+                        handler.removeCallbacks(holdStartRunnable)
+                        handler.postDelayed(holdStartRunnable, 350L)
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        val wasHold = holdStarted
+                        holdActive = false
+                        view.isPressed = false
+                        handler.removeCallbacks(holdStartRunnable)
+                        handler.removeCallbacks(repeatRunnable)
+                        handler.removeCallbacks(requestTimeout)
+                        if (wasHold) {
+                            recordScrubEngineDiagnostic("STEP_HOLD_STOP direction=$direction")
+                        } else {
+                            view.performClick()
+                        }
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        holdActive = false
+                        view.isPressed = false
+                        handler.removeCallbacks(holdStartRunnable)
+                        handler.removeCallbacks(repeatRunnable)
+                        handler.removeCallbacks(requestTimeout)
+                        true
+                    }
+                    else -> true
+                }
+            }
         }
+        installFrameStepHold(backButton, -1)
+        installFrameStepHold(forwardButton, 1)
 
         val redoButton = button("↷").apply {
             textSize = 27f
