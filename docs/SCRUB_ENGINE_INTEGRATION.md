@@ -230,3 +230,17 @@ PR #12 tetap Draft/Open dan belum di-merge. Aktivasi runtime di branch ini telah
 - MainActivity menetapkan `nativePlaybackPilotEnabled = false`. Jadi build ini hanya menguji fondasi lifecycle dan tidak mengubah jalur playback runtime.
 - Scheduler belum diaktifkan pada tombol Play. Sebelum gate diubah menjadi ON, tahap berikutnya harus menambahkan sinkronisasi PTS native terhadap posisi audio ExoPlayer, penanganan drift, dan fallback otomatis.
 - Tes JVM menambahkan verifikasi bahwa gate OFF mempertahankan handoff lama dan gate ON menunggu frame native pertama sebelum menyembunyikan ExoPlayer.
+
+
+## Tahap 15 — ExoPlayer master clock dan native video drift guard (selesai; belum diaktifkan)
+
+- ExoPlayer ditetapkan sebagai master clock; posisi audio/player tidak pernah dikoreksi oleh native video.
+- CupcakePlaybackClockSynchronizer membandingkan posisi timeline audio ExoPlayer dengan PTS native yang sudah dipresentasikan.
+- Drift sampai 50 ms diterima tanpa koreksi.
+- Drift menengah meminta re-anchor native ke posisi audio terkini. Scheduler membatalkan serial frame lama, lalu memulai sesi native baru pada posisi master tersebut; jalur ini memakai mekanisme resync #450 yang sudah ada.
+- Drift keras (>=120 ms) yang berulang dua kali, drift ekstrem (>=250 ms), atau audio clock yang tidak tersedia menghentikan pilot native agar host dapat kembali ke ExoPlayer.
+- Diagnostic sample memuat posisi audio, posisi native, drift, keputusan, jumlah drift keras beruntun, dan alasan.
+- Tes JVM mencakup drift kecil, re-anchor, drift keras berulang, fallback ekstrem, audio clock hilang, reset counter, serta integrasi scheduler.
+- Perubahan ini hanya menyiapkan kebijakan dan integrasi scheduler. nativePlaybackPilotEnabled tetap OFF; scheduler belum dihubungkan ke tombol Play. ExoPlayer tetap pemilik playback dan audio.
+- Audio clock #414, pause/resume #417, native playback #450, efek, export, dan jalur playback normal tidak diubah.
+- Build wajib menjalankan seluruh JVM tests dan assembleDebug sebelum APK dipertimbangkan. Aktivasi pilot tetap menunggu tahap wiring/fallback UI dan persetujuan pengujian perangkat.
