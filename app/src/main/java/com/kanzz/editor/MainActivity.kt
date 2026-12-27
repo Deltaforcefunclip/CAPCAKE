@@ -2842,7 +2842,6 @@ class MainActivity : AppCompatActivity() {
                             invalidateTextTrackViews()
                             invalidateEffectTrackViews()
                             handler.removeCallbacks(scrubFinishRunnable)
-                            recordScrubEngineDiagnostic("FAST_SWIPE_FLING_LANDING positionMs=${timelineController.positionMs} previews=$nextSample")
                             requestTimelineScrub(timelineController.positionMs, ScrubMode.SETTLE_EXACT, direction)
                             flingScroller = null
                             flingRunnable = null
@@ -2855,7 +2854,6 @@ class MainActivity : AppCompatActivity() {
                         val progress = (kotlin.math.abs(position - startPosition) / totalDistance).coerceIn(0f, 1f)
                         if (nextSample < sampleProgress.size && progress >= sampleProgress[nextSample]) {
                             nextSample++
-                            recordScrubEngineDiagnostic("FAST_SWIPE_SAMPLE index=$nextSample progress=${(progress * 100f).roundToInt()} positionMs=$position")
                             requestTimelineScrub(position, ScrubMode.FAST_SWIPE, direction)
                         }
                         timeline.postInvalidateOnAnimation()
@@ -9193,7 +9191,6 @@ class TimelineView(
         var nextSample = 0
         val generation = ++scrubFlingGeneration
         scrubFlingScroller = scroller
-        recordScrubEngineDiagnostic("FAST_SWIPE_FLING_START velocityPx=${velocity.roundToInt()} landingMs=$landingPosition")
         removeCallbacks(scrubSettleRunnable)
 
         val runner = object : Runnable {
