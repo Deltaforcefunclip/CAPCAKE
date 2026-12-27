@@ -646,21 +646,25 @@ class MainActivity : AppCompatActivity() {
             visibility = object : CupcakePreviewRendererLifecycleBridge.RendererVisibility {
                 override fun showExoPlayer() {
                     playerView.visibility = View.VISIBLE
+                    Log.i("CAPCAKE_SCRUB_BRIDGE", "EXOPLAYER_VISIBLE")
                 }
 
                 override fun hideExoPlayer() {
                     playerView.visibility = View.INVISIBLE
+                    Log.i("CAPCAKE_SCRUB_BRIDGE", "EXOPLAYER_HIDDEN")
                 }
 
                 override fun showScrubEngine() {
                     host.visibility = View.VISIBLE
                     host.alpha = 1f
+                    Log.i("CAPCAKE_SCRUB_BRIDGE", "NATIVE_RENDERER_VISIBLE")
                 }
 
                 override fun hideScrubEngine() {
                     // Retain the Surface for the next scrub; do not destroy it on handoff.
                     host.visibility = View.VISIBLE
                     host.alpha = 0f
+                    Log.i("CAPCAKE_SCRUB_BRIDGE", "NATIVE_RENDERER_HIDDEN")
                 }
             }
         )
