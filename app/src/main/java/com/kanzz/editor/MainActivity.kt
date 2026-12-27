@@ -666,17 +666,20 @@ class MainActivity : AppCompatActivity() {
                 override fun showExoPlayer() {
                     playerView.visibility = View.VISIBLE
                     Log.i("CAPCAKE_SCRUB_BRIDGE", "EXOPLAYER_VISIBLE")
+                    recordPlaybackDiagnostic("SCRUB_ENGINE EXOPLAYER_VISIBLE")
                 }
 
                 override fun hideExoPlayer() {
                     playerView.visibility = View.INVISIBLE
                     Log.i("CAPCAKE_SCRUB_BRIDGE", "EXOPLAYER_HIDDEN")
+                    recordPlaybackDiagnostic("SCRUB_ENGINE EXOPLAYER_HIDDEN")
                 }
 
                 override fun showScrubEngine() {
                     host.visibility = View.VISIBLE
                     host.alpha = 1f
                     Log.i("CAPCAKE_SCRUB_BRIDGE", "NATIVE_RENDERER_VISIBLE")
+                    recordPlaybackDiagnostic("SCRUB_ENGINE NATIVE_RENDERER_VISIBLE")
                 }
 
                 override fun hideScrubEngine() {
@@ -684,7 +687,11 @@ class MainActivity : AppCompatActivity() {
                     host.visibility = View.VISIBLE
                     host.alpha = 0f
                     Log.i("CAPCAKE_SCRUB_BRIDGE", "NATIVE_RENDERER_HIDDEN")
+                    recordPlaybackDiagnostic("SCRUB_ENGINE NATIVE_RENDERER_HIDDEN")
                 }
+            },
+            onDiagnostic = { message ->
+                recordPlaybackDiagnostic("SCRUB_ENGINE_BRIDGE $message")
             }
         )
 
