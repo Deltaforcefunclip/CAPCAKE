@@ -44,6 +44,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.ui.PlayerView
+import com.cupcake.scrubengine.ScrubMode
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.ExportException
@@ -421,7 +422,7 @@ class MainActivity : AppCompatActivity() {
     private var isTimelineScrubbing = false
     private var nativePreviewRetained = false
 
-    private fun requestTimelineScrub(positionMs: Long) {
+    private fun requestTimelineScrub(positionMs: Long, mode: ScrubMode = ScrubMode.NORMAL_DRAG, direction: Int = 0) {
         pendingScrubPositionMs = positionMs
         if (!isTimelineScrubbing) {
             isTimelineScrubbing = true
@@ -433,7 +434,7 @@ class MainActivity : AppCompatActivity() {
             scrubRequestCoordinator?.begin()
             updatePlayButton()
         }
-        scrubRequestCoordinator?.request(positionMs)
+        scrubRequestCoordinator?.request(positionMs, mode, direction)
             ?: seekTimelinePosition(positionMs)
 
         handler.removeCallbacks(scrubFinishRunnable)
@@ -441,6 +442,25 @@ class MainActivity : AppCompatActivity() {
         updateTime()
     }
 
+    private fun requestNativeFrameStep(direction: Int) {
+        val adapter = scrubEngineAdapter ?: return
+        val coordinator = scrubRequestCoordinator ?: return
+        val position = if (nativePreviewRetained) pendingScrubPositionMs else currentTimelinePosition()
+        coordinator.stepFrame(position, direction) { result ->
+            if (!result.success || result.renderedPtsMs < 0L) return@stepFrame
+            val steppedPosition = adapter.timelinePositionForSource(position, result.renderedPtsMs) ?: position
+            pendingScrubPositionMs = steppedPosition
+            timelineController.positionMs = steppedPosition
+            nativePreviewRetained = true
+            isTimelineScrubbing = false
+            recordScrubEngineDiagnostic("NATIVE_STEP_TIMELINE positionMs=$steppedPosition ptsMs=${result.renderedPtsMs} direction=$direction")
+            timeline.postInvalidateOnAnimation()
+            audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
+            invalidateTextTrackViews()
+            invalidateEffectTrackViews()
+            updateTime()
+        }
+    }
     private val scrubFinishRunnable = Runnable {
         if (isTimelineScrubbing) {
             // Native Surface harus selesai detach sebelum ExoPlayer menerima seek akhir.
@@ -2138,8 +2158,12 @@ class MainActivity : AppCompatActivity() {
         backButton.setOnClickListener {
 
             val target = (currentTimelinePosition() - 60000L).coerceAtLeast(0L)
-            seekTimelinePosition(target)
+            requestTimelineScrub(target)
             updateTime()
+        }
+        backButton.setOnLongClickListener {
+            requestNativeFrameStep(-1)
+            true
         }
 
         playButton = button("▶").apply {
@@ -2198,8 +2222,12 @@ class MainActivity : AppCompatActivity() {
 
             val duration = videoClipManager.durationMs
             val target = (currentTimelinePosition() + 60000L).coerceAtMost(duration)
-            seekTimelinePosition(target)
+            requestTimelineScrub(target)
             updateTime()
+        }
+        forwardButton.setOnLongClickListener {
+            requestNativeFrameStep(1)
+            true
         }
 
         val redoButton = button("↷").apply {
