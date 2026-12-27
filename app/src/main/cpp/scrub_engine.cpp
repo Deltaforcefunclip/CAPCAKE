@@ -1219,11 +1219,34 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         const bool requestStillCurrent =
             eng->latestSerial.load(std::memory_order_acquire) == serial;
         int64_t renderedPts = -1;
-        const bool presented = reachedTarget && requestStillCurrent &&
+
+        // Reverse fast-swipe waypoints are opportunistic. A long GOP may not
+        // reach the requested timestamp inside this bounded refill slice, but
+        // the newest decoded frame is still a useful visual preview. Present
+        // that cached frame only for FAST_SWIPE; normal reverse drag and the
+        // SETTLE_EXACT landing retain their existing target-accuracy contract.
+        const bool fastReversePreview = mode == MODE_FAST_SWIPE &&
+            decodedFrames > 0 && requestStillCurrent &&
+            eng->renderCachedFrame(decodedPts, true, &renderedPts);
+        const bool exactReverseFrame = mode != MODE_FAST_SWIPE &&
+            reachedTarget && requestStillCurrent &&
             eng->renderCachedFrame(targetUs, true, &renderedPts, true);
+        const bool presented = fastReversePreview || exactReverseFrame;
         if (presented) {
             eng->lastPtsUs = renderedPts;
-            eng->resumeNeedsResync = false;
+            if (fastReversePreview) {
+                // The decoder cursor may be ahead of the visible preview.
+                // Re-anchor it on the next Play rather than assuming the
+                // requested reverse landing was decoded exactly.
+                eng->resumeNeedsResync = true;
+                eng->resyncTargetUs = renderedPts + std::max<int64_t>(
+                    33333, eng->frameDeltaUs);
+                LOGI("SCRUB_FAST_REVERSE_PREVIEW targetUs=%lld renderedPtsUs=%lld decodedFrames=%d reachedTarget=%d",
+                     (long long)targetUs, (long long)renderedPts,
+                     decodedFrames, reachedTarget ? 1 : 0);
+            } else {
+                eng->resumeNeedsResync = false;
+            }
             stats[0] = renderedPts;
         }
         stats[1] = nowUs() - t0;
