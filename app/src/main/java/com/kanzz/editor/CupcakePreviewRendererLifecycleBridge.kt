@@ -8,9 +8,9 @@ import android.view.Surface
  * Executes lifecycle-controller effects and owns the generation mapping between
  * TextureHost leases and controller Surface generations.
  *
- * MainActivity installs this bridge passively while the renderer feature flag is
- * OFF. ExoPlayer remains the only preview renderer until native runtime activation
- * is explicitly approved and a single scrub-request owner is integrated.
+ * MainActivity enables this bridge for native scrub preview. ExoPlayer remains
+ * visible until the native engine reports a successfully presented frame;
+ * playback, lifecycle changes and fallback return ownership after native detach.
  */
 internal class CupcakePreviewRendererLifecycleBridge(
     private val host: CupcakeScrubEngineTextureHost,
