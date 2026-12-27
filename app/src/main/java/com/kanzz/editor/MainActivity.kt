@@ -10042,6 +10042,8 @@ class TimelineView(
             }
 
             MotionEvent.ACTION_UP -> {
+                val wasDraggingClip = isDraggingClip
+                val wasTrimmingClip = trimClipId != null
                 scrubVelocityTracker?.addMovement(event)
                 scrubVelocityTracker?.computeCurrentVelocity(1000)
                 val releaseVelocityX = scrubVelocityTracker?.xVelocity ?: 0f
@@ -10117,7 +10119,9 @@ class TimelineView(
 
                 isDraggingClip = false
                 pressedClip = null
-                if (isScrubbingTimeline && moved) {
+                if (isScrubbingTimeline && moved && !wasDraggingClip &&
+                    !wasTrimmingClip && !isPinchGesture
+                ) {
                     val startedFling = startScrubFling(releaseVelocityX)
                     if (!startedFling) {
                         onChange(position, ScrubMode.NORMAL_DRAG, 0)
