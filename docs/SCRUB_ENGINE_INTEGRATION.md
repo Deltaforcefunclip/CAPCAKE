@@ -214,3 +214,5 @@ PR #12 tetap Draft/Open dan belum di-merge. Aktivasi runtime di branch ini telah
 - Tes JVM mencakup larangan request tumpang tindih, cadence speed 2x, callback stale setelah cancel, batas klip, dan kegagalan frame.
 - Scheduler belum dipanggil MainActivity. ExoPlayer tetap satu-satunya pemilik playback dan audio; tidak ada perubahan audio clock, seek, efek, export, atau renderer.
 - Langkah berikutnya adalah menghubungkan scheduler pada pilot video-only ber-feature-flag, dengan ExoPlayer audio clock/fallback tetap aktif dan tanpa mengubah jalur playback normal sebelum uji perangkat.
+
+- CI gate untuk tahap ini: seluruh tes JVM dan `assembleDebug` harus lulus pada head PR terbaru; APK belum untuk instalasi karena scheduler belum diaktifkan runtime.
