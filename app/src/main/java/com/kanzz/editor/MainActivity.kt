@@ -138,6 +138,7 @@ class MainActivity : AppCompatActivity() {
     private var scrubEngineAdapter: CupcakeScrubEngineAdapter? = null
     private var scrubRendererBridge: CupcakePreviewRendererLifecycleBridge? = null
     private var scrubRequestCoordinator: CupcakeScrubRequestCoordinator? = null
+    private var nativePlaybackScheduler: CupcakeNativePlaybackScheduler? = null
     private var activityIsResumed = false
     private val scrubEngineFeatureEnabled = true
     // Native playback stays opt-in and OFF until video-only/A-V synchronization tests pass.
@@ -765,6 +766,52 @@ class MainActivity : AppCompatActivity() {
         scrubEngineTextureHost = host
         scrubEngineAdapter = adapter
         scrubRendererBridge = bridge
+
+        // Scheduler memakai sumber clock ExoPlayer yang sebenarnya,
+        // tetapi belum dijalankan selama nativePlaybackPilotEnabled masih OFF.
+        val exoMasterClock = CupcakeExoPlayerMasterClock(
+            isPlaying = { player.isPlaying },
+            isReady = { player.playbackState == androidx.media3.common.Player.STATE_READY },
+            timelinePositionMs = { currentTimelinePosition() }
+        )
+        nativePlaybackScheduler = CupcakeNativePlaybackScheduler(
+            resolveTarget = { positionMs ->
+                adapter.resolveTimelinePosition(positionMs)?.let { target ->
+                    CupcakeNativePlaybackScheduler.Target(
+                        clipId = target.clipId,
+                        sourceKey = target.sourceKey,
+                        speed = target.speed
+                    )
+                }
+            },
+            timelinePositionForSource = { clipId, sourceMs ->
+                adapter.timelinePositionForSource(clipId, sourceMs)
+            },
+            requestFrame = { positionMs, onClipInfo, onComplete ->
+                adapter.playFrame(
+                    timelinePositionMs = positionMs,
+                    onClipInfo = onClipInfo,
+                    onWorkerComplete = {},
+                    onResult = onComplete
+                )
+            },
+            cancelFrames = { adapter.cancelPlayback() },
+            audioClockPositionMs = { exoMasterClock.positionMs() },
+            onClockDiagnostic = { sample ->
+                recordPlaybackDiagnostic(
+                    "NATIVE_AV_CLOCK audio=${sample.audioPositionMs}ms " +
+                        "video=${sample.nativePositionMs}ms drift=${sample.driftMs}ms " +
+                        "action=${sample.action} hard=${sample.consecutiveHardDrifts} " +
+                        "reason=${sample.reason}"
+                )
+            },
+            onStopped = { reason, result ->
+                recordPlaybackDiagnostic(
+                    "NATIVE_PLAYBACK_SCHEDULER_STOP reason=$reason " +
+                        "success=${result?.success} pts=${result?.renderedPtsMs}"
+                )
+            }
+        )
         scrubRequestCoordinator = CupcakeScrubRequestCoordinator(
             adapter = adapter,
             bridge = bridge,
@@ -809,6 +856,8 @@ class MainActivity : AppCompatActivity() {
     private fun releaseScrubEngineLifecycleBridge() {
         val bridge = scrubRendererBridge
         val adapter = scrubEngineAdapter
+        nativePlaybackScheduler?.stop()
+        nativePlaybackScheduler = null
         scrubRequestCoordinator?.close()
         scrubRequestCoordinator = null
         scrubRendererBridge = null
