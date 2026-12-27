@@ -1045,7 +1045,8 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeSetStepAnchor(
 
     // ExoPlayer may have advanced while the native decoder was idle. Set the
     // visible source PTS before reusing the established #450 frame-step path.
-    if (eng->playbackQueueSerial != -1) {
+    const bool handoffFromPlayback = (eng->playbackQueueSerial != -1);
+    if (handoffFromPlayback) {
         eng->clearPlaybackReadyQueue();
         eng->playbackQueueSerial = -1;
     }
@@ -1054,9 +1055,12 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeSetStepAnchor(
     eng->needsResync = false;
     eng->resumeNeedsResync = false;
     eng->lastPtsUs = std::max<int64_t>(0, std::min<int64_t>(sourceUs, eng->durationUs));
-    // The next forward step uses the existing direction-transition resync,
-    // seeking from anchor + one source frame; reverse still uses #450 cache/GOP.
-    eng->lastManualStepDirection = -1;
+    // Force one decoder reposition only at the ExoPlayer -> native handoff.
+    // Do not reset this on every held-step request: after the first forward
+    // decode, #450 keeps the codec cursor warm for subsequent fast steps.
+    if (handoffFromPlayback) {
+        eng->lastManualStepDirection = -1;
+    }
     eng->scrubForwardSeekPending = false;
     eng->scrubForwardSeekTargetUs = -1;
     eng->reverseRefillPending = false;
