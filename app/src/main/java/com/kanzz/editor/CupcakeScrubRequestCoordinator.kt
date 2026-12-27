@@ -175,7 +175,14 @@ internal class CupcakeScrubRequestCoordinator(
         active = null
         Log.i(TAG, "NATIVE_FRAME_RESULT token=${request.token} success=${result.success} targetMs=${result.targetMs} renderedPtsMs=${result.renderedPtsMs} decodeMs=${result.decodeMs} surfaceGeneration=$surfaceGeneration pending=${pending?.token}")
         if (!result.success) {
-            fallback(fallbackPositionMs, "native_frame_failed")
+            // A newer pointer target increments the native serial and may abort
+            // this decode intentionally. That is not a renderer failure.
+            if (pending != null) {
+                Log.d(TAG, "SUPERSEDED_RESULT token=${request.token} nextToken=${pending?.token}; continue with newest target")
+                pump()
+            } else {
+                fallback(fallbackPositionMs, "native_frame_failed")
+            }
             return
         }
 
