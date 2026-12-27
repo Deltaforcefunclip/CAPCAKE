@@ -180,3 +180,12 @@ Status implementasi source saat ini:
 6. Setelah uji dasar stabil, lanjutkan split, trim, speed, pergantian klip/URI, area kosong, rotasi, dan lifecycle Activity.
 
 PR #12 tetap Draft/Open dan belum di-merge. Aktivasi runtime di branch ini telah disetujui pengguna; merge ke branch utama tetap tindakan terpisah.
+
+## Tahap 11 — penyelesaian gesture menunggu frame native
+
+- Jeda 140 ms pada MainActivity diperlakukan sebagai debounce akhir gerakan, bukan pembatalan request native.
+- Coordinator menahan request aktif dan target pending terbaru sampai callback frame native selesai. Target lama tidak boleh mengaktifkan renderer ketika target yang lebih baru masih menunggu.
+- Setelah callback native sukses, bridge menerima frame untuk Surface generation yang sama; frame native diberi jeda singkat sebelum handoff final ke ExoPlayer.
+- Jika tidak ada frame native, request ditolak/gagal, Surface/lifecycle tidak valid, atau timeout 1,8 detik tercapai, fallback tetap menunggu native detach sebelum ExoPlayer melakukan seek.
+- Log coordinator membedakan request submission/accepted dari hasil frame native dan handoff ExoPlayer. Status accepted bukan bukti frame sudah tampil.
+- Playback normal, audio, export, efek, dan engine scrub baseline tidak diubah.
