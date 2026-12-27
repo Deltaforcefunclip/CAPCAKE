@@ -133,6 +133,35 @@ class CupcakeScrubEngineAdapter(
         return true
     }
 
+    /**
+     * Present one frame from the native playback queue.
+     * The caller owns cadence and must keep calls serialized.
+     */
+    fun playFrame(
+        timelinePositionMs: Long,
+        onClipInfo: ((VideoClipInfo) -> Unit)? = null,
+        onWorkerComplete: ((FrameStepResult) -> Unit)? = null,
+        onResult: (FrameStepResult) -> Unit
+    ): Boolean {
+        if (released) return false
+        val target = resolveTimelinePosition(timelinePositionMs) ?: return false
+        engine.playFrameInClip(
+            context = appContext,
+            sourceKey = target.sourceKey,
+            uri = target.uri,
+            fallbackSourceMs = target.sourcePositionMs,
+            onClipInfo = onClipInfo,
+            onWorkerComplete = onWorkerComplete,
+            onResult = onResult
+        )
+        return true
+    }
+
+    /** Invalidate queued/in-flight native playback work before a handoff. */
+    fun cancelPlayback() {
+        if (!released) engine.cancelInFlightFrame()
+    }
+
     fun closeClip() {
         if (!released) engine.closeClip()
     }
