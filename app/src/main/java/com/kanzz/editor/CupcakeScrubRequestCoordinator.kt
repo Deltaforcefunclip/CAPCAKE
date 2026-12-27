@@ -317,16 +317,28 @@ internal class CupcakeScrubRequestCoordinator(
             return
         }
 
-        // Never expose an intermediate frame while a newer pointer target waits.
-        if (pending == null) {
+        // Fast-swipe samples are intentionally sparse representative previews.
+        // Show a successful waypoint while the next FAST_SWIPE request is queued;
+        // otherwise the renderer stays hidden until SETTLE_EXACT and the flick
+        // looks like a frozen playhead followed by one final frame.
+        // Never show an older waypoint once the exact landing request is pending.
+        val hasNewerFastSample = request.mode == ScrubMode.FAST_SWIPE &&
+            pending?.mode == ScrubMode.FAST_SWIPE
+        if (pending == null || hasNewerFastSample) {
             nativeFrameReady = true
             bridge.onFrameRendered(surfaceGeneration, true)
-            diagnostic("NATIVE_FRAME_READY token=${request.token} surfaceGeneration=$surfaceGeneration")
-            if (pendingStepDirection != 0) {
-                performNativeStep()
-                return
+            if (hasNewerFastSample) {
+                diagnostic("FAST_SWIPE_PREVIEW_PRESENTED token=${request.token} next=${pending?.token} ptsMs=${result.renderedPtsMs}")
+            } else {
+                diagnostic("NATIVE_FRAME_READY token=${request.token} surfaceGeneration=$surfaceGeneration")
             }
-            if (finishRequested) scheduleFinishHandoff()
+            if (pending == null) {
+                if (pendingStepDirection != 0) {
+                    performNativeStep()
+                    return
+                }
+                if (finishRequested) scheduleFinishHandoff()
+            }
         }
         pump()
     }
