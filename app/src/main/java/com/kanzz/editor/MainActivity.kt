@@ -2747,7 +2747,17 @@ class MainActivity : AppCompatActivity() {
             private val emptyTouchSlop = android.view.ViewConfiguration.get(context).scaledTouchSlop
             private var emptyPinchActive = false
             private var panVelocityTracker: VelocityTracker? = null
-            private var flingAnimator: ValueAnimator? = null
+            private var flingScroller: OverScroller? = null
+            private var flingRunnable: Runnable? = null
+            private var flingGeneration = 0L
+
+            private fun stopPanFling() {
+                flingGeneration++
+                flingRunnable?.let { removeCallbacks(it) }
+                flingRunnable = null
+                flingScroller?.abortAnimation()
+                flingScroller = null
+            }
 
             private val emptyScaleDetector = ScaleGestureDetector(
                 this@MainActivity,
@@ -2789,61 +2799,69 @@ class MainActivity : AppCompatActivity() {
             }
 
             private fun startPanFling(velocityX: Float) {
-                val velocity = velocityX.coerceIn(-5000f, 5000f)
-                if (kotlin.math.abs(velocity) < 450f) return
+                val minimumVelocity = 650f * resources.displayMetrics.density
+                if (!velocityX.isFinite() || kotlin.math.abs(velocityX) < minimumVelocity) return
 
-                // Prediksi landing memakai momentum yang sama dengan animasi visual.
-                // Empat preview representatif saja. Landing tidak boleh menjadi
-                // sampel FAST_SWIPE; kirim terpisah sebagai SETTLE_EXACT setelah animasi.
-                val duration = (kotlin.math.abs(velocity) * 0.16f)
-                    .toInt().coerceIn(220, 850)
-                val totalDistance = velocity * duration / 2000f
-                val previewFractions = floatArrayOf(0.18f, 0.42f, 0.68f, 0.88f)
-                var nextPreview = 0
-                var previousFraction = 0f
-                val direction = if (velocity >= 0f) 1 else -1
-                flingAnimator?.cancel()
-                flingAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    this.duration = duration.toLong()
-                    interpolator = DecelerateInterpolator(1.8f)
-                    addUpdateListener { animator ->
-                        val fraction = animator.animatedValue as Float
-                        val delta = totalDistance * (fraction - previousFraction)
-                        previousFraction = fraction
-                        applyPanDelta(delta, requestPreview = false)
-                        var crossedPreview = false
-                        while (nextPreview < previewFractions.size && fraction >= previewFractions[nextPreview]) {
-                            crossedPreview = true
-                            nextPreview++
+                stopPanFling()
+                val velocity = velocityX.coerceIn(-8_000f, 8_000f)
+                val startOffset = timelineController.offsetPx.roundToInt()
+                val minOffset = (-timelineController.viewportWidthPx / 2f).roundToInt()
+                val maxOffset = (
+                    timelineController.durationMs * timelineController.pixelsPerMs -
+                        timelineController.viewportWidthPx / 2f
+                    ).coerceAtLeast(minOffset.toFloat()).roundToInt()
+                val scroller = OverScroller(context)
+                scroller.fling(startOffset, 0, -velocity.roundToInt(), 0, minOffset, maxOffset, 0, 0)
+                if (scroller.isFinished || scroller.finalX == startOffset) return
+
+                val landingOffset = scroller.finalX.toFloat()
+                val savedOffset = timelineController.offsetPx
+                timelineController.offsetPx = landingOffset
+                timelineController.clampOffset()
+                val landingPosition = timelineController.xToTime(width / 2f)
+                timelineController.offsetPx = savedOffset
+                val direction = if (landingPosition >= timelineController.positionMs) 1 else -1
+                val generation = ++flingGeneration
+                var lastPreviewPosition = Long.MIN_VALUE
+                flingScroller = scroller
+                recordScrubEngineDiagnostic("FAST_SWIPE_FLING_START velocityPx=" + velocity + " landingMs=" + landingPosition)
+
+                val runner = object : Runnable {
+                    override fun run() {
+                        if (generation != flingGeneration || flingScroller !== scroller) return
+                        if (!scroller.computeScrollOffset() || scroller.isFinished) {
+                            timelineController.offsetPx = landingOffset
+                            timelineController.clampOffset()
+                            timelineController.positionMs = timelineController.xToTime(width / 2f)
+                            timeline.postInvalidateOnAnimation()
+                            audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
+                            invalidateTextTrackViews()
+                            invalidateEffectTrackViews()
+                            handler.removeCallbacks(scrubFinishRunnable)
+                            requestTimelineScrub(timelineController.positionMs, ScrubMode.SETTLE_EXACT, direction)
+                            flingScroller = null
+                            flingRunnable = null
+                            return
                         }
-                        if (crossedPreview) {
-                            requestTimelineScrub(
-                                timelineController.positionMs,
-                                ScrubMode.FAST_SWIPE,
-                                direction
-                            )
-                            recordScrubEngineDiagnostic("FAST_SWIPE_SAMPLE index=$nextPreview/${previewFractions.size} positionMs=${timelineController.positionMs} progress=$fraction")
+                        timelineController.offsetPx = scroller.currX.toFloat()
+                        timelineController.clampOffset()
+                        val position = timelineController.xToTime(width / 2f)
+                        timelineController.positionMs = position
+                        if (position != lastPreviewPosition) {
+                            lastPreviewPosition = position
+                            // Coordinator coalesces every visual tick to the newest pending target.
+                            requestTimelineScrub(position, ScrubMode.FAST_SWIPE, direction)
                         }
+                        timeline.postInvalidateOnAnimation()
+                        audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
+                        invalidateTextTrackViews()
+                        invalidateEffectTrackViews()
+                        postOnAnimation(this)
                     }
-                    addListener(object : android.animation.AnimatorListenerAdapter() {
-                        override fun onAnimationEnd(animation: android.animation.Animator) {
-                            if (flingAnimator === this@apply) {
-                                // Landing akhir selalu menjadi request presisi tersendiri.
-                                // Jangan mengirim sampel FAST_SWIPE pada fraction 1.0.
-                                handler.removeCallbacks(scrubFinishRunnable)
-                                requestTimelineScrub(
-                                    timelineController.positionMs,
-                                    ScrubMode.SETTLE_EXACT,
-                                    direction
-                                )
-                                flingAnimator = null
-                            }
-                        }
-                    })
-                    start()
                 }
+                flingRunnable = runner
+                postOnAnimation(runner)
             }
-
             override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
                 if (event.actionMasked == MotionEvent.ACTION_DOWN) {
                     emptyPanActive = isBelowVisibleLanes(event.y)
@@ -2859,8 +2877,7 @@ class MainActivity : AppCompatActivity() {
             override fun onTouchEvent(event: MotionEvent): Boolean {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
-                        flingAnimator?.cancel()
-                        flingAnimator = null
+                        stopPanFling()
                         handler.removeCallbacks(scrubFinishRunnable)
                         panVelocityTracker?.recycle()
                         panVelocityTracker = VelocityTracker.obtain().also { it.addMovement(event) }
@@ -2946,6 +2963,7 @@ class MainActivity : AppCompatActivity() {
                         return true
                     }
                     MotionEvent.ACTION_CANCEL -> {
+                        stopPanFling()
                         emptyScaleDetector.onTouchEvent(event)
                         panVelocityTracker?.recycle()
                         panVelocityTracker = null
@@ -9092,7 +9110,9 @@ class TimelineView(
     private var downX = 0f
     private var downY = 0f
     private var scrubVelocityTracker: VelocityTracker? = null
-    private var scrubFlingAnimator: android.animation.ValueAnimator? = null
+    private var scrubFlingScroller: OverScroller? = null
+    private var scrubFlingRunnable: Runnable? = null
+    private var scrubFlingGeneration = 0L
 
     private var moved = false
     private var isSelected = false
@@ -9127,86 +9147,79 @@ class TimelineView(
     private var trimDownX: Float = 0f
 
     /**
-     * Fast swipe is a release-velocity gesture, not a stream of seeks while
-     * the finger is moving quickly. Four representative previews are sampled
-     * during inertial travel; the predicted landing is always requested
-     * separately with SETTLE_EXACT so it cannot be starved by skipped frames.
+     * Fast swipe follows the scrub engine's OverScroller momentum. Every visual
+     * tick publishes the newest target; the coordinator coalesces requests to
+     * one active decode and one newest pending target. Landing is always exact.
      */
+    private fun stopScrubFling() {
+        scrubFlingGeneration++
+        scrubFlingRunnable?.let { removeCallbacks(it) }
+        scrubFlingRunnable = null
+        scrubFlingScroller?.abortAnimation()
+        scrubFlingScroller = null
+    }
+
     private fun startScrubFling(velocityX: Float): Boolean {
-        if (!velocityX.isFinite() || kotlin.math.abs(velocityX) < 900f || width <= 0) {
-            return false
-        }
+        val minimumVelocity = 650f * density
+        if (!velocityX.isFinite() || kotlin.math.abs(velocityX) < minimumVelocity || width <= 0) return false
+        stopScrubFling()
+        val velocity = velocityX.coerceIn(-8_000f, 8_000f)
+        val startOffset = controller.offsetPx.roundToInt()
+        val minOffset = (-controller.viewportWidthPx / 2f).roundToInt()
+        val maxOffset = (
+            controller.durationMs * controller.pixelsPerMs -
+                controller.viewportWidthPx / 2f
+            ).coerceAtLeast(minOffset.toFloat()).roundToInt()
+        val scroller = OverScroller(context)
+        scroller.fling(startOffset, 0, -velocity.roundToInt(), 0, minOffset, maxOffset, 0, 0)
+        if (scroller.isFinished || scroller.finalX == startOffset) return false
 
-        val boundedVelocity = velocityX.coerceIn(-5_000f, 5_000f)
-        val flingDurationMs = (kotlin.math.abs(boundedVelocity) * 0.16f)
-            .toLong().coerceIn(220L, 850L)
-        val travelPx = boundedVelocity * flingDurationMs / 2_000f
-        val startOffset = controller.offsetPx
-        val startPosition = controller.positionMs
-
-        // Resolve the predicted landing through the same viewport clamp used
-        // by normal dragging, then restore the gesture's current visual state.
-        controller.offsetPx = startOffset - travelPx
+        val landingOffset = scroller.finalX.toFloat()
+        val savedOffset = controller.offsetPx
+        controller.offsetPx = landingOffset
         controller.clampOffset()
-        val landingOffset = controller.offsetPx
         val landingPosition = controller.xToTime(width / 2f)
-        controller.offsetPx = startOffset
-        controller.positionMs = startPosition
-
-        if (kotlin.math.abs(landingPosition - startPosition) < 1L) return false
-
-        val direction = if (landingPosition > startPosition) 1 else -1
-        val previewFractions = floatArrayOf(0.18f, 0.42f, 0.68f, 0.88f)
-        var nextPreview = 0
-        var cancelled = false
-
+        controller.offsetPx = savedOffset
+        val startPosition = controller.positionMs
+        val direction = if (landingPosition >= startPosition) 1 else -1
+        val generation = ++scrubFlingGeneration
+        var lastPreviewPosition = Long.MIN_VALUE
+        scrubFlingScroller = scroller
         removeCallbacks(scrubSettleRunnable)
-        scrubFlingAnimator?.cancel()
-        val animator = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = flingDurationMs
-            interpolator = android.view.animation.DecelerateInterpolator(1.8f)
-            addUpdateListener { update ->
-                val fraction = update.animatedValue as Float
-                controller.offsetPx = startOffset +
-                    (landingOffset - startOffset) * fraction
-                controller.clampOffset()
-                controller.positionMs = controller.xToTime(width / 2f)
-                postInvalidateOnAnimation()
-                onViewportChanged()
+        recordScrubEngineDiagnostic("FAST_SWIPE_FLING_START velocityPx=" + velocity + " landingMs=" + landingPosition)
 
-                while (nextPreview < previewFractions.size &&
-                    fraction >= previewFractions[nextPreview]
-                ) {
-                    nextPreview++
-                    onChange(controller.positionMs, ScrubMode.FAST_SWIPE, direction)
-                }
-            }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationCancel(animation: android.animation.Animator) {
-                    cancelled = true
-                }
-
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    if (cancelled || scrubFlingAnimator !== this@apply) return
+        val runner = object : Runnable {
+            override fun run() {
+                if (generation != scrubFlingGeneration || scrubFlingScroller !== scroller) return
+                if (!scroller.computeScrollOffset() || scroller.isFinished) {
                     controller.offsetPx = landingOffset
                     controller.clampOffset()
                     controller.positionMs = controller.xToTime(width / 2f)
                     postInvalidateOnAnimation()
                     onViewportChanged()
-
-                    // Always prioritize the exact predicted landing over any
-                    // representative preview that may still be decoding.
                     onChange(controller.positionMs, ScrubMode.SETTLE_EXACT, direction)
-                    scrubFlingAnimator = null
+                    scrubFlingScroller = null
+                    scrubFlingRunnable = null
                     postDelayed(scrubSettleRunnable, 450L)
+                    return
                 }
-            })
+                controller.offsetPx = scroller.currX.toFloat()
+                controller.clampOffset()
+                val position = controller.xToTime(width / 2f)
+                controller.positionMs = position
+                if (position != lastPreviewPosition) {
+                    lastPreviewPosition = position
+                    onChange(position, ScrubMode.FAST_SWIPE, direction)
+                }
+                postInvalidateOnAnimation()
+                onViewportChanged()
+                postOnAnimation(this)
+            }
         }
-        scrubFlingAnimator = animator
-        animator.start()
+        scrubFlingRunnable = runner
+        postOnAnimation(runner)
         return true
     }
-
     private val dragLongPress = Runnable {
         if (pointerDown && pressedClip != null) {
             isDraggingClip = true
@@ -9865,8 +9878,7 @@ class TimelineView(
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 removeCallbacks(scrubSettleRunnable)
-                scrubFlingAnimator?.cancel()
-                scrubFlingAnimator = null
+                stopScrubFling()
                 scrubVelocityTracker?.recycle()
                 scrubVelocityTracker = VelocityTracker.obtain().also { it.addMovement(event) }
                 // Deteksi tombol transisi langsung saat DOWN. Jangan bergantung pada
