@@ -442,32 +442,47 @@ class MainActivity : AppCompatActivity() {
         updateTime()
     }
 
-    private fun requestNativeFrameStep(direction: Int, onComplete: ((Boolean) -> Unit)? = null) {
+    private fun requestNativeFrameStep(
+        direction: Int,
+        onComplete: ((Boolean, Long) -> Unit)? = null
+    ) {
         val adapter = scrubEngineAdapter
         val coordinator = scrubRequestCoordinator
         if (adapter == null || coordinator == null) {
-            onComplete?.invoke(false)
+            onComplete?.invoke(false, 17L)
             return
         }
+        // Jika tombol ditekan saat playback aktif, hentikan dahulu. Coordinator
+        // sudah di-reset saat playback dimulai sehingga interaksi ini membuat base frame baru.
+        if (player.isPlaying) player.pause()
         val position = if (nativePreviewRetained) pendingScrubPositionMs else currentTimelinePosition()
-        coordinator.stepFrame(position, direction) { result ->
-            if (!result.success || result.renderedPtsMs < 0L) {
-                onComplete?.invoke(false)
-                return@stepFrame
-            }
-            val steppedPosition = adapter.timelinePositionForSource(position, result.renderedPtsMs) ?: position
-            pendingScrubPositionMs = steppedPosition
-            timelineController.positionMs = steppedPosition
-            nativePreviewRetained = true
-            isTimelineScrubbing = false
-            recordScrubEngineDiagnostic("NATIVE_STEP_TIMELINE positionMs=$steppedPosition ptsMs=${result.renderedPtsMs} direction=$direction")
-            timeline.postInvalidateOnAnimation()
-            audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
-            invalidateTextTrackViews()
-            invalidateEffectTrackViews()
-            updateTime()
-            onComplete?.invoke(true)
-        }
+        val sourcePosition = adapter.resolveTimelinePosition(position)?.sourcePositionMs
+        coordinator.stepFrame(
+            positionMs = position,
+            direction = direction,
+            onResult = { result ->
+                if (!result.success || result.renderedPtsMs < 0L) {
+                    onComplete?.invoke(false, 17L)
+                    return@stepFrame
+                }
+                val sourceFrameDurationMs = sourcePosition
+                    ?.let { kotlin.math.abs(result.renderedPtsMs - it).coerceAtLeast(1L) }
+                    ?: 17L
+                val steppedPosition = adapter.timelinePositionForSource(position, result.renderedPtsMs) ?: position
+                pendingScrubPositionMs = steppedPosition
+                timelineController.positionMs = steppedPosition
+                nativePreviewRetained = true
+                isTimelineScrubbing = false
+                recordScrubEngineDiagnostic("NATIVE_STEP_TIMELINE positionMs=$steppedPosition ptsMs=${result.renderedPtsMs} direction=$direction")
+                timeline.postInvalidateOnAnimation()
+                audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
+                invalidateTextTrackViews()
+                invalidateEffectTrackViews()
+                updateTime()
+                onComplete?.invoke(true, sourceFrameDurationMs)
+            },
+            onFailure = { onComplete?.invoke(false, 17L) }
+        )
     }
 
     private val scrubFinishRunnable = Runnable {
@@ -2231,7 +2246,8 @@ class MainActivity : AppCompatActivity() {
             updateTime()
         }
 
-        // Tahan tombol untuk mengulang frame-step native. Tap singkat tetap menjalankan ±1 menit.
+        // Frame-step hold berjalan mengikuti 2x durasi frame sumber (setengah kecepatan asli).
+        // Request selalu satu per satu agar decoder tidak dibanjiri.
         fun installFrameStepHold(button: View, direction: Int) {
             var holdActive = false
             var holdStarted = false
@@ -2250,9 +2266,10 @@ class MainActivity : AppCompatActivity() {
                 if (!holdActive || requestInFlight) return
                 requestInFlight = true
                 val requestSession = session
+                val requestStartedAt = SystemClock.elapsedRealtime()
                 handler.removeCallbacks(requestTimeout)
-                handler.postDelayed(requestTimeout, 700L)
-                requestNativeFrameStep(direction) { success ->
+                handler.postDelayed(requestTimeout, 1800L)
+                requestNativeFrameStep(direction) { success, sourceFrameDurationMs ->
                     if (requestSession != session) return@requestNativeFrameStep
                     handler.removeCallbacks(requestTimeout)
                     requestInFlight = false
@@ -2262,14 +2279,18 @@ class MainActivity : AppCompatActivity() {
                         recordScrubEngineDiagnostic("STEP_HOLD_STOP direction=$direction reason=native_step_failed")
                         return@requestNativeFrameStep
                     }
-                    handler.postDelayed(repeatRunnable, 90L)
+                    // 2 frame-duration sumber per langkah = 0.5x kecepatan sumber.
+                    val targetPeriodMs = (sourceFrameDurationMs * 2L).coerceIn(16L, 500L)
+                    val elapsedMs = SystemClock.elapsedRealtime() - requestStartedAt
+                    val waitMs = (targetPeriodMs - elapsedMs).coerceAtLeast(0L)
+                    handler.postDelayed(repeatRunnable, waitMs)
                 }
             }
             repeatRunnable = Runnable { requestNextStep() }
             holdStartRunnable = Runnable {
                 if (holdActive) {
                     holdStarted = true
-                    recordScrubEngineDiagnostic("STEP_HOLD_START direction=$direction")
+                    recordScrubEngineDiagnostic("STEP_HOLD_START direction=$direction pacing=SOURCE_HALF_SPEED")
                     requestNextStep()
                 }
             }
@@ -2982,6 +3003,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                if (isPlaying) scrubRequestCoordinator?.onPlaybackStarted()
                 scrubRendererBridge?.setPlaybackActive(isPlaying)
                 updatePlayButton()
             }
