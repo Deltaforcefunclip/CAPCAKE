@@ -144,8 +144,9 @@ class MainActivity : AppCompatActivity() {
     private val pilotTimeoutTasks = mutableMapOf<Pair<Long, CupcakeNativePlaybackPilotGate.Timeout>, Runnable>()
     private var activityIsResumed = false
     private val scrubEngineFeatureEnabled = true
-    // Native playback stays opt-in and OFF until video-only/A-V synchronization tests pass.
-    private val nativePlaybackPilotEnabled = false
+    // Pilot hanya aktif pada Debug APK untuk uji video native + audio ExoPlayer.
+    // Release APK tetap memakai playback ExoPlayer sampai hasil uji perangkat diterima.
+    private val nativePlaybackPilotEnabled = BuildConfig.DEBUG
     private var fontPickerOriginalFont: String? = null
     private var fontPickerClipId: String? = null
     private val textClipManager = TextClipManager()
