@@ -142,6 +142,10 @@ internal class CupcakeScrubRequestCoordinator(
      * Native frame-step. If this is the first native interaction, first present
      * the current position so the Surface is attached and valid, then step.
      */
+    /**
+     * Gunakan nativeStepFrame (#450) secara langsung. Tidak perlu decode base
+     * frame tambahan; posisi awal diselaraskan dari source position ExoPlayer.
+     */
     fun stepFrame(
         positionMs: Long,
         direction: Int,
@@ -156,13 +160,9 @@ internal class CupcakeScrubRequestCoordinator(
         pendingStepDirection = if (direction < 0) -1 else 1
         pendingStepCallback = onResult
         pendingStepFailureCallback = onFailure
-        if (nativeFrameReady && active == null && pending == null) {
-            performNativeStep()
-            return
-        }
         if (!accepting) begin()
-        diagnostic("STEP_WAIT_NATIVE_BASE positionMs=$fallbackPositionMs direction=$pendingStepDirection")
-        request(fallbackPositionMs, ScrubMode.SETTLE_EXACT, 0)
+        diagnostic("STEP_DIRECT_NATIVE positionMs=$fallbackPositionMs direction=$pendingStepDirection")
+        performNativeStep()
     }
 
     /** Playback mengambil alih Surface native; step berikutnya wajib membuat base frame baru. */
