@@ -17866,59 +17866,80 @@ class TimelineView(
     // Momentum khusus swipe timeline utama. UI bergerak mandiri; permintaan preview
     // dibatasi agar decoder tidak dipaksa mengejar setiap frame animasi.
     private var scrubVelocityTracker: VelocityTracker? = null
-    private var scrubFlingAnimator: ValueAnimator? = null
-    private var lastFlingPreviewUpdateMs = 0L
+    private var scrubFlingScroller: android.widget.OverScroller? = null
+    private var scrubFlingLastX = 0
+    private var scrubFlingSampleIndex = 0
+    private val scrubFlingSampleFractions = floatArrayOf(0.08f, 0.18f, 0.30f, 0.44f, 0.60f, 0.74f, 0.86f, 0.94f)
+    private val scrubFlingRunnable = object : Runnable {
+        override fun run() {
+            val scroller = scrubFlingScroller ?: return
+            if (scroller.computeScrollOffset()) {
+                val x = scroller.currX
+                val delta = x - scrubFlingLastX
+                scrubFlingLastX = x
+                if (delta != 0) {
+                    controller.offsetPx += delta.toFloat()
+                    controller.clampOffset()
+                    controller.positionMs = centerTime()
+                    val totalDistance = kotlin.math.abs(scroller.finalX).coerceAtLeast(1)
+                    val progress = kotlin.math.abs(x).toFloat() / totalDistance.toFloat()
+                    if (scrubFlingSampleIndex < scrubFlingSampleFractions.size &&
+                        progress >= scrubFlingSampleFractions[scrubFlingSampleIndex]
+                    ) {
+                        // Kirim maksimal delapan waypoint; interval makin rapat
+                        // mendekati landing. Frame UI tetap bergerak setiap VSYNC.
+                        onChange(controller.positionMs)
+                        scrubFlingSampleIndex++
+                        while (scrubFlingSampleIndex < scrubFlingSampleFractions.size &&
+                            progress >= scrubFlingSampleFractions[scrubFlingSampleIndex]
+                        ) scrubFlingSampleIndex++
+                    }
+                    invalidate()
+                    onViewportChanged()
+                }
+                postOnAnimation(this)
+            } else {
+                scrubFlingScroller = null
+                controller.positionMs = centerTime()
+                // Satu target final wajib dikirim agar coordinator melakukan SETTLE_EXACT.
+                onChange(controller.positionMs)
+                removeCallbacks(scrubSettleRunnable)
+                postDelayed(scrubSettleRunnable, 140L)
+            }
+        }
+    }
 
-    /** Hentikan animasi/settle gesture timeline sebelum frame-step mengambil alih. */
+    /** Hentikan momentum/settle timeline sebelum frame-step mengambil alih. */
     fun cancelScrubMotionForFrameStep() {
-        scrubFlingAnimator?.cancel()
-        scrubFlingAnimator = null
+        scrubFlingScroller?.forceFinished(true)
+        scrubFlingScroller = null
+        removeCallbacks(scrubFlingRunnable)
         removeCallbacks(scrubSettleRunnable)
         scrubVelocityTracker?.recycle()
         scrubVelocityTracker = null
     }
 
     private fun startTimelineFling(velocityX: Float) {
-        // Samakan momentum timeline utama dengan applyPanDelta()/startPanFling()
-        // pada area kosong. Drag klip dan trim tetap memakai jalur sentuh masing-masing.
-        val velocity = velocityX.coerceIn(-5000f, 5000f)
-        if (kotlin.math.abs(velocity) < 450f) return
+        // Gunakan fling fisik Android agar velocity dan landing mengikuti gesture asli.
+        // Delapan waypoint native saja; posisi visual tetap mengikuti setiap VSYNC.
+        val densityScale = density.coerceAtLeast(0.1f)
+        val velocityDp = kotlin.math.abs(velocityX) / densityScale
+        if (velocityDp < 420f) return
 
-        val durationMs = (kotlin.math.abs(velocity) * 0.16f)
-            .toInt().coerceIn(220, 850)
-        val totalDistance = velocity * durationMs / 2000f
-        var previousFraction = 0f
-        scrubFlingAnimator?.cancel()
-        scrubFlingAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = durationMs.toLong()
-            interpolator = DecelerateInterpolator(1.8f)
-            addUpdateListener { animator ->
-                val fraction = animator.animatedValue as Float
-                val delta = totalDistance * (fraction - previousFraction)
-                previousFraction = fraction
-                if (delta != 0f) {
-                    controller.offsetPx -= delta
-                    controller.clampOffset()
-                    controller.positionMs = centerTime()
-                    // Sama dengan area kosong: update posisi dan kirim target
-                    // setiap frame animasi. requestScrubSeek tetap melakukan coalescing.
-                    onChange(controller.positionMs)
-                    invalidate()
-                    onViewportChanged()
-                }
-            }
-            addListener(object : android.animation.AnimatorListenerAdapter() {
-                override fun onAnimationEnd(animation: android.animation.Animator) {
-                    if (scrubFlingAnimator === this@apply) {
-                        scrubFlingAnimator = null
-                        onChange(controller.positionMs)
-                        removeCallbacks(scrubSettleRunnable)
-                        postDelayed(scrubSettleRunnable, 140L)
-                    }
-                }
-            })
-            start()
-        }
+        val velocityPx = velocityX.coerceIn(-5000f * densityScale, 5000f * densityScale)
+        scrubFlingScroller?.forceFinished(true)
+        removeCallbacks(scrubFlingRunnable)
+        val scroller = android.widget.OverScroller(context)
+        scrubFlingScroller = scroller
+        scrubFlingLastX = 0
+        scrubFlingSampleIndex = 0
+        scroller.fling(
+            0, 0,
+            -velocityPx.toInt(), 0,
+            -1_000_000, 1_000_000,
+            0, 0
+        )
+        postOnAnimation(scrubFlingRunnable)
     }
 
     private var moved = false
@@ -18964,8 +18985,9 @@ class TimelineView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
 
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
-            scrubFlingAnimator?.cancel()
-            scrubFlingAnimator = null
+            scrubFlingScroller?.forceFinished(true)
+            scrubFlingScroller = null
+            removeCallbacks(scrubFlingRunnable)
             scrubVelocityTracker?.recycle()
             scrubVelocityTracker = VelocityTracker.obtain()
         }
@@ -19233,8 +19255,9 @@ class TimelineView(
             MotionEvent.ACTION_CANCEL -> {
                 scrubVelocityTracker?.recycle()
                 scrubVelocityTracker = null
-                scrubFlingAnimator?.cancel()
-                scrubFlingAnimator = null
+                scrubFlingScroller?.forceFinished(true)
+                scrubFlingScroller = null
+                removeCallbacks(scrubFlingRunnable)
                 pressedTransition = null
                 pointerDown = false
                 removeCallbacks(scrubSettleRunnable)
