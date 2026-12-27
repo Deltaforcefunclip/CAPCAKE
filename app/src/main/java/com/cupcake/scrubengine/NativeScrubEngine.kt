@@ -107,6 +107,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
         nativeStepFrame(handle, 4, serial, prepareStats)
     }
     private external fun nativeMarkNeedsResync(handle: Long, sourceUs: Long)
+    private external fun nativeSetStepAnchor(handle: Long, sourceUs: Long)
     private external fun nativeGetPresentationDiagnostics(handle: Long, outStats: LongArray)
     private external fun nativeCloseClip(handle: Long)
     private external fun nativeDestroy(handle: Long)
@@ -397,6 +398,9 @@ class NativeScrubEngine : CupcakeScrubEngine {
                 if (ok && workerSurface?.isValid == true) {
                     stepStatsBuffer.fill(0L)
                     stepStatsBuffer[0] = -1L
+                    if (direction != 3) {
+                        nativeSetStepAnchor(h, fallbackSourceMs.coerceAtLeast(0L) * 1000L)
+                    }
                     rendered = if (direction == 3) nativePlaybackPresent(h, requestSerial, fallbackSourceMs, stepStatsBuffer)
                     else nativeStepFrame(h, direction, requestSerial, stepStatsBuffer)
                     if (stepStatsBuffer[0] >= 0L) framePtsMs = stepStatsBuffer[0] / 1000L
@@ -445,6 +449,9 @@ class NativeScrubEngine : CupcakeScrubEngine {
             stepStatsBuffer.fill(0L)
             stepStatsBuffer[0] = -1L
             val nativeStartNs = System.nanoTime()
+            if (direction != 3) {
+                nativeSetStepAnchor(h, fallbackSourceMs.coerceAtLeast(0L) * 1000L)
+            }
             val ok = if (direction == 3) nativePlaybackPresent(h, requestSerial, fallbackSourceMs, stepStatsBuffer)
             else nativeStepFrame(h, direction, requestSerial, stepStatsBuffer)
             val nativeWallMs = (System.nanoTime() - nativeStartNs) / 1_000_000f
