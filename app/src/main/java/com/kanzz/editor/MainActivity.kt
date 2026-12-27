@@ -9193,8 +9193,7 @@ class TimelineView(
         var lastPreviewPosition = Long.MIN_VALUE
         scrubFlingScroller = scroller
         removeCallbacks(scrubSettleRunnable)
-        recordScrubEngineDiagnostic("FAST_SWIPE_FLING_START velocityPx=" + velocity + " landingMs=" + landingPosition)
-
+        
         val runner = object : Runnable {
             override fun run() {
                 if (generation != scrubFlingGeneration || scrubFlingScroller !== scroller) return
