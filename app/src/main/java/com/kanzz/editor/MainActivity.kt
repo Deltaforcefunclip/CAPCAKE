@@ -3720,6 +3720,12 @@ class MainActivity : AppCompatActivity() {
                     saveCurrentProject()
                     updateToolMenu()
                 }
+            },
+            onFlingPreview = { position ->
+                requestScrubSeek(position, forceFastSwipe = true)
+            },
+            onFlingSettled = { position ->
+                requestScrubSeek(position, forceExact = true)
             }
         )
 
@@ -5925,12 +5931,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Cache preview dan seek Media3 berjalan terpisah; seek hanya dikirim terjadwal. */
-    private fun requestScrubSeek(positionMs: Long) {
+    private fun requestScrubSeek(
+        positionMs: Long,
+        forceFastSwipe: Boolean = false,
+        forceExact: Boolean = false
+    ) {
         val target = positionMs.coerceIn(0L, projectDurationMs()); val now = SystemClock.elapsedRealtime()
         val previous = lastScrubInputPositionMs; val elapsed = (now - lastScrubInputElapsedMs).coerceAtLeast(1L); val delta = target - previous
         val pxPerSec = kotlin.math.abs(delta).toDouble() * timelineController.pixelsPerMs.toDouble() * 1000.0 / elapsed
         val speedDp = pxPerSec / resources.displayMetrics.density.coerceAtLeast(0.1f)
-        val mode = when { scrubGestureForcedPrecision -> ScrubMode.SETTLE_EXACT; speedDp > 650.0 -> ScrubMode.FAST_SWIPE; speedDp >= 140.0 -> ScrubMode.NORMAL_DRAG; else -> ScrubMode.SLOW_DRAG }
+        val mode = when {
+            forceExact || scrubGestureForcedPrecision -> ScrubMode.SETTLE_EXACT
+            forceFastSwipe || speedDp > 650.0 -> ScrubMode.FAST_SWIPE
+            speedDp >= 140.0 -> ScrubMode.NORMAL_DRAG
+            else -> ScrubMode.SLOW_DRAG
+        }
         val direction = when { delta > 0L -> 1; delta < 0L -> -1; else -> 0 }
         pendingScrubPositionMs = target
         if (!isTimelineScrubbing) beginTimelineScrubbing()
@@ -17736,7 +17751,9 @@ class TimelineView(
     private val onPreviewMoveClip: (String, Long) -> Unit,
     private val onMoveClip: (String, Long) -> Unit,
     private val onNavigateToPosition: (Long) -> Unit,
-    private val onTrimClip: (String, Long, Long) -> Unit
+    private val onTrimClip: (String, Long, Long) -> Unit,
+    private val onFlingPreview: (Long) -> Unit = onChange,
+    private val onFlingSettled: (Long) -> Unit = onChange
 ) : View(context) {
 
     private val density = resources.displayMetrics.density
@@ -17888,7 +17905,7 @@ class TimelineView(
                     ) {
                         // Kirim maksimal delapan waypoint; interval makin rapat
                         // mendekati landing. Frame UI tetap bergerak setiap VSYNC.
-                        onChange(controller.positionMs)
+                        onFlingPreview(controller.positionMs)
                         scrubFlingSampleIndex++
                         while (scrubFlingSampleIndex < scrubFlingSampleFractions.size &&
                             progress >= scrubFlingSampleFractions[scrubFlingSampleIndex]
@@ -17902,7 +17919,7 @@ class TimelineView(
                 scrubFlingScroller = null
                 controller.positionMs = centerTime()
                 // Satu target final wajib dikirim agar coordinator melakukan SETTLE_EXACT.
-                onChange(controller.positionMs)
+                onFlingSettled(controller.positionMs)
                 removeCallbacks(scrubSettleRunnable)
                 postDelayed(scrubSettleRunnable, 140L)
             }
