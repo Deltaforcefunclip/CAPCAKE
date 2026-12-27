@@ -140,6 +140,8 @@ class MainActivity : AppCompatActivity() {
     private var scrubRequestCoordinator: CupcakeScrubRequestCoordinator? = null
     private var activityIsResumed = false
     private val scrubEngineFeatureEnabled = true
+    // Native playback stays opt-in and OFF until video-only/A-V synchronization tests pass.
+    private val nativePlaybackPilotEnabled = false
     private var fontPickerOriginalFont: String? = null
     private var fontPickerClipId: String? = null
     private val textClipManager = TextClipManager()
@@ -790,6 +792,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         bridge.setFeatureEnabled(scrubEngineFeatureEnabled)
+        bridge.setPlaybackPilotEnabled(nativePlaybackPilotEnabled)
         bridge.setEditorVisible(true)
         bridge.setActivityResumed(activityIsResumed)
         bridge.setPlaybackActive(player.isPlaying)

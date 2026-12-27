@@ -39,6 +39,8 @@ internal class CupcakePreviewRendererLifecycleController {
     private var editorVisible = false
     private var activityResumed = false
     private var playbackActive = false
+    // Separate opt-in: scrub preview can be enabled while native playback remains disabled.
+    private var playbackPilotEnabled = false
     private var scrubGestureActive = false
     private var surfaceAvailable = false
     private var surfaceGeneration = 0L
@@ -83,6 +85,10 @@ internal class CupcakePreviewRendererLifecycleController {
     fun setPlaybackActive(active: Boolean) = change {
         playbackActive = active
         if (active) scrubGestureActive = false
+    }
+
+    fun setPlaybackPilotEnabled(enabled: Boolean) = change {
+        playbackPilotEnabled = enabled
     }
 
     fun setScrubGestureActive(active: Boolean) = change {
@@ -149,9 +155,9 @@ internal class CupcakePreviewRendererLifecycleController {
             featureEnabled &&
                 editorVisible &&
                 activityResumed &&
-                !playbackActive &&
-                scrubGestureActive &&
-                surfaceAvailable
+                surfaceAvailable &&
+                ((playbackActive && playbackPilotEnabled) ||
+                    (!playbackActive && scrubGestureActive))
 
         val effects = mutableListOf<Effect>()
 

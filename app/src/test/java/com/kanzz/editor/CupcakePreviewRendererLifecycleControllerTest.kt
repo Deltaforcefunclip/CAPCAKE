@@ -235,6 +235,56 @@ class CupcakePreviewRendererLifecycleControllerTest {
         )
     }
 
+    @Test
+    fun playbackPilotDisabledKeepsExistingPlaybackHandoffUnchanged() {
+        val controller = activeEngineController()
+        assertEquals(
+            listOf(
+                CupcakePreviewRendererLifecycleController.Effect.HIDE_SCRUB_ENGINE,
+                CupcakePreviewRendererLifecycleController.Effect.DETACH_ENGINE_SURFACE
+            ),
+            controller.setPlaybackActive(true)
+        )
+        assertEquals(
+            listOf(CupcakePreviewRendererLifecycleController.Effect.SHOW_EXOPLAYER),
+            controller.onEngineDetached()
+        )
+    }
+
+    @Test
+    fun playbackPilotCanKeepNativeSurfaceUntilFirstPlaybackFrame() {
+        val controller = CupcakePreviewRendererLifecycleController()
+        controller.setFeatureEnabled(true)
+        controller.setEditorVisible(true)
+        controller.setActivityResumed(true)
+        controller.onSurfaceAvailable()
+        controller.setPlaybackPilotEnabled(true)
+
+        assertEquals(
+            listOf(CupcakePreviewRendererLifecycleController.Effect.ATTACH_ENGINE_SURFACE),
+            controller.setPlaybackActive(true)
+        )
+        assertEquals(CupcakePreviewRendererLifecycleController.Renderer.EXOPLAYER,
+            controller.snapshot().renderer)
+        assertEquals(emptyList<CupcakePreviewRendererLifecycleController.Effect>(),
+            controller.onEngineAttached(true))
+        assertEquals(
+            listOf(
+                CupcakePreviewRendererLifecycleController.Effect.HIDE_EXOPLAYER,
+                CupcakePreviewRendererLifecycleController.Effect.SHOW_SCRUB_ENGINE
+            ),
+            controller.onEngineFrameReady()
+        )
+
+        assertEquals(
+            listOf(
+                CupcakePreviewRendererLifecycleController.Effect.HIDE_SCRUB_ENGINE,
+                CupcakePreviewRendererLifecycleController.Effect.DETACH_ENGINE_SURFACE
+            ),
+            controller.setActivityResumed(false)
+        )
+    }
+
     private fun readyForScrub(): CupcakePreviewRendererLifecycleController {
         val controller = CupcakePreviewRendererLifecycleController()
         controller.setFeatureEnabled(true)

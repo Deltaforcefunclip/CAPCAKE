@@ -219,3 +219,14 @@ PR #12 tetap Draft/Open dan belum di-merge. Aktivasi runtime di branch ini telah
 - Scheduler tidak membatalkan sesi native pada start pertama; pembatalan hanya dilakukan saat benar-benar mengganti sesi yang masih aktif.
 - Jika URI sudah dibuka oleh scrub/step sebelum scheduler dimulai, engine mengirim ulang metadata FPS/frame interval yang tersimpan agar cadence tetap sesuai sumber.
 - Metadata frame interval diterapkan secara tersinkron sebelum callback worker memulai cadence berikutnya, dan metadata dari URI lama diabaikan setelah batas klip.
+
+
+## Tahap 14 — lifecycle gate untuk pilot native playback
+
+- Lifecycle controller kini memiliki gate terpisah `playbackPilotEnabled`; gate scrub yang sudah aktif tidak diubah.
+- Saat gate playback OFF, perilaku lama tetap sama: playback ExoPlayer membuat renderer native scrub detach sebelum ExoPlayer ditampilkan.
+- Saat gate playback ON, controller dapat mempertahankan/attach Surface native selama playback; ExoPlayer tetap terlihat sampai native melaporkan frame pertama yang valid.
+- Pause Activity atau Surface hilang tetap memaksa detach native sebelum resource Surface dilepas.
+- MainActivity menetapkan `nativePlaybackPilotEnabled = false`. Jadi build ini hanya menguji fondasi lifecycle dan tidak mengubah jalur playback runtime.
+- Scheduler belum diaktifkan pada tombol Play. Sebelum gate diubah menjadi ON, tahap berikutnya harus menambahkan sinkronisasi PTS native terhadap posisi audio ExoPlayer, penanganan drift, dan fallback otomatis.
+- Tes JVM menambahkan verifikasi bahwa gate OFF mempertahankan handoff lama dan gate ON menunggu frame native pertama sebelum menyembunyikan ExoPlayer.

@@ -68,6 +68,11 @@ internal class CupcakePreviewRendererLifecycleBridge(
         execute(controller.setPlaybackActive(active))
     }
 
+    fun setPlaybackPilotEnabled(enabled: Boolean) = dispatch {
+        diagnostic("PLAYBACK_PILOT_ENABLED enabled=$enabled")
+        execute(controller.setPlaybackPilotEnabled(enabled))
+    }
+
     fun setScrubGestureActive(active: Boolean) = dispatch {
         execute(controller.setScrubGestureActive(active))
     }
