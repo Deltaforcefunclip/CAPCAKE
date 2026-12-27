@@ -2503,13 +2503,13 @@ class MainActivity : AppCompatActivity() {
                 return y > visibleHeight + dp(2)
             }
 
-            private fun applyPanDelta(deltaX: Float) {
+            private fun applyPanDelta(deltaX: Float, requestPreview: Boolean = true) {
                 if (deltaX == 0f) return
                 timelineController.offsetPx -= deltaX
                 timelineController.clampOffset()
                 val position = timelineController.xToTime(width / 2f)
                 timelineController.positionMs = position
-                requestTimelineScrub(position)
+                if (requestPreview) requestTimelineScrub(position)
                 timeline.postInvalidateOnAnimation()
                 audioTrackViews.values.forEach { it.postInvalidateOnAnimation() }
                 invalidateTextTrackViews()
@@ -2520,11 +2520,15 @@ class MainActivity : AppCompatActivity() {
                 val velocity = velocityX.coerceIn(-5000f, 5000f)
                 if (kotlin.math.abs(velocity) < 450f) return
 
-                // Jarak momentum dihitung dari kecepatan awal dengan perlambatan bertahap.
+                // Prediksi landing memakai momentum yang sama dengan animasi visual.
+                // Hanya 5 preview representatif dikirim ke native; target terakhir selalu landing.
                 val duration = (kotlin.math.abs(velocity) * 0.16f)
                     .toInt().coerceIn(220, 850)
                 val totalDistance = velocity * duration / 2000f
+                val previewFractions = floatArrayOf(0.16f, 0.36f, 0.60f, 0.82f, 1.0f)
+                var nextPreview = 0
                 var previousFraction = 0f
+                val direction = if (velocity >= 0f) 1 else -1
                 flingAnimator?.cancel()
                 flingAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                     this.duration = duration.toLong()
@@ -2533,11 +2537,28 @@ class MainActivity : AppCompatActivity() {
                         val fraction = animator.animatedValue as Float
                         val delta = totalDistance * (fraction - previousFraction)
                         previousFraction = fraction
-                        applyPanDelta(delta)
+                        applyPanDelta(delta, requestPreview = false)
+                        var crossedPreview = false
+                        while (nextPreview < previewFractions.size && fraction >= previewFractions[nextPreview]) {
+                            crossedPreview = true
+                            nextPreview++
+                        }
+                        if (crossedPreview) {
+                            requestTimelineScrub(
+                                timelineController.positionMs,
+                                ScrubMode.FAST_SWIPE,
+                                direction
+                            )
+                            recordScrubEngineDiagnostic("FAST_SWIPE_SAMPLE index=$nextPreview/${previewFractions.size} positionMs=${timelineController.positionMs} progress=$fraction")
+                        }
                     }
                     addListener(object : android.animation.AnimatorListenerAdapter() {
                         override fun onAnimationEnd(animation: android.animation.Animator) {
                             if (flingAnimator === this@apply) {
+                                // Pastikan landing target disubmit walau frame animasi terakhir melewati threshold.
+                                if (nextPreview < previewFractions.size) {
+                                    requestTimelineScrub(timelineController.positionMs, ScrubMode.FAST_SWIPE, direction)
+                                }
                                 handler.removeCallbacks(scrubFinishRunnable)
                                 handler.postDelayed(scrubFinishRunnable, 140L)
                                 flingAnimator = null
