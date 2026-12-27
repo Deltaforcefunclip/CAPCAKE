@@ -519,6 +519,29 @@ class NativeScrubEngine : CupcakeScrubEngine {
         }
     }
 
+    override fun playFrameInClip(
+        context: Context,
+        sourceKey: String,
+        uri: Uri,
+        fallbackSourceMs: Long,
+        onClipInfo: ((VideoClipInfo) -> Unit)?,
+        onWorkerComplete: ((FrameStepResult) -> Unit)?,
+        onResult: (FrameStepResult) -> Unit
+    ) {
+        // Direction 3 is the existing #450 combined playback present path.
+        // Its serial remains stable between frames; cancellation starts a new session.
+        stepFrameInClip(
+            context = context,
+            sourceKey = sourceKey,
+            uri = uri,
+            direction = 3,
+            fallbackSourceMs = fallbackSourceMs,
+            onClipInfo = onClipInfo,
+            onWorkerComplete = onWorkerComplete,
+            onResult = onResult
+        )
+    }
+
     fun getPresentationDiagnostics(onResult: (LongArray?) -> Unit) {
         worker.execute {
             val result = if (nativeHandle != 0L) {
@@ -542,7 +565,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
         cachedClipInfo = null
     }
 
-    fun cancelInFlightFrame() {
+    override fun cancelInFlightFrame() {
           cancelPendingScrub()
       }
 
