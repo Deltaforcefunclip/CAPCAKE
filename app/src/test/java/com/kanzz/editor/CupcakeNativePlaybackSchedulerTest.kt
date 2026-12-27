@@ -40,7 +40,8 @@ class CupcakeNativePlaybackSchedulerTest {
         private val dispatcher: FakeDispatcher = FakeDispatcher(),
         private val frameDeltaMs: Long = 40L,
         private val speed: Float = 1f,
-        private val boundaryMs: Long = Long.MAX_VALUE
+        private val boundaryMs: Long = Long.MAX_VALUE,
+        private val audioClock: (() -> Long?)? = null
     ) {
         data class Request(
             val positionMs: Long,
@@ -76,7 +77,8 @@ class CupcakeNativePlaybackSchedulerTest {
             cancelFrames = { cancelCount++ },
             dispatcher = dispatcher,
             onPosition = { position, _ -> positions += position },
-            onStopped = { reason, _ -> stopped += reason }
+            onStopped = { reason, _ -> stopped += reason },
+            audioClockPositionMs = audioClock
         )
 
         fun start(position: Long = 0L) = scheduler.start(position)
@@ -174,6 +176,36 @@ class CupcakeNativePlaybackSchedulerTest {
         h.advance(40L)
         assertEquals(2, h.requests.size)
         assertEquals(1_020L, h.requests.last().positionMs)
+    }
+
+
+    @Test
+    fun audioMasterReanchorsNativeSessionWhenDriftIsModerate() {
+        var audioPosition = 80L
+        val h = Harness(audioClock = { audioPosition })
+        h.start()
+        h.tick()
+        h.complete(0, 0L)
+        assertEquals(80L, h.scheduler.currentPositionMs())
+        assertEquals(1, h.cancelCount)
+        h.tick()
+        assertEquals(2, h.requests.size)
+        assertEquals(80L, h.requests[1].positionMs)
+    }
+
+    @Test
+    fun repeatedHardDriftFallsBackToExoPlayer() {
+        var audioPosition = 200L
+        val h = Harness(audioClock = { audioPosition })
+        h.start()
+        h.tick()
+        h.complete(0, 0L)
+        assertTrue(h.scheduler.isRunning())
+        h.tick()
+        audioPosition = 210L
+        h.complete(1, 0L)
+        assertFalse(h.scheduler.isRunning())
+        assertTrue(h.stopped.contains("AUDIO_VIDEO_DRIFT_LIMIT"))
     }
 
     @Test
