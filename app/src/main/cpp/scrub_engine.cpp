@@ -1350,10 +1350,13 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         // two frame intervals of the pointer target turns useful decode work
         // into a failed preview. Present the newest frame decoded in this
         // slice instead; SETTLE_EXACT remains responsible for the true landing.
+        // Fast-swipe waypoints are representative previews, not exact seeks.
+        // In reverse flicks the decoder may still be filling the preceding GOP;
+        // requiring a frame within one source-frame of the requested timestamp
+        // rejects useful decoded output and leaves the preview frozen until landing.
+        // Present the newest frame decoded in this bounded slice in either direction.
         ok = decodedFrames > 0 && requestStillCurrent &&
-            (reverseTarget
-                ? eng->renderCachedFrame(targetUs, false, &cachedRenderPts, true)
-                : eng->renderCachedFrame(pts, true, &cachedRenderPts));
+            eng->renderCachedFrame(pts, true, &cachedRenderPts);
         if (ok) {
             pts = cachedRenderPts;
             eng->lastPtsUs = cachedRenderPts;
