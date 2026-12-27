@@ -1279,10 +1279,14 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         decoderCursorUs >= 0 &&
         targetUs > decoderCursorUs + 250000;
 
+    // Sparse fast-swipe waypoints can be several seconds apart. Keep
+    // walking the current GOP across those samples so each bounded decode
+    // slice advances the cursor and contributes a representative preview.
+    // SETTLE_EXACT independently repositions to the landing GOP when needed.
     const bool forwardTargetJump =
         mode == MODE_FAST_SWIPE &&
         eng->scrubForwardSeekPending &&
-        targetUs > eng->scrubForwardSeekTargetUs + 1500000;
+        targetUs > eng->scrubForwardSeekTargetUs + 8000000;
     const bool forwardSeekProgressed =
         mode == MODE_FAST_SWIPE &&
         !eng->needsResync &&
