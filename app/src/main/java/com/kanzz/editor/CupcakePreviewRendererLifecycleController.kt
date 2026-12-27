@@ -1,7 +1,7 @@
 package com.kanzz.editor
 
 /**
- * Pure lifecycle state machine for the future preview renderer hand-off.
+ * Pure lifecycle state machine for native scrub-preview renderer handoff.
  *
  * Surface generations prevent a delayed attach/frame callback for a destroyed
  * TextureView surface from being mistaken for the replacement surface.
