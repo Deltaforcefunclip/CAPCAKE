@@ -68,7 +68,15 @@ internal class CupcakeScrubRequestCoordinator(
     }
 
     private val timeout = Runnable {
-        if (active != null) {
+        val request = active ?: return@Runnable
+        if (request.mode == ScrubMode.FAST_SWIPE) {
+            // Intermediate fling samples are opportunistic. A slow or superseded
+            // sample must never block the predicted landing frame or detach the
+            // native renderer. Clearing active lets the next sample/landing pump.
+            active = null
+            diagnostic("FAST_SWIPE_SAMPLE_TIMEOUT token=${request.token}; keep_native_session=true")
+            pump()
+        } else {
             fallback(fallbackPositionMs, "native_request_timeout")
         }
     }
@@ -268,7 +276,14 @@ internal class CupcakeScrubRequestCoordinator(
         )
         diagnostic("NATIVE_SUBMIT_RESULT token=${request.token} accepted=$accepted")
         if (!accepted && active?.token == request.token) {
-            fallback(request.positionMs, "native_request_rejected")
+            active = null
+            if (request.mode == ScrubMode.FAST_SWIPE) {
+                handler.removeCallbacks(timeout)
+                diagnostic("FAST_SWIPE_SAMPLE_REJECTED token=${request.token}; keep_native_session=true")
+                pump()
+            } else {
+                fallback(request.positionMs, "native_request_rejected")
+            }
         }
     }
 
@@ -291,6 +306,11 @@ internal class CupcakeScrubRequestCoordinator(
             if (pending != null) {
                 Log.d(TAG, "SUPERSEDED_RESULT token=${request.token} nextToken=${pending?.token}; continue with newest target")
                 pump()
+            } else if (request.mode == ScrubMode.FAST_SWIPE) {
+                // A fling preview is a disposable waypoint, not the final
+                // destination. Keep the last valid native frame and wait for
+                // the next waypoint or SETTLE_EXACT landing request.
+                diagnostic("FAST_SWIPE_SAMPLE_DROPPED token=${request.token} targetMs=${request.positionMs}; waiting_for_landing=true")
             } else {
                 fallback(fallbackPositionMs, "native_frame_failed")
             }
