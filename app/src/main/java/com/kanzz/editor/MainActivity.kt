@@ -2793,11 +2793,12 @@ class MainActivity : AppCompatActivity() {
                 if (kotlin.math.abs(velocity) < 450f) return
 
                 // Prediksi landing memakai momentum yang sama dengan animasi visual.
-                // Hanya 5 preview representatif dikirim ke native; target terakhir selalu landing.
+                // Empat preview representatif saja. Landing tidak boleh menjadi
+                // sampel FAST_SWIPE; kirim terpisah sebagai SETTLE_EXACT setelah animasi.
                 val duration = (kotlin.math.abs(velocity) * 0.16f)
                     .toInt().coerceIn(220, 850)
                 val totalDistance = velocity * duration / 2000f
-                val previewFractions = floatArrayOf(0.16f, 0.36f, 0.60f, 0.82f, 1.0f)
+                val previewFractions = floatArrayOf(0.18f, 0.42f, 0.68f, 0.88f)
                 var nextPreview = 0
                 var previousFraction = 0f
                 val direction = if (velocity >= 0f) 1 else -1
@@ -2827,12 +2828,14 @@ class MainActivity : AppCompatActivity() {
                     addListener(object : android.animation.AnimatorListenerAdapter() {
                         override fun onAnimationEnd(animation: android.animation.Animator) {
                             if (flingAnimator === this@apply) {
-                                // Pastikan landing target disubmit walau frame animasi terakhir melewati threshold.
-                                if (nextPreview < previewFractions.size) {
-                                    requestTimelineScrub(timelineController.positionMs, ScrubMode.FAST_SWIPE, direction)
-                                }
+                                // Landing akhir selalu menjadi request presisi tersendiri.
+                                // Jangan mengirim sampel FAST_SWIPE pada fraction 1.0.
                                 handler.removeCallbacks(scrubFinishRunnable)
-                                handler.postDelayed(scrubFinishRunnable, 140L)
+                                requestTimelineScrub(
+                                    timelineController.positionMs,
+                                    ScrubMode.SETTLE_EXACT,
+                                    direction
+                                )
                                 flingAnimator = null
                             }
                         }
