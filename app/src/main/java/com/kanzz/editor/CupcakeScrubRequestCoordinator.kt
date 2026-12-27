@@ -1,0 +1,386 @@
+package com.kanzz.editor
+
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
+import com.cupcake.scrubengine.ScrubMode
+import com.cupcake.scrubengine.ScrubFrameResult
+import com.cupcake.scrubengine.FrameStepResult
+
+/**
+ * Single owner for native preview requests.
+ *
+ * Requests are serialized at the app boundary and only the newest pending
+ * timeline target is retained. Gesture end is a quiet-period signal, not a
+ * cancellation: an in-flight native request is allowed to finish before the
+ * final ExoPlayer handoff. A timeout/failure still detaches native first.
+ */
+internal class CupcakeScrubRequestCoordinator(
+    private val adapter: CupcakeScrubEngineAdapter,
+    private val bridge: CupcakePreviewRendererLifecycleBridge,
+    private val onExoPlayerFallback: (Long) -> Unit,
+    private val handler: Handler = Handler(Looper.getMainLooper()),
+    private val requestTimeoutMs: Long = 1800L,
+    private val postFrameHandoffDelayMs: Long = 180L,
+    private val onDiagnostic: (String) -> Unit = {},
+    private val onNativeSessionSettled: (Long) -> Unit = {}
+) {
+    private data class Request(
+        val token: Long,
+        val positionMs: Long,
+        val mode: ScrubMode,
+        val direction: Int,
+        val clipId: String,
+        val sourceKey: String
+    )
+
+    private var generation = 0L
+    private var nextToken = 0L
+    private var active: Request? = null
+    private var pending: Request? = null
+    private var accepting = false
+    private var finishRequested = false
+    private var nativeFrameReady = false
+    private var fallbackStarted = false
+    private var sessionClipId: String? = null
+    private var sessionSourceKey: String? = null
+    private var fallbackPositionMs = 0L
+    private var pendingStepDirection = 0
+    private var pendingStepCallback: ((FrameStepResult) -> Unit)? = null
+    private var pendingStepFailureCallback: (() -> Unit)? = null
+
+    private fun diagnostic(message: String) {
+        Log.i(TAG, message)
+        runCatching { onDiagnostic(message) }
+    }
+
+    private val finishHandoff = Runnable {
+        if (finishRequested && nativeFrameReady && active == null && pending == null) {
+            // Gesture selesai bukan alasan untuk menyerahkan preview ke ExoPlayer.
+            // Native Surface tetap menampilkan frame terakhir sampai playback dimulai
+            // atau sesi scrub berikutnya mengambil alih.
+            finishRequested = false
+            accepting = false
+            handler.removeCallbacks(timeout)
+            diagnostic("NATIVE_SESSION_SETTLED generation=$generation positionMs=$fallbackPositionMs renderer=SCRUB_ENGINE")
+            runCatching { onNativeSessionSettled(fallbackPositionMs) }
+        }
+    }
+
+    private val timeout = Runnable {
+        val request = active ?: return@Runnable
+        if (request.mode == ScrubMode.FAST_SWIPE) {
+            // Intermediate fling samples are opportunistic. A slow or superseded
+            // sample must never block the predicted landing frame or detach the
+            // native renderer. Clearing active lets the next sample/landing pump.
+            active = null
+            diagnostic("FAST_SWIPE_SAMPLE_TIMEOUT token=${request.token}; keep_native_session=true")
+            pump()
+        } else {
+            fallback(fallbackPositionMs, "native_request_timeout")
+        }
+    }
+
+    fun begin() {
+        if (fallbackStarted) return
+        handler.removeCallbacks(finishHandoff)
+        generation++
+        sessionClipId = null
+        sessionSourceKey = null
+        accepting = true
+        finishRequested = false
+        nativeFrameReady = false
+        diagnostic("BEGIN generation=$generation")
+        bridge.setScrubGestureActive(true)
+    }
+
+    fun close() {
+        accepting = false
+        finishRequested = false
+        fallbackStarted = true
+        generation++
+        active = null
+        pending = null
+        handler.removeCallbacks(timeout)
+        handler.removeCallbacks(finishHandoff)
+        Log.i(TAG, "CLOSE generation=$generation")
+    }
+
+    fun request(positionMs: Long, mode: ScrubMode = ScrubMode.NORMAL_DRAG, direction: Int = 0) {
+        fallbackPositionMs = positionMs.coerceAtLeast(0L)
+        if (fallbackStarted) return
+        if (finishRequested) {
+            // Pointer movement resumed during the quiet-period handoff window.
+            // Reopen the same session instead of seeking ExoPlayer beside native.
+            finishRequested = false
+            accepting = true
+            handler.removeCallbacks(finishHandoff)
+            Log.i(TAG, "GESTURE_RESUMED generation=$generation positionMs=$fallbackPositionMs")
+        }
+        if (!accepting) {
+            onExoPlayerFallback(fallbackPositionMs)
+            return
+        }
+        val target = adapter.resolveTimelinePosition(positionMs)
+        if (target == null) {
+            fallback(positionMs, "unmapped_timeline_target")
+            return
+        }
+        if (sessionSourceKey == null) {
+            sessionClipId = target.clipId
+            sessionSourceKey = target.sourceKey
+        } else if (sessionSourceKey != target.sourceKey) {
+            // Match standalone Scrub Engine behavior: decoder continuity is
+            // keyed by media source, not by the editor's split-segment ID.
+            // Crossing a cut between segments backed by the same URI only
+            // changes the source timestamp; NativeScrubEngine already reuses
+            // its open decoder while sourceKey/URI remain unchanged.
+            fallback(positionMs, "source_uri_changed")
+            return
+        } else if (sessionClipId != target.clipId) {
+            diagnostic("SAME_SOURCE_SEGMENT_CONTINUITY from=" + sessionClipId + " to=" + target.clipId + " source=" + target.sourceKey.takeLast(24))
+            sessionClipId = target.clipId
+        }
+        val request = Request(
+            token = ++nextToken,
+            positionMs = positionMs,
+            mode = mode,
+            direction = direction.coerceIn(-1, 1),
+            clipId = target.clipId,
+            sourceKey = target.sourceKey
+        )
+        pending = request
+        diagnostic("REQUEST token=${request.token} generation=$generation timelineMs=$positionMs sourceMs=${target.sourcePositionMs} clip=${target.clipId}")
+        pump()
+    }
+
+    /**
+     * Native frame-step. If this is the first native interaction, first present
+     * the current position so the Surface is attached and valid, then step.
+     */
+    /**
+     * Gunakan nativeStepFrame (#450) secara langsung. Tidak perlu decode base
+     * frame tambahan; posisi awal diselaraskan dari source position ExoPlayer.
+     */
+    fun stepFrame(
+        positionMs: Long,
+        direction: Int,
+        onResult: (FrameStepResult) -> Unit,
+        onFailure: (() -> Unit)? = null
+    ) {
+        if (fallbackStarted) {
+            onFailure?.invoke()
+            return
+        }
+        fallbackPositionMs = positionMs.coerceAtLeast(0L)
+        pendingStepDirection = if (direction < 0) -1 else 1
+        pendingStepCallback = onResult
+        pendingStepFailureCallback = onFailure
+        if (!accepting) begin()
+        diagnostic("STEP_DIRECT_NATIVE positionMs=$fallbackPositionMs direction=$pendingStepDirection")
+        performNativeStep()
+    }
+
+    /** Playback mengambil alih Surface native; step berikutnya wajib membuat base frame baru. */
+    fun onPlaybackStarted() {
+        generation++
+        active = null
+        pending = null
+        accepting = false
+        finishRequested = false
+        nativeFrameReady = false
+        fallbackStarted = false
+        sessionClipId = null
+        sessionSourceKey = null
+        pendingStepDirection = 0
+        pendingStepCallback = null
+        pendingStepFailureCallback?.invoke()
+        pendingStepFailureCallback = null
+        handler.removeCallbacks(timeout)
+        handler.removeCallbacks(finishHandoff)
+        diagnostic("PLAYBACK_STARTED_RESET generation=$generation")
+    }
+
+    private fun performNativeStep() {
+        val direction = pendingStepDirection
+        if (direction == 0) return
+        pendingStepDirection = 0
+        val requestGeneration = generation
+        val surfaceGeneration = bridge.currentSurfaceGeneration()
+        diagnostic("NATIVE_STEP_SUBMIT generation=$requestGeneration direction=$direction positionMs=$fallbackPositionMs surfaceGeneration=$surfaceGeneration")
+        val accepted = adapter.stepFrame(
+            timelinePositionMs = fallbackPositionMs,
+            direction = direction,
+            onResult = { result ->
+                if (requestGeneration != generation || fallbackStarted) {
+                    diagnostic("NATIVE_STEP_STALE direction=$direction generation=$requestGeneration current=$generation")
+                    return@stepFrame
+                }
+                diagnostic("NATIVE_STEP_RESULT success=${result.success} direction=$direction ptsMs=${result.renderedPtsMs} decodeMs=${result.decodeMs} cacheHit=${result.cacheHit} cached=${result.cachedCount}")
+                if (!result.success) {
+                    pendingStepCallback = null
+                    fallback(fallbackPositionMs, "native_frame_step_failed")
+                    return@stepFrame
+                }
+                nativeFrameReady = true
+                accepting = false
+                finishRequested = false
+                bridge.onFrameRendered(surfaceGeneration, true)
+                pendingStepCallback?.invoke(result)
+                pendingStepCallback = null
+                pendingStepFailureCallback = null
+                diagnostic("NATIVE_STEP_FRAME_READY direction=$direction surfaceGeneration=$surfaceGeneration")
+            }
+        )
+        diagnostic("NATIVE_STEP_ACCEPTED accepted=$accepted direction=$direction")
+        if (!accepted) {
+            pendingStepCallback = null
+            fallback(fallbackPositionMs, "native_frame_step_rejected")
+        }
+    }
+    /**
+     * Called after the timeline has been quiet for its debounce interval.
+     * Do not invalidate an in-flight request: wait for the newest native frame,
+     * then keep that frame visible. ExoPlayer is only reactivated when playback
+     * starts or native preview genuinely fails.
+     */
+    fun finish(positionMs: Long) {
+        fallbackPositionMs = positionMs.coerceAtLeast(0L)
+        if (fallbackStarted) return
+        finishRequested = true
+        accepting = false
+        diagnostic("FINISH_WAIT generation=$generation positionMs=$fallbackPositionMs active=${active?.token} pending=${pending?.token} frameReady=$nativeFrameReady")
+        if (active != null || pending != null) {
+            pump()
+        } else if (nativeFrameReady) {
+            scheduleFinishHandoff()
+        } else {
+            fallback(fallbackPositionMs, "gesture_finished_without_native_frame")
+        }
+    }
+
+    fun cancel(positionMs: Long) {
+        fallback(positionMs, "gesture_cancelled")
+    }
+
+    private fun pump() {
+        if ((!accepting && !finishRequested) || fallbackStarted || active != null) return
+        val request = pending ?: return
+        pending = null
+        active = request
+        val requestGeneration = generation
+        val surfaceGeneration = bridge.currentSurfaceGeneration()
+        handler.removeCallbacks(timeout)
+        handler.postDelayed(timeout, requestTimeoutMs)
+
+        diagnostic("NATIVE_SUBMIT token=${request.token} generation=$requestGeneration mode=${request.mode} surfaceGeneration=$surfaceGeneration")
+        val accepted = adapter.scrub(
+            timelinePositionMs = request.positionMs,
+            mode = request.mode,
+            direction = request.direction,
+            onFrameRendered = { result ->
+                onNativeResult(requestGeneration, surfaceGeneration, request, result)
+            }
+        )
+        diagnostic("NATIVE_SUBMIT_RESULT token=${request.token} accepted=$accepted")
+        if (!accepted && active?.token == request.token) {
+            active = null
+            if (request.mode == ScrubMode.FAST_SWIPE) {
+                handler.removeCallbacks(timeout)
+                diagnostic("FAST_SWIPE_SAMPLE_REJECTED token=${request.token}; keep_native_session=true")
+                pump()
+            } else {
+                fallback(request.positionMs, "native_request_rejected")
+            }
+        }
+    }
+
+    private fun onNativeResult(
+        requestGeneration: Long,
+        surfaceGeneration: Long,
+        request: Request,
+        result: ScrubFrameResult
+    ) {
+        if (requestGeneration != generation || active?.token != request.token) {
+            Log.w(TAG, "STALE_RESULT token=${request.token} requestGeneration=$requestGeneration currentGeneration=$generation")
+            return
+        }
+        handler.removeCallbacks(timeout)
+        active = null
+        diagnostic("NATIVE_FRAME_RESULT token=${request.token} mode=${request.mode} success=${result.success} targetMs=${result.targetMs} renderedPtsMs=${result.renderedPtsMs} decodeMs=${result.decodeMs} surfaceGeneration=$surfaceGeneration pending=${pending?.token}")
+        if (!result.success) {
+            // A newer pointer target increments the native serial and may abort
+            // this decode intentionally. That is not a renderer failure.
+            if (pending != null) {
+                Log.d(TAG, "SUPERSEDED_RESULT token=${request.token} nextToken=${pending?.token}; continue with newest target")
+                pump()
+            } else if (request.mode == ScrubMode.FAST_SWIPE) {
+                // A fling preview is a disposable waypoint, not the final
+                // destination. Keep the last valid native frame and wait for
+                // the next waypoint or SETTLE_EXACT landing request.
+                diagnostic("FAST_SWIPE_SAMPLE_DROPPED token=${request.token} targetMs=${request.positionMs}; waiting_for_landing=true")
+            } else {
+                fallback(fallbackPositionMs, "native_frame_failed")
+            }
+            return
+        }
+
+        // Fast-swipe samples are intentionally sparse representative previews.
+        // Show a successful waypoint while the next FAST_SWIPE request is queued;
+        // otherwise the renderer stays hidden until SETTLE_EXACT and the flick
+        // looks like a frozen playhead followed by one final frame.
+        // Never show an older waypoint once the exact landing request is pending.
+        val hasNewerFastSample = request.mode == ScrubMode.FAST_SWIPE &&
+            pending?.mode == ScrubMode.FAST_SWIPE
+        if (pending == null || hasNewerFastSample) {
+            nativeFrameReady = true
+            bridge.onFrameRendered(surfaceGeneration, true)
+            if (hasNewerFastSample) {
+                diagnostic("FAST_SWIPE_PREVIEW_PRESENTED token=${request.token} next=${pending?.token} ptsMs=${result.renderedPtsMs}")
+            } else {
+                diagnostic("NATIVE_FRAME_READY token=${request.token} surfaceGeneration=$surfaceGeneration")
+            }
+            if (pending == null) {
+                if (pendingStepDirection != 0) {
+                    performNativeStep()
+                    return
+                }
+                if (finishRequested) scheduleFinishHandoff()
+            }
+        }
+        pump()
+    }
+
+    private fun scheduleFinishHandoff() {
+        handler.removeCallbacks(finishHandoff)
+        handler.postDelayed(finishHandoff, postFrameHandoffDelayMs)
+    }
+
+    private fun fallback(positionMs: Long, reason: String) {
+        fallbackPositionMs = positionMs.coerceAtLeast(0L)
+        if (fallbackStarted) return
+        fallbackStarted = true
+        accepting = false
+        finishRequested = false
+        generation++
+        pending = null
+        active = null
+        pendingStepDirection = 0
+        pendingStepCallback = null
+        pendingStepFailureCallback?.invoke()
+        pendingStepFailureCallback = null
+        handler.removeCallbacks(timeout)
+        handler.removeCallbacks(finishHandoff)
+        diagnostic("FALLBACK reason=$reason positionMs=$fallbackPositionMs generation=$generation")
+        bridge.fallbackToExoPlayer {
+            onExoPlayerFallback(fallbackPositionMs)
+            fallbackStarted = false
+            nativeFrameReady = false
+            diagnostic("EXOPLAYER_HANDOFF_COMPLETE positionMs=$fallbackPositionMs")
+        }
+    }
+
+    private companion object {
+        const val TAG = "CAPCAKE_SCRUB_COORDINATOR"
+    }
+}

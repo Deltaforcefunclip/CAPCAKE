@@ -16,6 +16,7 @@ android {
 
         // Keep the original ARM64-only packaging used by build #2032.
         ndk { abiFilters += "arm64-v8a" }
+        externalNativeBuild { cmake { cppFlags += listOf("-std=c++17") } }
     }
 
 
@@ -48,6 +49,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
+    externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt"); version = "3.22.1" } }
 }
 
 dependencies {

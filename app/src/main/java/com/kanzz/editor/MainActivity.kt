@@ -36,6 +36,8 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.SonicAudioProcessor
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.audio.ChannelMixingMatrix
+import com.cupcake.scrubengine.ScrubMode
+
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.OverlaySettings
@@ -150,6 +152,13 @@ class MainActivity : AppCompatActivity() {
     private var dedicatedScrubProxyUri: String? = null
     private var dedicatedScrubVisualPipelineSignature: String? = null
     private lateinit var playerView: PlayerView
+    private var scrubEngineTextureHost: CupcakeScrubEngineTextureHost? = null
+    private var scrubEngineAdapter: CupcakeScrubEngineAdapter? = null
+    private var scrubRendererBridge: CupcakePreviewRendererLifecycleBridge? = null
+    private var scrubRequestCoordinator: CupcakeScrubRequestCoordinator? = null
+    private var activityIsResumed = false
+    private var nativePreviewRetained = false
+    private var keepNativePreviewUntilExoFirstFrame = false
     // Preview gambar timeline memakai ImageView mandiri, bukan ImageRenderer Media3.
     private var mainStillImageView: ImageView? = null
     // Frame cache khusus scrubbing; terpisah dari thumbnail timeline dan still-image cache.
@@ -595,6 +604,90 @@ class MainActivity : AppCompatActivity() {
         Log.d("CAPCAKE_RENDER", line)
     }
 
+    private fun recordScrubEngineDiagnostic(message: String) { recordPlaybackDiagnostic("SCRUB_ENGINE $message") }
+
+    private fun installScrubEngineLifecycleBridge(previewFrame: FrameLayout) {
+        releaseScrubEngineLifecycleBridge()
+        val host = CupcakeScrubEngineTextureHost(this).apply { visibility = View.VISIBLE; alpha = 0f; isClickable = false; isFocusable = false }
+        val contentFrame = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame)
+        if (contentFrame != null) {
+            val listener = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> syncScrubEngineHostGeometry() }
+            contentFrame.addOnLayoutChangeListener(listener); playerView.addOnLayoutChangeListener(listener); previewFrame.addOnLayoutChangeListener(listener)
+        }
+        val adapter = CupcakeScrubEngineAdapter(this, videoClipManager)
+        val bridge = CupcakePreviewRendererLifecycleBridge(host = host, adapter = adapter,
+            visibility = object : CupcakePreviewRendererLifecycleBridge.RendererVisibility {
+                override fun showExoPlayer() { playerView.visibility = View.VISIBLE; recordScrubEngineDiagnostic("EXOPLAYER_VISIBLE") }
+                override fun hideExoPlayer() { playerView.visibility = View.INVISIBLE; recordScrubEngineDiagnostic("EXOPLAYER_HIDDEN") }
+                override fun showScrubEngine() { host.visibility = View.VISIBLE; host.alpha = 1f; recordScrubEngineDiagnostic("NATIVE_RENDERER_VISIBLE") }
+                override fun hideScrubEngine() {
+                    host.visibility = View.VISIBLE
+                    host.alpha = if (keepNativePreviewUntilExoFirstFrame) 1f else 0f
+                    recordScrubEngineDiagnostic(if (keepNativePreviewUntilExoFirstFrame) "NATIVE_RENDERER_RETAINED_FOR_EXO_FIRST_FRAME" else "NATIVE_RENDERER_HIDDEN")
+                }
+            },
+            onDiagnostic = { recordScrubEngineDiagnostic("BRIDGE $it") })
+        previewFrame.addView(host, 1, FrameLayout.LayoutParams(-1, -1))
+        scrubEngineTextureHost = host; scrubEngineAdapter = adapter; scrubRendererBridge = bridge
+        scrubRequestCoordinator = CupcakeScrubRequestCoordinator(adapter = adapter, bridge = bridge,
+            onExoPlayerFallback = { positionMs ->
+                nativePreviewRetained = false; player.setSeekParameters(SeekParameters.EXACT); seekTimelinePosition(positionMs)
+                handler.postDelayed({ isTimelineScrubbing = false; updateTime() }, 150L)
+            },
+            onDiagnostic = { recordScrubEngineDiagnostic(it) },
+            onNativeSessionSettled = { positionMs ->
+                pendingScrubPositionMs = positionMs; timelineController.positionMs = positionMs
+                isTimelineScrubbing = false; nativePreviewRetained = true
+                recordScrubEngineDiagnostic("NATIVE_PREVIEW_RETAINED positionMs=$positionMs")
+                updateTime(); if (::timeline.isInitialized) timeline.postInvalidateOnAnimation()
+            })
+        bridge.setFeatureEnabled(true); bridge.setEditorVisible(true); bridge.setActivityResumed(activityIsResumed); bridge.setPlaybackActive(player.isPlaying)
+        host.post { syncScrubEngineHostGeometry() }
+        recordScrubEngineDiagnostic("NATIVE_RENDERER_ENABLED renderer=EXOPLAYER_UNTIL_FIRST_NATIVE_FRAME")
+    }
+
+    private fun syncScrubEngineHostGeometry() {
+        val host = scrubEngineTextureHost ?: return
+        if (!::playerView.isInitialized || !::previewFrameContainer.isInitialized) return
+        val content = playerView.findViewById<View>(androidx.media3.ui.R.id.exo_content_frame) ?: return
+        if (content.width <= 0 || content.height <= 0) return
+        var left = 0; var top = 0; var node: View = content
+        while (node !== previewFrameContainer) { val parent = node.parent as? View ?: return; left += node.left - parent.scrollX; top += node.top - parent.scrollY; node = parent }
+        val lp = host.layoutParams as? FrameLayout.LayoutParams
+        if (lp == null || lp.width != content.width || lp.height != content.height || lp.leftMargin != left || lp.topMargin != top) {
+            host.layoutParams = FrameLayout.LayoutParams(content.width, content.height).apply { gravity = Gravity.TOP or Gravity.LEFT; leftMargin = left; topMargin = top }
+        }
+        host.pivotX = content.pivotX; host.pivotY = content.pivotY; host.scaleX = content.scaleX; host.scaleY = content.scaleY
+        host.rotation = content.rotation; host.translationX = content.translationX; host.translationY = content.translationY
+    }
+
+    private fun releaseScrubEngineLifecycleBridge() {
+        val bridge = scrubRendererBridge; val adapter = scrubEngineAdapter
+        scrubRequestCoordinator?.close(); scrubRequestCoordinator = null; scrubRendererBridge = null; scrubEngineTextureHost = null; scrubEngineAdapter = null
+        nativePreviewRetained = false; keepNativePreviewUntilExoFirstFrame = false
+        if (bridge != null && adapter != null) { bridge.setEditorVisible(false); bridge.close { adapter.release() } } else adapter?.release()
+    }
+
+    private fun requestNativeFrameStep(direction: Int, onComplete: ((Boolean, Long) -> Unit)? = null) {
+        val adapter = scrubEngineAdapter; val coordinator = scrubRequestCoordinator
+        if (adapter == null || coordinator == null) { onComplete?.invoke(false, 17L); return }
+        if (player.isPlaying) player.pause()
+        val position = if (nativePreviewRetained) pendingScrubPositionMs else currentTimelinePosition()
+        val sourcePosition = adapter.resolveTimelinePosition(position)?.sourcePositionMs
+        coordinator.stepFrame(positionMs = position, direction = direction,
+            onResult = { result ->
+                if (!result.success || result.renderedPtsMs < 0L) { onComplete?.invoke(false, 17L); return@stepFrame }
+                val frameMs = sourcePosition?.let { kotlin.math.abs(result.renderedPtsMs - it).coerceAtLeast(1L) } ?: 17L
+                val stepped = adapter.timelinePositionForSource(position, result.renderedPtsMs) ?: position
+                pendingScrubPositionMs = stepped; timelineController.positionMs = stepped
+                nativePreviewRetained = true; isTimelineScrubbing = false
+                recordScrubEngineDiagnostic("NATIVE_STEP_TIMELINE positionMs=$stepped ptsMs=${result.renderedPtsMs} direction=$direction")
+                if (::timeline.isInitialized) timeline.postInvalidateOnAnimation()
+                if (::timeLabel.isInitialized) updateTime()
+                onComplete?.invoke(true, frameMs)
+            }, onFailure = { onComplete?.invoke(false, 17L) })
+    }
+
     private fun diagnosticClipLabel(index: Int): String {
         val group = playbackGroups.getOrNull(index)
         val clip = group?.clips?.firstOrNull() ?: return "item#$index"
@@ -672,6 +765,11 @@ class MainActivity : AppCompatActivity() {
             output: Any,
             renderTimeMs: Long
         ) {
+            if (keepNativePreviewUntilExoFirstFrame) {
+                keepNativePreviewUntilExoFirstFrame = false; nativePreviewRetained = false
+                scrubEngineTextureHost?.alpha = 0f; playerView.visibility = View.VISIBLE
+                recordScrubEngineDiagnostic("EXO_FIRST_FRAME_REVEALED renderTimeMs=$renderTimeMs")
+            }
             val index = eventTime.windowIndex
             val transitionDelay = if (index == lastTransitionItemIndex && lastTransitionElapsedMs > 0L) {
                 (SystemClock.elapsedRealtime() - lastTransitionElapsedMs).toString() + "ms after transition"
@@ -1342,127 +1440,10 @@ class MainActivity : AppCompatActivity() {
 
     private val scrubFinishRunnable: Runnable = Runnable {
         if (isTimelineScrubbing) {
-            // Finalisasi mengambil alih antrean seek secara atomik pada main handler.
-            // Hover runnable yang belum sempat dispatch dibatalkan; jika seek sudah
-            // benar-benar in-flight, blok finalisasi di bawah akan memakai ulang slot itu.
-            handler.removeCallbacks(scrubExactHoverRunnable)
-            scrubFinishing = true
-            val hadQueuedScrubSeek = scrubSeekScheduled
-            handler.removeCallbacks(scrubSeekRunnable)
-            scrubSeekScheduled = false
-
-            val finalTarget = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
-            scrubFinalTargetMs = finalTarget
-            scrubFinalFrameConfirmed = false
-            scrubFinalSeekRetryCount = 0
-            if (hadQueuedScrubSeek && !scrubSeekInFlight) {
-                recordPlaybackDiagnostic(
-                    "SCRUB_FINAL_CANCEL_PENDING_SEEK target=${finalTarget}ms " +
-                        "reason=finalization-takes-ownership"
-                )
-            }
-            // Final seek presisi tetap dikirim melalui main ExoPlayer.
-            timelineController.setPosition(finalTarget)
-            timeline.invalidate()
-            player.setSeekParameters(SeekParameters.EXACT)
-            // Dalam mode normal, pertahankan Media3 Scrubbing Mode saat jeda.
-            // Toggle OFF/ON setiap gesture dapat memicu setup ulang jalur decoder
-            // sehingga awal scrubbing berikutnya terasa lambat. Mode dimatikan
-            // ketika playback benar-benar dimulai atau navigasi non-scrub dilakukan.
-            recordPlaybackDiagnostic("SCRUB_SINGLE_PLAYER_FINAL target=${finalTarget}ms")
-
-            handler.removeCallbacks(scrubSeekRunnable)
-            scrubSeekScheduled = false
-            handler.removeCallbacks(scrubSettleRunnable)
-
-            // Final seek menggantikan target gesture terakhir setelah antrean lama dibatalkan.
-            var waitingForFinalProxyFrame = false
-            if (dedicatedScrubProxyActive) {
-                handler.removeCallbacks(scrubSeekWatchdogRunnable)
-                scrubSeekInFlight = false
-                val finalClip = videoClipManager.clips.firstOrNull {
-                    finalTarget >= it.timelineStartMs &&
-                        finalTarget < it.timelineEndMs && !it.isImage
-                }
-                dedicatedScrubExpectedFramePositionMs = finalClip?.let {
-                    scrubProxyChunkLocalPositionMs(it, finalTarget)
-                } ?: -1L
-                if (finalClip != null) {
-                    scrubSeekInFlight = true
-                    scrubSeekRequestSerial++
-                    handler.postDelayed(scrubSeekWatchdogRunnable, 1400L)
-                    waitingForFinalProxyFrame = seekDedicatedScrubProxy(finalTarget, exact = true)
-                    if (!waitingForFinalProxyFrame) {
-                        scrubSeekInFlight = false
-                        handler.removeCallbacks(scrubSeekWatchdogRunnable)
-                    } else {
-                        recordPlaybackDiagnostic("SCRUB_PROXY_FINAL_SEEK target=${finalTarget}ms")
-                    }
-                }
-            } else {
-                val finalClip = videoClipManager.clips.firstOrNull {
-                    finalTarget >= it.timelineStartMs &&
-                        finalTarget < it.timelineEndMs && !it.isImage
-                }
-                normalScrubExpectedFramePositionMs = if (finalClip != null) {
-                    expectedMainPlayerFramePositionMs(finalTarget)
-                } else -1L
-
-                // Jika seek terakhir sudah menuju posisi final yang sama, gunakan
-                // frame yang sedang diproses. Mengirim seek identik lagi dapat
-                // membongkar dan menginisialisasi ulang decoder MediaTek.
-                val finalSeekAlreadyInFlight =
-                    finalClip != null &&
-                        normalScrubExpectedFramePositionMs >= 0L &&
-                        scrubSeekInFlight &&
-                        lastScrubDispatchedTargetMs == finalTarget
-
-                val finalFrameAlreadyReady =
-                    finalClip != null && !finalSeekAlreadyInFlight &&
-                        normalScrubFrameAlreadyMatches(finalTarget)
-
-                if (finalFrameAlreadyReady) {
-                    waitingForFinalProxyFrame = false
-                    scrubFinalFrameConfirmed = true
-                    scrubSeekInFlight = false
-                    handler.removeCallbacks(scrubSeekWatchdogRunnable)
-                    recordPlaybackDiagnostic(
-                        "SCRUB_NORMAL_FINAL_REUSE_RENDERED_FRAME target=${finalTarget}ms " +
-                            "frame=${lastScrubRenderedFramePositionMs}ms"
-                    )
-                } else if (finalSeekAlreadyInFlight) {
-                    recordPlaybackDiagnostic(
-                        "SCRUB_NORMAL_FINAL_REUSE_INFLIGHT target=${finalTarget}ms " +
-                            "serial=${scrubSeekRequestSerial} expectedPts=${normalScrubExpectedFramePositionMs}ms"
-                    )
-                    // Biarkan callback frame atau watchdog yang sudah terpasang
-                    // menyelesaikan sesi final; jangan kirim seek duplikat.
-                    waitingForFinalProxyFrame = true
-                } else {
-                    handler.removeCallbacks(scrubSeekWatchdogRunnable)
-                    scrubSeekInFlight = false
-                    if (finalClip != null && normalScrubExpectedFramePositionMs >= 0L) {
-                        scrubSeekInFlight = true
-                        scrubSeekRequestSerial++
-                        handler.postDelayed(scrubSeekWatchdogRunnable, 700L)
-                        lastScrubDispatchedTargetMs = finalTarget
-                        seekTimelinePosition(finalTarget)
-                        recordPlaybackDiagnostic(
-                            "SCRUB_NORMAL_FINAL_SEEK target=${finalTarget}ms " +
-                                "expectedPts=${normalScrubExpectedFramePositionMs}ms"
-                        )
-                        waitingForFinalProxyFrame = true
-                    }
-                }
-                if (finalClip == null || normalScrubExpectedFramePositionMs < 0L) {
-                    scrubFinalFrameConfirmed = true
-                }
-            }
-
-            if (!waitingForFinalProxyFrame) {
-                scrubSettleStartedAtMs = SystemClock.elapsedRealtime()
-                handler.postDelayed(scrubSettleRunnable, 150L)
-            }
+            val target = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+            val coordinator = scrubRequestCoordinator
+            if (coordinator != null) { coordinator.request(target, ScrubMode.SETTLE_EXACT, 0); coordinator.finish(target) }
+            else { seekTimelinePosition(target); isTimelineScrubbing = false; updateTime() }
         }
     }
 
@@ -2317,6 +2298,7 @@ class MainActivity : AppCompatActivity() {
      * File proxy dan cache di disk sengaja tidak disentuh.
      */
     private fun resetScrubSessionForProjectSwitch(reason: String) {
+        releaseScrubEngineLifecycleBridge()
         handler.removeCallbacks(scrubSeekRunnable)
         handler.removeCallbacks(scrubFinishRunnable)
         handler.removeCallbacks(scrubSettleRunnable)
@@ -3069,6 +3051,7 @@ class MainActivity : AppCompatActivity() {
             playerView,
             FrameLayout.LayoutParams(-1, -1)
         )
+        installScrubEngineLifecycleBridge(previewFrame)
         // Cache frame scrubbing berada di atas video, tetapi di bawah still image/GL/editor overlay.
         scrubPreviewImageView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
@@ -3610,6 +3593,16 @@ class MainActivity : AppCompatActivity() {
                 updateTime()
             } else if (isLayerTailPlaying) {
                 pauseLayerTailPlayback()
+            } else if (nativePreviewRetained || isTimelineScrubbing) {
+                val resumeAt = pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
+                keepNativePreviewUntilExoFirstFrame = true
+                val resumePlayback = {
+                    nativePreviewRetained = false; isTimelineScrubbing = false
+                    player.setSeekParameters(SeekParameters.EXACT)
+                    recordPlaybackDiagnostic("SCRUB_PLAY_HANDOFF_REQUEST positionMs=$resumeAt")
+                    seekTimelinePosition(resumeAt); player.play()
+                }
+                scrubRendererBridge?.fallbackToExoPlayer { resumePlayback() } ?: resumePlayback()
             } else {
                 // Prioritaskan playback normal: hentikan transcoding latar belakang
                 // sebelum decoder utama mulai memutar video.
@@ -4570,6 +4563,8 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
+                scrubRendererBridge?.setPlaybackActive(isPlaying)
+                if (isPlaying) { scrubRequestCoordinator?.onPlaybackStarted(); nativePreviewRetained = false; keepNativePreviewUntilExoFirstFrame = false }
                 updatePlayButton()
                 if (isPlaying) {
                     handler.removeCallbacks(frameStepPrewarmRunnable)
@@ -5292,128 +5287,41 @@ class MainActivity : AppCompatActivity() {
      * berulang; semua callback dibatalkan saat jari dilepas atau sentuhan dibatalkan.
      */
     private fun bindMinuteFrameStepButton(button: View, direction: Int) {
-        var holding = false
-        val longPressStart = Runnable {
-            holding = true
-            // Ambil posisi timeline terbaru yang dipetakan dari ExoPlayer sebelum
-            // decoder frame-step mengambil alih preview.
-            frameStepPositionMs = runCatching { currentTimelinePosition() }
-                .getOrDefault(timelineController.positionMs)
-                .coerceIn(0L, projectDurationMs())
-            frameStepLastPresentedAtMs = 0L
-            frameStepNextPresentationAtMs = 0L
-            frameStepPendingPresentations = 0
-            frameStepDecodeInFlight = false
-            frameStepLastRequestedPositionMs = -1L
-
-            // Batalkan seluruh pekerjaan async scrub sebelumnya sebelum sesi baru.
+        var holding = false; var inFlight = false; var session = 0
+        lateinit var repeat: Runnable
+        val timeout = Runnable { if (inFlight) { inFlight = false; holding = false; recordScrubEngineDiagnostic("STEP_HOLD_STOP direction=$direction reason=request_timeout") } }
+        fun requestNext() {
+            if (!holding || inFlight) return
+            inFlight = true; val requestSession = session; val started = SystemClock.elapsedRealtime()
+            handler.removeCallbacks(timeout); handler.postDelayed(timeout, 1800L)
+            requestNativeFrameStep(direction) { success, frameDuration ->
+                if (requestSession != session) return@requestNativeFrameStep
+                handler.removeCallbacks(timeout); inFlight = false
+                if (!holding) return@requestNativeFrameStep
+                if (!success) { holding = false; recordScrubEngineDiagnostic("STEP_HOLD_STOP direction=$direction reason=native_step_failed"); return@requestNativeFrameStep }
+                val period = (frameDuration * 2L).coerceIn(16L, 500L)
+                handler.postDelayed(repeat, (period - (SystemClock.elapsedRealtime() - started)).coerceAtLeast(0L))
+            }
+        }
+        repeat = Runnable { requestNext() }
+        val longPress = Runnable {
+            holding = true; session++; inFlight = false
             if (::timeline.isInitialized) timeline.cancelScrubMotionForFrameStep()
-            handler.removeCallbacks(scrubFinishRunnable)
-            handler.removeCallbacks(scrubSeekRunnable)
-            handler.removeCallbacks(scrubSettleRunnable)
-            handler.removeCallbacks(scrubSeekWatchdogRunnable)
-            handler.removeCallbacks(scrubExactHoverRunnable)
-            handler.removeCallbacks(scrubResumeRunnable)
-            scrubPreviewRequestId++
-            scrubSeekRequestSerial++
-            scrubSeekScheduled = false
-            scrubSeekInFlight = false
-            scrubFinishing = false
-            isTimelineScrubbing = false
-            frameStepPreviewActive = false
-            // Keep both directional decoders warm across direction changes.
-            // Split the previous 160 MiB cache budget between them so retaining
-            // both readers does not double the frame-cache memory ceiling.
-            val cacheBudgetPerDirection = 80 * 1024 * 1024
-            val inactiveReader = if (direction < 0) frameStepReader else reverseFrameStepReader
-            inactiveReader?.cancelPending()
-            inactiveReader?.resetForNewSession()
-
-            val activeReader = if (direction < 0) {
-                reverseFrameStepReader = reverseFrameStepReader
-                    ?: FrameStepReader(this, cacheBytes = cacheBudgetPerDirection, diagnostic = { message -> recordPlaybackDiagnostic(message) })
-                reverseFrameStepReader
-            } else {
-                frameStepReader = frameStepReader
-                    ?: FrameStepReader(this, cacheBytes = cacheBudgetPerDirection, diagnostic = { message -> recordPlaybackDiagnostic(message) })
-                frameStepReader
-            }
-            activeReader?.cancelPending()
-            activeReader?.resetForNewSession()
-            pauseAutomaticScrubProxy("frame-step-hold")
-            player.pause()
-            frameStepPreviewActive = true
-            frameStepSessionId++
-            frameStepDirection = direction
-            // Start each hold with a clean presentation clock. The same cadence
-            // limiter is used for forward and reverse; the first frame is immediate.
-            frameStepLastPresentedAtMs = 0L
-            if (dedicatedScrubProxyActive) stopDedicatedScrubProxy()
-            scrubPreviewImageView?.apply {
-                setImageDrawable(null)
-                visibility = View.GONE
-            }
-            val sessionId = frameStepSessionId
-            recordPlaybackDiagnostic(
-                "FRAME_STEP_HOLD_START direction=$direction position=${frameStepPositionMs}ms " +
-                    "mode=FRAME_READY_DRIVEN"
-            )
-            advanceFrameStep(sessionId, direction)
+            handler.removeCallbacks(scrubFinishRunnable); if (player.isPlaying) player.pause()
+            recordScrubEngineDiagnostic("STEP_HOLD_START direction=$direction pacing=SOURCE_HALF_SPEED"); requestNext()
         }
         button.setOnTouchListener { view, event ->
             when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    holding = false
-                    handler.removeCallbacks(longPressStart)
-                    handler.postDelayed(longPressStart, 350L)
-                    true
-                }
+                MotionEvent.ACTION_DOWN -> { holding = false; inFlight = false; handler.removeCallbacks(longPress); handler.postDelayed(longPress, 350L); true }
                 MotionEvent.ACTION_UP -> {
-                    handler.removeCallbacks(longPressStart)
-                    if (holding) {
-                        holding = false
-                        frameStepPreviewActive = false
-                        frameStepSessionId++
-                        frameStepReader?.cancelPending()
-                        reverseFrameStepReader?.cancelPending()
-                        scrubPreviewRequestId++
-                        recordPlaybackDiagnostic("FRAME_STEP_HOLD_END direction=$direction")
-                        val finalPosition = frameStepPositionMs.coerceIn(0L, projectDurationMs())
-                        frameStepAwaitingMainFrame = true
-                        pendingScrubPositionMs = finalPosition
-                        timelineController.setPosition(finalPosition)
-                        timeline.invalidate()
-                        stopDedicatedScrubProxy()
-                        player.setSeekParameters(SeekParameters.EXACT)
-                        seekTimelinePosition(finalPosition)
-                        scheduleAutomaticScrubProxyResume("frame-step-release")
-                    } else {
-                        // Tap pendek tetap menjalankan aksi lama: lompat satu menit.
-                        view.performClick()
-                    }
+                    handler.removeCallbacks(longPress)
+                    if (holding) { holding = false; session++; handler.removeCallbacks(repeat); handler.removeCallbacks(timeout); recordScrubEngineDiagnostic("STEP_HOLD_STOP direction=$direction positionMs=$pendingScrubPositionMs"); updateTime() }
+                    else view.performClick()
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
-                    val wasHolding = holding
-                    holding = false
-                    handler.removeCallbacks(longPressStart)
-                    if (wasHolding) {
-                        frameStepPreviewActive = false
-                        frameStepSessionId++
-                        frameStepReader?.cancelPending()
-                        reverseFrameStepReader?.cancelPending()
-                        scrubPreviewRequestId++
-                        val finalPosition = frameStepPositionMs.coerceIn(0L, projectDurationMs())
-                        frameStepAwaitingMainFrame = true
-                        pendingScrubPositionMs = finalPosition
-                        timelineController.setPosition(finalPosition)
-                        timeline.invalidate()
-                        stopDedicatedScrubProxy()
-                        player.setSeekParameters(SeekParameters.EXACT)
-                        seekTimelinePosition(finalPosition)
-                        recordPlaybackDiagnostic("FRAME_STEP_HOLD_CANCEL direction=$direction")
-                        scheduleAutomaticScrubProxyResume("frame-step-cancel")
-                    }
+                    handler.removeCallbacks(longPress)
+                    if (holding) { holding = false; session++; handler.removeCallbacks(repeat); handler.removeCallbacks(timeout); recordScrubEngineDiagnostic("STEP_HOLD_CANCEL direction=$direction") }
                     true
                 }
                 else -> true
@@ -5428,11 +5336,7 @@ class MainActivity : AppCompatActivity() {
      * can be served from YUV cache instead of opening/seeking on button press.
      */
     private fun scheduleFrameStepPrewarm(reason: String) {
-        frameStepPrewarmSerial++
-        handler.removeCallbacks(frameStepPrewarmRunnable)
-        if (!::player.isInitialized || isDestroyed || isFinishing) return
-        handler.postDelayed(frameStepPrewarmRunnable, 220L)
-        recordPlaybackDiagnostic("FRAME_STEP_PREWARM_SCHEDULED reason=$reason delayMs=220")
+        recordScrubEngineDiagnostic("FRAME_STEP_PREWARM_NATIVE_ENGINE reason=$reason")
     }
 
     private fun prewarmFrameStepAtPlayhead(serial: Long) {
@@ -5785,6 +5689,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Posisi player dalam timeline hasil edit, bukan posisi file sumber. */
     private fun currentTimelinePosition(): Long {
+        if (nativePreviewRetained || isTimelineScrubbing) return pendingScrubPositionMs.coerceIn(0L, projectDurationMs())
         if (isLayerTailPositionActive) {
             if (isLayerTailPlaying) updateLayerTailPosition()
             return layerTailPositionMs.coerceIn(videoClipManager.durationMs, projectDurationMs())
@@ -6103,67 +6008,19 @@ class MainActivity : AppCompatActivity() {
 
     /** Mulai scrubbing dengan preview adaptif mengikuti kecepatan gerakan jari. */
     private fun beginTimelineScrubbing() {
-        // Scrub timeline mengubah posisi acuan; frame-step berikutnya wajib resync.
-        frameStepReader?.markNeedsResync("timeline-scrub-start")
-        reverseFrameStepReader?.markNeedsResync("timeline-scrub-start")
-        // Gesture scrub memakai satu PlayerView dan satu ExoPlayer utama.
-        // Callback sesi lama dibatalkan sebelum menerima posisi baru.
-        val resumeWasPending = scrubResumeAfterSettle
-        handler.removeCallbacks(scrubFinishRunnable)
-        handler.removeCallbacks(scrubSettleRunnable)
-        handler.removeCallbacks(scrubResumeRunnable)
-        scrubResumeAfterSettle = false
-        proxyAutoResumeRunnable?.let { handler.removeCallbacks(it) }
-        proxyAutoResumeRunnable = null
-
         if (isTimelineScrubbing) return
-
-        // Hentikan encoder proxy otomatis selama sesi scrub. Transcoding bersamaan
-        // dengan decoder scrub terbukti membuat frame rate jatuh dan seek tersendat.
-        pauseAutomaticScrubProxy("timeline-scrub")
-
-        // Hentikan jam virtual sebelum scrub; posisi tail tetap dipertahankan.
+        handler.removeCallbacks(scrubFinishRunnable); handler.removeCallbacks(scrubSeekRunnable); handler.removeCallbacks(scrubSettleRunnable)
+        handler.removeCallbacks(scrubSeekWatchdogRunnable); handler.removeCallbacks(scrubExactHoverRunnable); handler.removeCallbacks(scrubResumeRunnable)
         if (isLayerTailPlaying) pauseLayerTailPlayback()
-        stopDedicatedScrubProxy()
-        scrubWasPlayingBeforeGesture = resumeWasPending || player.isPlaying || player.playWhenReady
-        scrubPreviousPlayerVolume = player.volume
-        player.volume = 0f
-        scrubVolumeTemporarilyMuted = true
-        lastScrubVelocity = 0f
-        scrubForceExactNextSeek = false
-        lastScrubDispatchedTargetMs = -1L
-        isTimelineScrubbing = true
-        scrubFinalTargetMs = -1L
-        scrubFinalFrameConfirmed = false
-        scrubFinalSeekRetryCount = 0
-        hideScrubPreviewFrame()
-        lastScrubSeekElapsedMs = 0L
-        lastScrubInputPositionMs = pendingScrubPositionMs
-        lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
-        scrubFrameIntervalMs = 16L
-        scrubSeekInFlight = false
-        scrubConsecutiveSeekTimeouts = 0
-        scrubDecoderRecoveryAttempted = false
-        scrubFinishing = false
-        handler.removeCallbacks(scrubSeekWatchdogRunnable)
-        scrubSettleStartedAtMs = 0L
-        scrubFpsWindowStartMs = 0L
-        scrubFpsWindowFrameCount = 0
-        scrubLastFramePresentationTimeUs = 0L
-        lastScrubRenderedFramePositionMs = -1L
-        lastScrubRenderedFrameElapsedMs = 0L
-        dedicatedScrubFpsWindowStartMs = 0L
-        dedicatedScrubFpsWindowFrameCount = 0
-        dedicatedScrubLastFramePresentationTimeUs = 0L
-        dedicatedScrubExpectedFramePositionMs = -1L
+        nativePreviewRetained = false; isTimelineScrubbing = true; scrubFinishing = false
+        pendingScrubPositionMs = timelineController.positionMs.coerceIn(0L, projectDurationMs())
+        lastScrubInputPositionMs = pendingScrubPositionMs; lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
         player.pause()
-        playerView.player = player
-        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-        player.setScrubbingModeEnabled(true)
-        recordPlaybackDiagnostic(
-            "SCRUB_SEEK_MODE mode=SINGLE_PLAYER_ORIGINAL media3Enabled=${player.isScrubbingModeEnabled} " +
-                scrubbingModeParameterSummary()
-        )
+        if (player.isScrubbingModeEnabled) player.setScrubbingModeEnabled(false)
+        player.setSeekParameters(SeekParameters.EXACT)
+        if (::playerView.isInitialized) playerView.player = player
+        scrubRendererBridge?.setPlaybackActive(false); scrubRequestCoordinator?.begin()
+        recordScrubEngineDiagnostic("NATIVE_SCRUB_BEGIN positionMs=$pendingScrubPositionMs")
         updatePlayButton()
     }
 
@@ -6279,56 +6136,18 @@ class MainActivity : AppCompatActivity() {
 
     /** Cache preview dan seek Media3 berjalan terpisah; seek hanya dikirim terjadwal. */
     private fun requestScrubSeek(positionMs: Long) {
-        val target = positionMs.coerceIn(0L, projectDurationMs())
-        val now = SystemClock.elapsedRealtime()
-        val inputElapsed = (now - lastScrubInputElapsedMs).coerceAtLeast(1L)
-        val inputDistance = kotlin.math.abs(target - lastScrubInputPositionMs)
-        val timelineSpeed = inputDistance.toFloat() / inputElapsed.toFloat()
-        lastScrubVelocity = timelineSpeed
+        val target = positionMs.coerceIn(0L, projectDurationMs()); val now = SystemClock.elapsedRealtime()
+        val previous = lastScrubInputPositionMs; val elapsed = (now - lastScrubInputElapsedMs).coerceAtLeast(1L); val delta = target - previous
+        val pxPerSec = kotlin.math.abs(delta).toDouble() * timelineController.pixelsPerMs.toDouble() * 1000.0 / elapsed
+        val speedDp = pxPerSec / resources.displayMetrics.density.coerceAtLeast(0.1f)
+        val mode = when { scrubGestureForcedPrecision -> ScrubMode.SETTLE_EXACT; speedDp > 650.0 -> ScrubMode.FAST_SWIPE; speedDp >= 140.0 -> ScrubMode.NORMAL_DRAG; else -> ScrubMode.SLOW_DRAG }
+        val direction = when { delta > 0L -> 1; delta < 0L -> -1; else -> 0 }
         pendingScrubPositionMs = target
-        scrubForceExactNextSeek = false
-        handler.removeCallbacks(scrubExactHoverRunnable)
-        if (isTimelineScrubbing) handler.postDelayed(scrubExactHoverRunnable, 120L)
-
-        // Tidak ada ImageView cache overlay selama scrub; frame hanya berasal
-        // dari renderer PlayerView utama.
-
-
-        if (!isTimelineScrubbing || scrubFinishing) {
-            lastScrubInputPositionMs = target
-            lastScrubInputElapsedMs = now
-            return
-        }
-
-        // Kecepatan saja tidak lagi dipakai untuk menebak gesture lambat:
-        // gerakan pelan di atas track tetap NORMAL. Precision harus berasal dari
-        // tekan-tahan lalu geser pada area kosong di bawah timeline.
-        val scrubGestureMode = when {
-            scrubGestureForcedPrecision -> "PRECISION"
-            timelineSpeed > 4f -> "FLICK"
-            else -> "NORMAL"
-        }
-        scrubSlowMode = scrubGestureMode == "PRECISION"
-        scrubFrameIntervalMs = 16L
-        lastScrubInputPositionMs = target
-        lastScrubInputElapsedMs = now
-
-        // Selama satu seek masih menunggu frame, jangan polling atau mengirim
-        // seek tambahan. pendingScrubPositionMs terus diperbarui ke posisi jari
-        // terbaru; callback frame/watchdog akan menjadwalkan tepat satu seek
-        // berikutnya memakai target terbaru. Berlaku sama untuk track utama
-        // maupun area kosong yang memakai requestScrubSeek().
-        if (!scrubSeekInFlight && !scrubSeekScheduled) {
-            scrubSeekScheduled = true
-            val waitMs = (scrubFrameIntervalMs - (now - lastScrubSeekElapsedMs))
-                .coerceAtLeast(0L)
-            handler.postDelayed(scrubSeekRunnable, waitMs)
-        } else if (scrubSeekInFlight) {
-            recordPlaybackDiagnostic(
-                "SCRUB_TARGET_COALESCED target=${target}ms " +
-                    "inFlightSerial=$scrubSeekRequestSerial"
-            )
-        }
+        if (!isTimelineScrubbing) beginTimelineScrubbing()
+        lastScrubInputPositionMs = target; lastScrubInputElapsedMs = now
+        scrubRequestCoordinator?.request(target, mode, direction) ?: seekTimelinePosition(target)
+        handler.removeCallbacks(scrubFinishRunnable); handler.postDelayed(scrubFinishRunnable, if (mode == ScrubMode.FAST_SWIPE) 900L else 140L)
+        updateTime()
     }
 
     /** True bila frame normal yang baru dikirim renderer sudah sesuai dengan target. */
@@ -6360,6 +6179,10 @@ class MainActivity : AppCompatActivity() {
 
     /** Memetakan waktu timeline ke grup playback dan offset sumber yang benar. */
     private fun seekTimelinePosition(positionMs: Long) {
+        if (nativePreviewRetained && !isTimelineScrubbing) {
+            val bridge = scrubRendererBridge
+            if (bridge != null) { nativePreviewRetained = false; bridge.fallbackToExoPlayer { seekTimelinePosition(positionMs) }; return }
+        }
         // Catat pemanggil seek agar feedback loop UI dapat dibuktikan tanpa mengubah perilaku player.
         val seekCaller = Throwable().stackTrace.firstOrNull {
             it.className.startsWith("com.kanzz.editor.") &&
@@ -15867,7 +15690,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-
+        activityIsResumed = false
+        scrubRendererBridge?.setActivityResumed(false)
         pauseAutomaticScrubProxy("app-background")
         glTransitionPreviewSession?.suspend()
         glTransitionPreviewView?.onPause()
@@ -15895,6 +15719,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        activityIsResumed = true
+        scrubRendererBridge?.setActivityResumed(true)
         if (proxyGenerationIsAutomatic || proxyAutoPaused) {
             scheduleAutomaticScrubProxyResume("app-resume")
         }
@@ -18066,6 +17892,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
 
         saveCurrentProject()
+        releaseScrubEngineLifecycleBridge()
 
         handler.removeCallbacksAndMessages(null)
         exportFinalizeExecutor.shutdown()
