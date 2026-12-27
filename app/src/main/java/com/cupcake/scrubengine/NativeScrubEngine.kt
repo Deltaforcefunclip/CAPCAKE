@@ -446,6 +446,18 @@ class NativeScrubEngine : CupcakeScrubEngine {
                 return@execute
             }
 
+            // Re-publish cached source timing when playback starts on an URI
+            // that a previous scrub/step has already opened.
+            if (direction == 3) {
+                cachedClipInfo?.let { info ->
+                    onClipInfo?.let { callback ->
+                        mainHandler.post {
+                            if (requestSerial == scrubSerial.get()) callback(info)
+                        }
+                    }
+                }
+            }
+
             stepStatsBuffer.fill(0L)
             stepStatsBuffer[0] = -1L
             val nativeStartNs = System.nanoTime()
