@@ -17761,6 +17761,7 @@ class TimelineView(
     private var scrubFlingStartedAtMs = 0L
     private var scrubFlingEstimatedDurationMs = 0L
     private var scrubFlingLastLandingPreviewAtMs = 0L
+    private var scrubFlingLastDispatchAtMs = 0L
     private var scrubFlingLastPreviewMs = Long.MIN_VALUE
     private val scrubFlingRunnable = object : Runnable {
         override fun run() {
@@ -17778,8 +17779,26 @@ class TimelineView(
 
                 if (controller.positionMs != scrubFlingLastPreviewMs) {
                     scrubFlingLastPreviewMs = controller.positionMs
-                    scrubFlingPreviewCount++
-                    onFlingPreview(controller.positionMs)
+                    val travelPx = kotlin.math.abs(scroller.finalX - scrubFlingStartOffsetPx)
+                        .coerceAtLeast(1f)
+                    val progress = (kotlin.math.abs(currentX - scrubFlingStartOffsetPx) /
+                        travelPx).coerceIn(0f, 1f)
+                    val elapsedMs = android.os.SystemClock.uptimeMillis() - scrubFlingStartedAtMs
+                    val sinceDispatchMs = android.os.SystemClock.uptimeMillis() -
+                        scrubFlingLastDispatchAtMs
+                    // Dua waypoint cukup untuk mengenali arah perjalanan. Setelah
+                    // melewati 45% jarak, sisakan anggaran preview untuk ekor momentum.
+                    // Jangan kirim setiap tick 16ms karena decoder hanya mampu
+                    // menyelesaikan sekitar satu frame dalam 45-100ms.
+                    val earlyWaypoint = scrubFlingPreviewCount == 0 && progress >= 0.12f ||
+                        scrubFlingPreviewCount == 1 && progress >= 0.35f
+                    val landingTailWaypoint = progress >= 0.45f &&
+                        (scrubFlingLastDispatchAtMs == 0L || sinceDispatchMs >= 70L)
+                    if (earlyWaypoint || landingTailWaypoint) {
+                        scrubFlingPreviewCount++
+                        scrubFlingLastDispatchAtMs = android.os.SystemClock.uptimeMillis()
+                        onFlingPreview(controller.positionMs)
+                    }
                 }
                 invalidate()
                 onViewportChanged()
@@ -17825,12 +17844,13 @@ class TimelineView(
         // Kurangi friction agar momentum menempuh jarak lebih jauh dan melambat
         // lebih bertahap, bukan cepat mengerem di dekat titik awal.
         scroller.setFriction(
-            android.view.ViewConfiguration.getScrollFriction() * 0.65f
+            android.view.ViewConfiguration.getScrollFriction() * 0.40f
         )
         scrubFlingScroller = scroller
         scrubFlingLastX = 0
         scrubFlingSampleIndex = 0
         scrubFlingPreviewCount = 0
+        scrubFlingLastDispatchAtMs = 0L
         // OverScroller works in absolute timeline pixels just like standalone
         // #450. Bounds match SharedTimelineController so it decelerates naturally
         // at the real project edges instead of being abruptly clamped by the view.
