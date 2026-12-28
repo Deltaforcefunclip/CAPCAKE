@@ -17762,61 +17762,30 @@ class TimelineView(
         override fun run() {
             val scroller = scrubFlingScroller ?: return
             if (scroller.computeScrollOffset()) {
-                val rawX = scroller.currX
-                // Match standalone #450: keep the fling trajectory monotonic and
-                // drive the viewport from the absolute OverScroller coordinate.
-                val displayX = when {
-                    scroller.finalX < scrubFlingStartOffsetPx -> minOf(rawX, scrubFlingLastX)
-                    scroller.finalX > scrubFlingStartOffsetPx -> maxOf(rawX, scrubFlingLastX)
-                    else -> rawX
-                }
-                val delta = displayX - scrubFlingLastX
-                scrubFlingLastX = displayX
-                if (delta != 0) {
-                    controller.offsetPx = displayX.toFloat() - width / 2f
-                    controller.clampOffset()
-                    controller.positionMs = centerTime()
-                    val totalDistance = kotlin.math.abs(scroller.finalX - scrubFlingStartOffsetPx).coerceAtLeast(1f)
-                    val progress = (kotlin.math.abs(displayX - scrubFlingStartOffsetPx) / totalDistance)
-                        .coerceIn(0f, 1f)
+                // Port langsung pola #450: satu sampel pada setiap tick
+                // OverScroller. Coordinator hanya menyimpan target terbaru dan
+                // mengirimnya sesuai kemampuan decoder.
+                val currentX = scroller.currX
+                val currentMs = (currentX / pixelsPerMs.coerceAtLeast(0.000001f))
+                    .roundToLong().coerceIn(0L, duration)
+                controller.offsetPx = currentX.toFloat() - width / 2f
+                controller.clampOffset()
+                controller.positionMs = centerTime().coerceIn(0L, duration)
 
-                    // Ambil waypoint terakhir yang terlewati, seperti #450.
-                    // Jika satu VSYNC melompati beberapa ambang, target tetap
-                    // dihitung dari lintasan prediksi, bukan posisi yang kebetulan lewat.
-                    var selectedIndex = -1
-                    while (scrubFlingSampleIndex < scrubFlingSampleFractions.size &&
-                        progress >= scrubFlingSampleFractions[scrubFlingSampleIndex]
-                    ) {
-                        selectedIndex = scrubFlingSampleIndex
-                        scrubFlingSampleIndex++
-                    }
-                    if (selectedIndex >= 0 && pixelsPerMs > 0f) {
-                        val fraction = scrubFlingSampleFractions[selectedIndex]
-                        val candidateScrollX = scrubFlingStartOffsetPx +
-                            (scroller.finalX - scrubFlingStartOffsetPx) * fraction
-                        val candidateMs = (candidateScrollX / pixelsPerMs)
-                            .roundToLong().coerceIn(0L, duration)
-                        if (candidateMs != scrubFlingLastPreviewMs) {
-                            scrubFlingLastPreviewMs = candidateMs
-                            scrubFlingPreviewCount++
-                            onFlingPreview(candidateMs)
-                        }
-                    }
-
-                    emitFlingLandingTailPreview(scroller)
-                    invalidate()
-                    onViewportChanged()
-                } else {
-                    emitFlingLandingTailPreview(scroller)
+                if (controller.positionMs != scrubFlingLastPreviewMs) {
+                    scrubFlingLastPreviewMs = controller.positionMs
+                    scrubFlingPreviewCount++
+                    onFlingPreview(controller.positionMs)
                 }
+                invalidate()
+                onViewportChanged()
                 postOnAnimation(this)
             } else {
                 scrubFlingScroller = null
-                // Gunakan endpoint prediksi OverScroller, bukan currX dari tick
-                // sebelumnya, agar SETTLE_EXACT tidak tertinggal satu frame animasi.
+                // Final exact target comes from OverScroller's predicted endpoint.
                 controller.offsetPx = scroller.finalX.toFloat() - width / 2f
                 controller.clampOffset()
-                controller.positionMs = centerTime()
+                controller.positionMs = centerTime().coerceIn(0L, duration)
                 val finalPosition = controller.positionMs
                 scrubFlingLastPreviewMs = finalPosition
                 onFlingSettled(finalPosition)
@@ -17824,31 +17793,6 @@ class TimelineView(
                 postDelayed(scrubSettleRunnable, 140L)
                 scrubFlingLastLandingPreviewAtMs = 0L
             }
-        }
-    }
-
-    private fun emitFlingLandingTailPreview(scroller: android.widget.OverScroller) {
-        val elapsedMs = (android.os.SystemClock.uptimeMillis() - scrubFlingStartedAtMs)
-            .coerceAtLeast(0L)
-        val remainingMs = (scrubFlingEstimatedDurationMs - elapsedMs).coerceAtLeast(0L)
-        if (remainingMs > 1_500L) return
-
-        val now = android.os.SystemClock.uptimeMillis()
-        val intervalMs = when {
-            remainingMs <= 500L -> 50L
-            remainingMs <= 1_000L -> 66L
-            else -> 100L
-        }
-        if (scrubFlingLastLandingPreviewAtMs != 0L &&
-            now - scrubFlingLastLandingPreviewAtMs < intervalMs
-        ) return
-
-        scrubFlingLastLandingPreviewAtMs = now
-        val candidateMs = centerTime().coerceIn(0L, duration)
-        if (candidateMs != scrubFlingLastPreviewMs) {
-            scrubFlingLastPreviewMs = candidateMs
-            scrubFlingPreviewCount++
-            onFlingPreview(candidateMs)
         }
     }
 
