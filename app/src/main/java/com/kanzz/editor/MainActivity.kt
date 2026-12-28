@@ -17886,7 +17886,6 @@ class TimelineView(
         val maxScrollX = (duration.toDouble() * pixelsPerMs.toDouble())
             .coerceIn(0.0, Int.MAX_VALUE.toDouble()).roundToInt()
             .coerceAtLeast(startScrollX)
-        scrubFlingStartOffsetPx = startScrollX.toFloat()
         scrubFlingStartedAtMs = android.os.SystemClock.uptimeMillis()
         scrubFlingLastLandingPreviewAtMs = 0L
         scrubFlingLastPreviewMs = controller.positionMs
