@@ -17750,7 +17750,6 @@ class TimelineView(
     private var scrubFlingLastX = 0
     private var scrubFlingSampleIndex = 0
     private var scrubFlingPreviewCount = 0
-    private val scrubFlingMaxPreviewCount = 8
     // Samakan Fast Swipe dengan standalone #450: waypoint awal jarang,
     // lalu preview berbasis waktu semakin rapat mendekati landing.
     private val scrubFlingSampleFractions = floatArrayOf(0.10f, 0.30f, 0.52f, 0.68f)
@@ -17797,9 +17796,7 @@ class TimelineView(
                             (scroller.finalX - scrubFlingStartOffsetPx) * fraction
                         val candidateMs = (candidateScrollX / pixelsPerMs)
                             .roundToLong().coerceIn(0L, duration)
-                        if (candidateMs != scrubFlingLastPreviewMs &&
-                            scrubFlingPreviewCount < scrubFlingMaxPreviewCount
-                        ) {
+                        if (candidateMs != scrubFlingLastPreviewMs) {
                             scrubFlingLastPreviewMs = candidateMs
                             scrubFlingPreviewCount++
                             onFlingPreview(candidateMs)
@@ -17848,9 +17845,7 @@ class TimelineView(
 
         scrubFlingLastLandingPreviewAtMs = now
         val candidateMs = centerTime().coerceIn(0L, duration)
-        if (candidateMs != scrubFlingLastPreviewMs &&
-            scrubFlingPreviewCount < scrubFlingMaxPreviewCount
-        ) {
+        if (candidateMs != scrubFlingLastPreviewMs) {
             scrubFlingLastPreviewMs = candidateMs
             scrubFlingPreviewCount++
             onFlingPreview(candidateMs)
