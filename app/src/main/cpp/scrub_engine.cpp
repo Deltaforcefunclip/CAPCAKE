@@ -244,6 +244,12 @@ public:
     int32_t scrubForwardDequeuedAtLastCall = 0;
     int64_t scrubForwardSeekLastCallUs = 0;
 
+    // Spend more decoder time on the final FAST_SWIPE tail once pointer
+    // targets converge. This lets the visible preview catch up before the
+    // exact landing replaces it, without slowing the early fling waypoints.
+    int64_t fastSwipeLastTargetUs = -1;
+    int32_t fastSwipeStableTargetCount = 0;
+
     // Keep partial reverse-GOP progress between latest-wins pointer requests.
     // A short refill often cannot reach a target in one 120ms slice; restarting
     // at PREVIOUS_SYNC for every new pointer sample repeatedly decodes the same
@@ -1354,15 +1360,33 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         // Bound the WHOLE fast-flick request, not each individual output frame.
         // The previous per-frame 45ms budget was restarted on every loop
         // iteration, allowing one gesture sample to block for close to a second.
-        const int64_t fastDecodeDeadlineUs = nowUs() + 45000;
-        while (decodedFrames < 180 && nowUs() < fastDecodeDeadlineUs) {
+        // Pointer targets converge as the fling reaches its predicted landing.
+        // Keep the normal 45ms slice for early waypoints, then spend up to
+        // 120ms on converged tail targets so the decoder can close the GOP gap
+        // progressively instead of leaving one large visual jump for SETTLE_EXACT.
+        if (eng->fastSwipeLastTargetUs >= 0 &&
+            std::llabs(targetUs - eng->fastSwipeLastTargetUs) <= 50000) {
+            ++eng->fastSwipeStableTargetCount;
+        } else {
+            eng->fastSwipeStableTargetCount = 0;
+        }
+        eng->fastSwipeLastTargetUs = targetUs;
+        const int64_t fastDecodeBudgetUs =
+            eng->fastSwipeStableTargetCount >= 2 ? 120000 : 45000;
+        const int64_t fastDecodeDeadlineUs = nowUs() + fastDecodeBudgetUs;
+        if (fastDecodeBudgetUs > 45000) {
+            LOGI("SCRUB_FAST_TAIL_BUDGET targetUs=%lld stable=%d budgetUs=%lld",
+                 (long long)targetUs, eng->fastSwipeStableTargetCount,
+                 (long long)fastDecodeBudgetUs);
+        }
+        while (decodedFrames < 240 && nowUs() < fastDecodeDeadlineUs) {
             int64_t decodedPts = -1;
             bool frameEos = false;
             const int64_t remainingBudgetUs = fastDecodeDeadlineUs - nowUs();
             if (remainingBudgetUs <= 0) break;
             const bool gotFrame = eng->decodeNextFrame(
                 env, false, &decodedPts, &frameEos, false, cacheFromUs,
-                -1, 64, 1000, remainingBudgetUs, true);
+                -1, 180, 1000, remainingBudgetUs, true);
             eos = eos || frameEos;
             if (!gotFrame) break;
             ++decodedFrames;
