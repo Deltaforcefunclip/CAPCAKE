@@ -130,13 +130,13 @@ internal class CupcakeScrubRequestCoordinator(
             sessionClipId = target.clipId
             sessionSourceKey = target.sourceKey
         } else if (sessionSourceKey != target.sourceKey) {
-            // Match standalone Scrub Engine behavior: decoder continuity is
-            // keyed by media source, not by the editor's split-segment ID.
-            // Crossing a cut between segments backed by the same URI only
-            // changes the source timestamp; NativeScrubEngine already reuses
-            // its open decoder while sourceKey/URI remain unchanged.
-            fallback(positionMs, "source_uri_changed")
-            return
+            // A scrub gesture may cross a cut into a different media source.
+            // NativeScrubEngine serializes the request and switches the decoder
+            // on its worker; ending the whole gesture here would hand off to
+            // ExoPlayer and make later drag targets appear stuck.
+            diagnostic("CROSS_SOURCE_CONTINUITY from=" + sessionSourceKey?.takeLast(24) + " to=" + target.sourceKey.takeLast(24))
+            sessionSourceKey = target.sourceKey
+            sessionClipId = target.clipId
         } else if (sessionClipId != target.clipId) {
             diagnostic("SAME_SOURCE_SEGMENT_CONTINUITY from=" + sessionClipId + " to=" + target.clipId + " source=" + target.sourceKey.takeLast(24))
             sessionClipId = target.clipId
