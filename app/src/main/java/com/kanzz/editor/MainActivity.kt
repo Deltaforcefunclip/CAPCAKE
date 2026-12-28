@@ -17902,10 +17902,13 @@ class TimelineView(
         )
         // Estimasi durasi deceleration dari jarak prediksi dan velocity awal,
         // sama seperti perhitungan standalone #450.
-        // OverScroller already knows the actual deceleration duration.
-        // Do not derive it from absolute finalX: the timeline offset would
-        // inflate the estimate and suppress the adaptive landing-tail previews.
-        scrubFlingEstimatedDurationMs = scroller.duration.toLong().coerceAtLeast(1L)
+        // Estimate duration from fling travel distance, not absolute finalX.
+        // Absolute timeline coordinates would inflate the estimate and delay
+        // the adaptive landing-tail previews on projects with a large offset.
+        scrubFlingEstimatedDurationMs = if (kotlin.math.abs(velocityPx) > 0f) {
+            (kotlin.math.abs(scroller.finalX - startScrollX).toDouble() * 2_000.0 /
+                kotlin.math.abs(velocityPx).toDouble()).toLong().coerceAtLeast(1L)
+        } else 0L
         postOnAnimation(scrubFlingRunnable)
     }
 
