@@ -44,6 +44,9 @@ internal class CupcakeScrubRequestCoordinator(
     private var fallbackStarted = false
     private var sessionClipId: String? = null
     private var sessionSourceKey: String? = null
+    // Keep decoder in opportunistic fast-scrub mode through the whole fling tail.
+    // A velocity drop during deceleration must not turn tail samples into slow GOP seeks.
+    private var fastSwipeActive = false
     private var fallbackPositionMs = 0L
     private var pendingStepDirection = 0
     private var pendingStepCallback: ((FrameStepResult) -> Unit)? = null
@@ -87,6 +90,7 @@ internal class CupcakeScrubRequestCoordinator(
         generation++
         sessionClipId = null
         sessionSourceKey = null
+        fastSwipeActive = false
         accepting = true
         finishRequested = false
         nativeFrameReady = false
@@ -141,10 +145,19 @@ internal class CupcakeScrubRequestCoordinator(
             diagnostic("SAME_SOURCE_SEGMENT_CONTINUITY from=" + sessionClipId + " to=" + target.clipId + " source=" + target.sourceKey.takeLast(24))
             sessionClipId = target.clipId
         }
+        if (mode == ScrubMode.FAST_SWIPE) fastSwipeActive = true
+        val effectiveMode = when {
+            mode == ScrubMode.SETTLE_EXACT -> {
+                fastSwipeActive = false
+                ScrubMode.SETTLE_EXACT
+            }
+            fastSwipeActive -> ScrubMode.FAST_SWIPE
+            else -> mode
+        }
         val request = Request(
             token = ++nextToken,
             positionMs = positionMs,
-            mode = mode,
+            mode = effectiveMode,
             direction = direction.coerceIn(-1, 1),
             clipId = target.clipId,
             sourceKey = target.sourceKey
@@ -330,8 +343,11 @@ internal class CupcakeScrubRequestCoordinator(
         // otherwise the renderer stays hidden until SETTLE_EXACT and the flick
         // looks like a frozen playhead followed by one final frame.
         // Never show an older waypoint once the exact landing request is pending.
+        // A successful fast preview remains useful even when the next tail target
+        // was classified NORMAL_DRAG by the UI velocity estimator. Only suppress
+        // it when an exact landing request is already waiting.
         val hasNewerFastSample = request.mode == ScrubMode.FAST_SWIPE &&
-            pending?.mode == ScrubMode.FAST_SWIPE
+            pending?.mode != ScrubMode.SETTLE_EXACT
         if (pending == null || hasNewerFastSample) {
             nativeFrameReady = true
             bridge.onFrameRendered(surfaceGeneration, true)
