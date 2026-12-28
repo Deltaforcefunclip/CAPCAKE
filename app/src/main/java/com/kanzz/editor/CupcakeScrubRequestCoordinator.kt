@@ -45,9 +45,10 @@ internal class CupcakeScrubRequestCoordinator(
     private var fallbackStarted = false
     private var sessionClipId: String? = null
     private var sessionSourceKey: String? = null
-    // Keep decoder in opportunistic fast-scrub mode through the whole fling tail.
-    // A velocity drop during deceleration must not turn tail samples into slow GOP seeks.
-    private var fastSwipeActive = false
+    // Track mode changes during momentum. FAST_SWIPE is only used while velocity
+    // is high; the deceleration tail returns to normal scrub so the decoder can
+    // seek toward each newer target instead of advancing one opportunistic frame.
+    private var lastGestureMode: ScrubMode? = null
     private var lastFastSwipeSubmitUptimeMs = 0L
     private val fastSwipeDispatch = Runnable { dispatchLatestFastSwipe() }
     private var fallbackPositionMs = 0L
@@ -93,7 +94,7 @@ internal class CupcakeScrubRequestCoordinator(
         generation++
         sessionClipId = null
         sessionSourceKey = null
-        fastSwipeActive = false
+        lastGestureMode = null
         accepting = true
         finishRequested = false
         nativeFrameReady = false
@@ -149,14 +150,16 @@ internal class CupcakeScrubRequestCoordinator(
             diagnostic("SAME_SOURCE_SEGMENT_CONTINUITY from=" + sessionClipId + " to=" + target.clipId + " source=" + target.sourceKey.takeLast(24))
             sessionClipId = target.clipId
         }
-        if (mode == ScrubMode.FAST_SWIPE) fastSwipeActive = true
-        val effectiveMode = when {
-            mode == ScrubMode.SETTLE_EXACT -> {
-                fastSwipeActive = false
-                ScrubMode.SETTLE_EXACT
-            }
-            fastSwipeActive -> ScrubMode.FAST_SWIPE
-            else -> mode
+        // Do not latch FAST_SWIPE for the entire fling. As OverScroller slows,
+        // requestScrubSeek classifies the tail as NORMAL_DRAG/SLOW_DRAG. This
+        // hands the decoder back to normal target-seeking before SETTLE_EXACT.
+        val effectiveMode = mode
+        if (lastGestureMode != effectiveMode) {
+            diagnostic(
+                "SCRUB_MODE_TRANSITION from=${lastGestureMode ?: "NONE"} " +
+                    "to=$effectiveMode positionMs=$positionMs"
+            )
+            lastGestureMode = effectiveMode
         }
         val request = Request(
             token = ++nextToken,
@@ -195,6 +198,10 @@ internal class CupcakeScrubRequestCoordinator(
             return
         }
         pending = request
+        if (request.mode != ScrubMode.FAST_SWIPE) {
+            // A queued fast-dispatch timer must not delay the normal deceleration tail.
+            handler.removeCallbacks(fastSwipeDispatch)
+        }
         if (request.mode == ScrubMode.FAST_SWIPE) {
             // Pointer events arrive every ~16ms, faster than a native decode
             // (~45-50ms). Keep only the newest waypoint, but do not invalidate
