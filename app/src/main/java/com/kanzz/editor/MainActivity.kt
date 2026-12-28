@@ -17760,15 +17760,22 @@ class TimelineView(
         override fun run() {
             val scroller = scrubFlingScroller ?: return
             if (scroller.computeScrollOffset()) {
-                val x = scroller.currX
-                val delta = x - scrubFlingLastX
-                scrubFlingLastX = x
+                val rawX = scroller.currX
+                // Match standalone #450: keep the fling trajectory monotonic and
+                // drive the viewport from the absolute OverScroller coordinate.
+                val displayX = when {
+                    scroller.finalX < scrubFlingStartOffsetPx -> minOf(rawX, scrubFlingLastX)
+                    scroller.finalX > scrubFlingStartOffsetPx -> maxOf(rawX, scrubFlingLastX)
+                    else -> rawX
+                }
+                val delta = displayX - scrubFlingLastX
+                scrubFlingLastX = displayX
                 if (delta != 0) {
-                    controller.offsetPx += delta.toFloat()
+                    controller.offsetPx = displayX.toFloat() - width / 2f
                     controller.clampOffset()
                     controller.positionMs = centerTime()
-                    val totalDistance = kotlin.math.abs(scroller.finalX).coerceAtLeast(1)
-                    val progress = (kotlin.math.abs(x).toFloat() / totalDistance.toFloat())
+                    val totalDistance = kotlin.math.abs(scroller.finalX - scrubFlingStartOffsetPx).coerceAtLeast(1f)
+                    val progress = (kotlin.math.abs(displayX - scrubFlingStartOffsetPx) / totalDistance)
                         .coerceIn(0f, 1f)
 
                     // Ambil waypoint terakhir yang terlewati, seperti #450.
@@ -17783,8 +17790,9 @@ class TimelineView(
                     }
                     if (selectedIndex >= 0 && pixelsPerMs > 0f) {
                         val fraction = scrubFlingSampleFractions[selectedIndex]
-                        val candidateOffset = scrubFlingStartOffsetPx + scroller.finalX * fraction
-                        val candidateMs = ((candidateOffset + width / 2f) / pixelsPerMs)
+                        val candidateScrollX = scrubFlingStartOffsetPx +
+                            (scroller.finalX - scrubFlingStartOffsetPx) * fraction
+                        val candidateMs = (candidateScrollX / pixelsPerMs)
                             .roundToLong().coerceIn(0L, duration)
                         if (candidateMs != scrubFlingLastPreviewMs) {
                             scrubFlingLastPreviewMs = candidateMs
@@ -17803,7 +17811,7 @@ class TimelineView(
                 scrubFlingScroller = null
                 // Gunakan endpoint prediksi OverScroller, bukan currX dari tick
                 // sebelumnya, agar SETTLE_EXACT tidak tertinggal satu frame animasi.
-                controller.offsetPx = scrubFlingStartOffsetPx + scroller.finalX.toFloat()
+                controller.offsetPx = scroller.finalX.toFloat() - width / 2f
                 controller.clampOffset()
                 controller.positionMs = centerTime()
                 val finalPosition = controller.positionMs
@@ -17863,14 +17871,23 @@ class TimelineView(
         scrubFlingScroller = scroller
         scrubFlingLastX = 0
         scrubFlingSampleIndex = 0
-        scrubFlingStartOffsetPx = controller.offsetPx
+        // OverScroller works in absolute timeline pixels just like standalone
+        // #450. Bounds match SharedTimelineController so it decelerates naturally
+        // at the real project edges instead of being abruptly clamped by the view.
+        val startScrollX = (controller.offsetPx + width / 2f)
+            .roundToInt().coerceAtLeast(0)
+        val maxScrollX = (duration.toDouble() * pixelsPerMs.toDouble())
+            .coerceIn(0.0, Int.MAX_VALUE.toDouble()).roundToInt()
+            .coerceAtLeast(startScrollX)
+        scrubFlingStartOffsetPx = startScrollX.toFloat()
         scrubFlingStartedAtMs = android.os.SystemClock.uptimeMillis()
         scrubFlingLastLandingPreviewAtMs = 0L
         scrubFlingLastPreviewMs = controller.positionMs
+        scrubFlingLastX = startScrollX
         scroller.fling(
-            0, 0,
+            startScrollX, 0,
             -velocityPx.toInt(), 0,
-            -1_000_000, 1_000_000,
+            0, maxScrollX,
             0, 0
         )
         // Estimasi durasi deceleration dari jarak prediksi dan velocity awal,
