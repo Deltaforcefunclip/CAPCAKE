@@ -3718,11 +3718,10 @@ class MainActivity : AppCompatActivity() {
                     updateToolMenu()
                 }
             },
-            onFlingPreview = { position ->
-                // Keep native fast-preview decoding active through the full
-                // inertial tail; normal target-seeking is too slow for dense
-                // previews before the exact landing frame.
-                requestScrubSeek(position, forceFastSwipe = true)
+            onFlingPreview = { position, mode ->
+                // Gunakan klasifikasi velocity OverScroller yang sama dengan #450.
+                // Coordinator/native worker menangani coalescing sesuai throughput decoder.
+                requestScrubSeek(position, modeOverride = mode)
             },
             onFlingSettled = { position ->
                 requestScrubSeek(position, forceExact = true)
@@ -5802,13 +5801,14 @@ class MainActivity : AppCompatActivity() {
     private fun requestScrubSeek(
         positionMs: Long,
         forceFastSwipe: Boolean = false,
-        forceExact: Boolean = false
+        forceExact: Boolean = false,
+        modeOverride: ScrubMode? = null
     ) {
         val target = positionMs.coerceIn(0L, projectDurationMs()); val now = SystemClock.elapsedRealtime()
         val previous = lastScrubInputPositionMs; val elapsed = (now - lastScrubInputElapsedMs).coerceAtLeast(1L); val delta = target - previous
         val pxPerSec = kotlin.math.abs(delta).toDouble() * timelineController.pixelsPerMs.toDouble() * 1000.0 / elapsed
         val speedDp = pxPerSec / resources.displayMetrics.density.coerceAtLeast(0.1f)
-        val mode = when {
+        val mode = modeOverride ?: when {
             forceExact || scrubGestureForcedPrecision -> ScrubMode.SETTLE_EXACT
             forceFastSwipe || speedDp > 650.0 -> ScrubMode.FAST_SWIPE
             speedDp >= 140.0 -> ScrubMode.NORMAL_DRAG
@@ -17618,7 +17618,7 @@ class TimelineView(
     private val onMoveClip: (String, Long) -> Unit,
     private val onNavigateToPosition: (Long) -> Unit,
     private val onTrimClip: (String, Long, Long) -> Unit,
-    private val onFlingPreview: (Long) -> Unit = onChange,
+    private val onFlingPreview: (Long, ScrubMode) -> Unit = { position, _ -> onChange(position) },
     private val onFlingSettled: (Long) -> Unit = onChange
 ) : View(context) {
 
@@ -17778,25 +17778,16 @@ class TimelineView(
 
                 if (controller.positionMs != scrubFlingLastPreviewMs) {
                     scrubFlingLastPreviewMs = controller.positionMs
-                    val travelPx = kotlin.math.abs(scroller.finalX - scrubFlingStartOffsetPx)
-                        .coerceAtLeast(1f)
-                    val progress = (kotlin.math.abs(currentX - scrubFlingStartOffsetPx) /
-                        travelPx).coerceIn(0f, 1f)
-                    val sinceDispatchMs = android.os.SystemClock.uptimeMillis() -
-                        scrubFlingLastDispatchAtMs
-                    // Dua waypoint cukup untuk mengenali arah perjalanan. Setelah
-                    // melewati 45% jarak, sisakan anggaran preview untuk ekor momentum.
-                    // Jangan kirim setiap tick 16ms karena decoder hanya mampu
-                    // menyelesaikan sekitar satu frame dalam 45-100ms.
-                    val earlyWaypoint = scrubFlingPreviewCount == 0 && progress >= 0.12f ||
-                        scrubFlingPreviewCount == 1 && progress >= 0.35f
-                    val landingTailWaypoint = progress >= 0.45f &&
-                        (scrubFlingLastDispatchAtMs == 0L || sinceDispatchMs >= 50L)
-                    if (earlyWaypoint || landingTailWaypoint) {
-                        scrubFlingPreviewCount++
-                        scrubFlingLastDispatchAtMs = android.os.SystemClock.uptimeMillis()
-                        onFlingPreview(controller.positionMs)
+                    // Samakan dengan standalone Scrub Engine #450:
+                    // setiap tick OverScroller mengirim posisi terbaru dan mode
+                    // ditentukan dari velocity momentum aktual, bukan waypoint buatan.
+                    val speedDp = kotlin.math.abs(scroller.currVelocity) / density
+                    val mode = when {
+                        speedDp > 650f -> ScrubMode.FAST_SWIPE
+                        speedDp >= 140f -> ScrubMode.NORMAL_DRAG
+                        else -> ScrubMode.SLOW_DRAG
                     }
+                    onFlingPreview(controller.positionMs, mode)
                 }
                 invalidate()
                 onViewportChanged()
