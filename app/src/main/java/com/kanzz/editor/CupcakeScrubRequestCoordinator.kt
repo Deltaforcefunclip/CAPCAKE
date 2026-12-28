@@ -2,6 +2,7 @@ package com.kanzz.editor
 
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import com.cupcake.scrubengine.ScrubMode
 import com.cupcake.scrubengine.ScrubFrameResult
@@ -47,6 +48,8 @@ internal class CupcakeScrubRequestCoordinator(
     // Keep decoder in opportunistic fast-scrub mode through the whole fling tail.
     // A velocity drop during deceleration must not turn tail samples into slow GOP seeks.
     private var fastSwipeActive = false
+    private var lastFastSwipeSubmitUptimeMs = 0L
+    private val fastSwipeDispatch = Runnable { dispatchLatestFastSwipe() }
     private var fallbackPositionMs = 0L
     private var pendingStepDirection = 0
     private var pendingStepCallback: ((FrameStepResult) -> Unit)? = null
@@ -107,6 +110,7 @@ internal class CupcakeScrubRequestCoordinator(
         pending = null
         handler.removeCallbacks(timeout)
         handler.removeCallbacks(finishHandoff)
+        handler.removeCallbacks(fastSwipeDispatch)
         Log.i(TAG, "CLOSE generation=$generation")
     }
 
@@ -179,19 +183,25 @@ internal class CupcakeScrubRequestCoordinator(
         }
         diagnostic("REQUEST token=${request.token} generation=$generation timelineMs=$positionMs sourceMs=${target.sourcePositionMs} clip=${target.clipId}")
         val inFlight = active
-        if (inFlight != null &&
-            (request.mode == ScrubMode.FAST_SWIPE || request.mode == ScrubMode.SETTLE_EXACT)) {
-            // Match standalone #450: publish the newest target immediately so
-            // NativeScrubEngine can invalidate the stale decode on its worker.
-            // The decoder remains single-threaded; only request ownership changes.
+        if (request.mode == ScrubMode.SETTLE_EXACT) {
             pending = null
             active = request
+            handler.removeCallbacks(fastSwipeDispatch)
             handler.removeCallbacks(timeout)
-            diagnostic("LATEST_WINS_SUPERSEDE oldToken=${inFlight.token} oldMode=${inFlight.mode} newToken=${request.token} newMode=${request.mode}")
+            if (inFlight != null) {
+                diagnostic("LATEST_WINS_SUPERSEDE oldToken=${inFlight.token} oldMode=${inFlight.mode} newToken=${request.token} newMode=${request.mode}")
+            }
             submit(request)
             return
         }
         pending = request
+        if (request.mode == ScrubMode.FAST_SWIPE) {
+            // Pointer events arrive every ~16ms, faster than a native decode
+            // (~45-50ms). Keep only the newest waypoint, but do not invalidate
+            // the decoder on every display tick or it cannot finish any frame.
+            scheduleFastSwipeDispatch()
+            return
+        }
         pump()
     }
 
@@ -239,6 +249,8 @@ internal class CupcakeScrubRequestCoordinator(
         pendingStepFailureCallback = null
         handler.removeCallbacks(timeout)
         handler.removeCallbacks(finishHandoff)
+        handler.removeCallbacks(fastSwipeDispatch)
+        lastFastSwipeSubmitUptimeMs = 0L
         diagnostic("PLAYBACK_STARTED_RESET generation=$generation")
     }
 
@@ -305,10 +317,47 @@ internal class CupcakeScrubRequestCoordinator(
     }
 
     private fun pump() {
-        if ((!accepting && !finishRequested) || fallbackStarted || active != null) return
+        if ((!accepting && !finishRequested) || fallbackStarted) return
         val request = pending ?: return
+        if (request.mode == ScrubMode.FAST_SWIPE) {
+            scheduleFastSwipeDispatch()
+            return
+        }
+        if (active != null) return
         pending = null
         active = request
+        submit(request)
+    }
+
+    private fun scheduleFastSwipeDispatch() {
+        if ((!accepting && !finishRequested) || fallbackStarted) return
+        val elapsed = SystemClock.uptimeMillis() - lastFastSwipeSubmitUptimeMs
+        val delay = if (lastFastSwipeSubmitUptimeMs == 0L) 0L
+            else (FAST_SWIPE_SUBMIT_INTERVAL_MS - elapsed).coerceAtLeast(0L)
+        handler.removeCallbacks(fastSwipeDispatch)
+        handler.postDelayed(fastSwipeDispatch, delay)
+    }
+
+    private fun dispatchLatestFastSwipe() {
+        if ((!accepting && !finishRequested) || fallbackStarted) return
+        val request = pending ?: return
+        if (request.mode != ScrubMode.FAST_SWIPE) {
+            pump()
+            return
+        }
+        val elapsed = SystemClock.uptimeMillis() - lastFastSwipeSubmitUptimeMs
+        if (lastFastSwipeSubmitUptimeMs != 0L && elapsed < FAST_SWIPE_SUBMIT_INTERVAL_MS) {
+            handler.postDelayed(fastSwipeDispatch, FAST_SWIPE_SUBMIT_INTERVAL_MS - elapsed)
+            return
+        }
+        val previous = active
+        pending = null
+        active = request
+        lastFastSwipeSubmitUptimeMs = SystemClock.uptimeMillis()
+        handler.removeCallbacks(timeout)
+        if (previous != null) {
+            diagnostic("LATEST_WINS_SUPERSEDE oldToken=${previous.token} oldMode=${previous.mode} newToken=${request.token} newMode=${request.mode}")
+        }
         submit(request)
     }
 
@@ -429,6 +478,7 @@ internal class CupcakeScrubRequestCoordinator(
     }
 
     private companion object {
+        const val FAST_SWIPE_SUBMIT_INTERVAL_MS = 50L
         const val TAG = "CAPCAKE_SCRUB_COORDINATOR"
     }
 }
