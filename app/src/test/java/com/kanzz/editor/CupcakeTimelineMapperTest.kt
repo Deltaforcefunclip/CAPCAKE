@@ -101,6 +101,66 @@ class CupcakeTimelineMapperTest {
         assertEquals(600L, result?.sourcePositionMs)
     }
     @Test
+    fun reverseStepJustInsideNewClipUsesPreviousTrimmedSegment() {
+        val previous = VideoClip(
+            id = "trimmed-previous",
+            sourceUri = "content://media/video/a",
+            sourceStartMs = 2_000L,
+            durationMs = 1_000L,
+            sourceDurationMs = 20_000L,
+            timelineStartMs = 0L
+        )
+        val current = VideoClip(
+            id = "new-source",
+            sourceUri = "content://media/video/b",
+            sourceStartMs = 0L,
+            durationMs = 2_000L,
+            timelineStartMs = 1_000L
+        )
+
+        val target = CupcakeTimelineMapper.resolveStepTarget(
+            listOf(previous, current), 1_017L, -1
+        )
+        val mapped = CupcakeTimelineMapper.timelinePositionForStep(
+            listOf(previous, current), 1_017L, 2_983L, -1
+        )
+
+        assertEquals("trimmed-previous", target?.clip?.id)
+        assertEquals(3_000L, target?.sourcePositionMs)
+        assertEquals(983L, mapped)
+    }
+
+    @Test
+    fun forwardStepAtTrimmedEndUsesNextDifferentSourceSegment() {
+        val previous = VideoClip(
+            id = "trimmed-previous",
+            sourceUri = "content://media/video/a",
+            sourceStartMs = 2_000L,
+            durationMs = 1_000L,
+            sourceDurationMs = 20_000L,
+            timelineStartMs = 0L
+        )
+        val next = VideoClip(
+            id = "next-source",
+            sourceUri = "content://media/video/b",
+            sourceStartMs = 5_000L,
+            durationMs = 2_000L,
+            timelineStartMs = 1_000L
+        )
+
+        val target = CupcakeTimelineMapper.resolveStepTarget(
+            listOf(previous, next), 983L, 1
+        )
+        val mapped = CupcakeTimelineMapper.timelinePositionForStep(
+            listOf(previous, next), 983L, 5_017L, 1
+        )
+
+        assertEquals("next-source", target?.clip?.id)
+        assertEquals(5_000L, target?.sourcePositionMs)
+        assertEquals(1_017L, mapped)
+    }
+
+    @Test
     fun reverseStepAtCutSelectsPreviousClipEvenWhenSourceUriDiffers() {
         val previous = VideoClip(
             id = "previous",
