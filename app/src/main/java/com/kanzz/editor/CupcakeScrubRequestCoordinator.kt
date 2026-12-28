@@ -45,11 +45,8 @@ internal class CupcakeScrubRequestCoordinator(
     private var fallbackStarted = false
     private var sessionClipId: String? = null
     private var sessionSourceKey: String? = null
-    // Track mode changes during momentum. FAST_SWIPE is only used while velocity
-    // is high; the deceleration tail returns to normal scrub so the decoder can
-    // seek toward each newer target instead of advancing one opportunistic frame.
+    // Keep the same per-tick velocity classification as standalone #450.
     private var lastGestureMode: ScrubMode? = null
-    private var lastFastSwipeSubmitUptimeMs = 0L
     private val fastSwipeDispatch = Runnable { dispatchLatestFastSwipe() }
     private var fallbackPositionMs = 0L
     private var pendingStepDirection = 0
@@ -150,9 +147,8 @@ internal class CupcakeScrubRequestCoordinator(
             diagnostic("SAME_SOURCE_SEGMENT_CONTINUITY from=" + sessionClipId + " to=" + target.clipId + " source=" + target.sourceKey.takeLast(24))
             sessionClipId = target.clipId
         }
-        // Do not latch FAST_SWIPE for the entire fling. As OverScroller slows,
-        // requestScrubSeek classifies the tail as NORMAL_DRAG/SLOW_DRAG. This
-        // hands the decoder back to normal target-seeking before SETTLE_EXACT.
+        // Mode follows the actual OverScroller velocity on every animation tick,
+        // matching standalone #450. Do not add a separate momentum-mode latch.
         val effectiveMode = mode
         if (lastGestureMode != effectiveMode) {
             diagnostic(
@@ -203,9 +199,9 @@ internal class CupcakeScrubRequestCoordinator(
             handler.removeCallbacks(fastSwipeDispatch)
         }
         if (request.mode == ScrubMode.FAST_SWIPE) {
-            // Pointer events arrive every ~16ms, faster than a native decode
-            // (~45-50ms). Keep only the newest waypoint, but do not invalidate
-            // the decoder on every display tick or it cannot finish any frame.
+            // Kirim setiap tick OverScroller seperti standalone #450.
+            // NativeScrubEngine menyimpan satu pending terbaru dan membiarkan
+            // decode aktif selesai; jangan tambahkan throttle kedua di coordinator.
             scheduleFastSwipeDispatch()
             return
         }
@@ -257,7 +253,6 @@ internal class CupcakeScrubRequestCoordinator(
         handler.removeCallbacks(timeout)
         handler.removeCallbacks(finishHandoff)
         handler.removeCallbacks(fastSwipeDispatch)
-        lastFastSwipeSubmitUptimeMs = 0L
         diagnostic("PLAYBACK_STARTED_RESET generation=$generation")
     }
 
@@ -338,11 +333,10 @@ internal class CupcakeScrubRequestCoordinator(
 
     private fun scheduleFastSwipeDispatch() {
         if ((!accepting && !finishRequested) || fallbackStarted) return
-        val elapsed = SystemClock.uptimeMillis() - lastFastSwipeSubmitUptimeMs
-        val delay = if (lastFastSwipeSubmitUptimeMs == 0L) 0L
-            else (FAST_SWIPE_SUBMIT_INTERVAL_MS - elapsed).coerceAtLeast(0L)
+        // Coalesce hanya dalam satu main-loop turn. Batas throughput sesungguhnya
+        // berada di worker native, bukan timer 50-70ms pada coordinator.
         handler.removeCallbacks(fastSwipeDispatch)
-        handler.postDelayed(fastSwipeDispatch, delay)
+        handler.post(fastSwipeDispatch)
     }
 
     private fun dispatchLatestFastSwipe() {
@@ -352,15 +346,9 @@ internal class CupcakeScrubRequestCoordinator(
             pump()
             return
         }
-        val elapsed = SystemClock.uptimeMillis() - lastFastSwipeSubmitUptimeMs
-        if (lastFastSwipeSubmitUptimeMs != 0L && elapsed < FAST_SWIPE_SUBMIT_INTERVAL_MS) {
-            handler.postDelayed(fastSwipeDispatch, FAST_SWIPE_SUBMIT_INTERVAL_MS - elapsed)
-            return
-        }
         val previous = active
         pending = null
         active = request
-        lastFastSwipeSubmitUptimeMs = SystemClock.uptimeMillis()
         handler.removeCallbacks(timeout)
         if (previous != null) {
             diagnostic("LATEST_WINS_SUPERSEDE oldToken=${previous.token} oldMode=${previous.mode} newToken=${request.token} newMode=${request.mode}")
@@ -485,9 +473,6 @@ internal class CupcakeScrubRequestCoordinator(
     }
 
     private companion object {
-        // Sparse high-speed waypoints preserve decoder time for the deceleration
-        // tail, which switches to normal latest-target seeking below 650 dp/s.
-        const val FAST_SWIPE_SUBMIT_INTERVAL_MS = 50L
         const val TAG = "CAPCAKE_SCRUB_COORDINATOR"
     }
 }
