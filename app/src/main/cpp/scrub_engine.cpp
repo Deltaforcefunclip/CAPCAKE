@@ -1285,14 +1285,10 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         decoderCursorUs >= 0 &&
         targetUs > decoderCursorUs + 250000;
 
-    // Sparse fast-swipe waypoints can be several seconds apart. Keep
-    // walking the current GOP across those samples so each bounded decode
-    // slice advances the cursor and contributes a representative preview.
-    // SETTLE_EXACT independently repositions to the landing GOP when needed.
     const bool forwardTargetJump =
         mode == MODE_FAST_SWIPE &&
         eng->scrubForwardSeekPending &&
-        targetUs > eng->scrubForwardSeekTargetUs + 8000000;
+        targetUs > eng->scrubForwardSeekTargetUs + 1500000;
     const bool forwardSeekProgressed =
         mode == MODE_FAST_SWIPE &&
         !eng->needsResync &&
@@ -1344,12 +1340,6 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     int64_t pts = -1;
     bool eos = false;
     bool ok = false;
-    if (mode != MODE_FAST_SWIPE) {
-        // Do not carry tail convergence state across gestures or into exact landing.
-        eng->fastSwipeLastTargetUs = -1;
-        eng->fastSwipeStableTargetCount = 0;
-    }
-
     if (mode == MODE_FAST_SWIPE) {
         // Fast dragging is latest-frame-wins, not frame-by-frame playback.
         // Finish the current bounded GOP walk even if a newer pointer serial
@@ -1366,37 +1356,15 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         // Bound the WHOLE fast-flick request, not each individual output frame.
         // The previous per-frame 45ms budget was restarted on every loop
         // iteration, allowing one gesture sample to block for close to a second.
-        // Pointer targets converge as the fling reaches its predicted landing.
-        // Keep the normal 45ms slice for early waypoints, then spend up to
-        // 120ms on converged tail targets so the decoder can close the GOP gap
-        // progressively instead of leaving one large visual jump for SETTLE_EXACT.
-        if (eng->fastSwipeLastTargetUs >= 0 &&
-            std::llabs(targetUs - eng->fastSwipeLastTargetUs) <= 50000) {
-            ++eng->fastSwipeStableTargetCount;
-        } else {
-            eng->fastSwipeStableTargetCount = 0;
-        }
-        eng->fastSwipeLastTargetUs = targetUs;
-        // A converged landing can still be more than a second ahead of the
-        // current decoder cursor when the source GOP is long. Give this final
-        // preview slice enough time to advance visibly toward the landing;
-        // early fling waypoints remain tightly bounded at 45ms.
-        const int64_t fastDecodeBudgetUs =
-            eng->fastSwipeStableTargetCount >= 2 ? 360000 : 45000;
-        const int64_t fastDecodeDeadlineUs = nowUs() + fastDecodeBudgetUs;
-        if (fastDecodeBudgetUs > 45000) {
-            LOGI("SCRUB_FAST_TAIL_BUDGET targetUs=%lld stable=%d budgetUs=%lld",
-                 (long long)targetUs, eng->fastSwipeStableTargetCount,
-                 (long long)fastDecodeBudgetUs);
-        }
-        while (decodedFrames < 480 && nowUs() < fastDecodeDeadlineUs) {
+        const int64_t fastDecodeDeadlineUs = nowUs() + 45000;
+        while (decodedFrames < 180 && nowUs() < fastDecodeDeadlineUs) {
             int64_t decodedPts = -1;
             bool frameEos = false;
             const int64_t remainingBudgetUs = fastDecodeDeadlineUs - nowUs();
             if (remainingBudgetUs <= 0) break;
             const bool gotFrame = eng->decodeNextFrame(
                 env, false, &decodedPts, &frameEos, false, cacheFromUs,
-                -1, 180, 1000, remainingBudgetUs, true);
+                -1, 64, 1000, remainingBudgetUs, true);
             eos = eos || frameEos;
             if (!gotFrame) break;
             ++decodedFrames;
