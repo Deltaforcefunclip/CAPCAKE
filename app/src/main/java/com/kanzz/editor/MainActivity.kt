@@ -17830,11 +17830,7 @@ class TimelineView(
         scrubFlingScroller?.forceFinished(true)
         removeCallbacks(scrubFlingRunnable)
         val scroller = android.widget.OverScroller(context)
-        // Kurangi friction agar momentum menempuh jarak lebih jauh dan melambat
-        // lebih bertahap, bukan cepat mengerem di dekat titik awal.
-        scroller.setFriction(
-            android.view.ViewConfiguration.getScrollFriction() * 0.40f
-        )
+        // Gunakan friction default OverScroller, sama seperti standalone #450.
         scrubFlingScroller = scroller
         scrubFlingLastX = 0
         scrubFlingSampleIndex = 0
