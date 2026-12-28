@@ -17751,51 +17751,92 @@ class TimelineView(
     private var scrubVelocityTracker: VelocityTracker? = null
     private var scrubFlingScroller: android.widget.OverScroller? = null
     private var scrubFlingLastX = 0
+    private var scrubFlingFinalX = 0
+    private var scrubFlingLastDisplayX = 0
     private var scrubFlingSampleIndex = 0
     private var scrubFlingPreviewCount = 0
-    // Samakan Fast Swipe dengan standalone #450: waypoint awal jarang,
-    // lalu preview berbasis waktu semakin rapat mendekati landing.
+    // Pola Fast Swipe identik dengan standalone #450:
+    // empat waypoint awal, lalu tail preview 100/66/50ms menjelang landing.
     private val scrubFlingSampleFractions = floatArrayOf(0.10f, 0.30f, 0.52f, 0.68f)
-    private var scrubFlingStartOffsetPx = 0f
     private var scrubFlingStartedAtMs = 0L
     private var scrubFlingEstimatedDurationMs = 0L
     private var scrubFlingLastLandingPreviewAtMs = 0L
-    private var scrubFlingLastDispatchAtMs = 0L
     private var scrubFlingLastPreviewMs = Long.MIN_VALUE
     private val scrubFlingRunnable = object : Runnable {
         override fun run() {
             val scroller = scrubFlingScroller ?: return
             if (scroller.computeScrollOffset()) {
-                // Port langsung pola #450: satu sampel pada setiap tick
-                // OverScroller. Coordinator hanya menyimpan target terbaru dan
-                // mengirimnya sesuai kemampuan decoder.
-                val currentX = scroller.currX
-                val currentMs = (currentX / pixelsPerMs.coerceAtLeast(0.000001f))
-                    .roundToLong().coerceIn(0L, duration)
-                controller.offsetPx = currentX.toFloat() - width / 2f
+                val rawX = scroller.currX
+                // Jaga lintasan visual tetap monoton seperti standalone #450.
+                val displayX = when {
+                    scrubFlingFinalX > scrubFlingLastX -> maxOf(rawX, scrubFlingLastDisplayX)
+                    scrubFlingFinalX < scrubFlingLastX -> minOf(rawX, scrubFlingLastDisplayX)
+                    else -> rawX
+                }
+                scrubFlingLastDisplayX = displayX
+                controller.offsetPx = displayX.toFloat() - width / 2f
                 controller.clampOffset()
                 controller.positionMs = centerTime().coerceIn(0L, duration)
 
-                if (controller.positionMs != scrubFlingLastPreviewMs) {
-                    scrubFlingLastPreviewMs = controller.positionMs
-                    // Samakan dengan standalone Scrub Engine #450:
-                    // setiap tick OverScroller mengirim posisi terbaru dan mode
-                    // ditentukan dari velocity momentum aktual, bukan waypoint buatan.
-                    val speedDp = kotlin.math.abs(scroller.currVelocity) / density
-                    val mode = when {
-                        speedDp > 650f -> ScrubMode.FAST_SWIPE
-                        speedDp >= 140f -> ScrubMode.NORMAL_DRAG
-                        else -> ScrubMode.SLOW_DRAG
-                    }
-                    onFlingPreview(controller.positionMs, mode)
+                val totalDistance = kotlin.math.abs(scrubFlingFinalX - scrubFlingLastX)
+                val travelled = kotlin.math.abs(rawX - scrubFlingLastX)
+                val progress = if (totalDistance > 0) {
+                    (travelled.toFloat() / totalDistance.toFloat()).coerceIn(0f, 1f)
+                } else 1f
+
+                // Waypoint awal berdasarkan persentase jarak; semuanya tetap FAST_SWIPE.
+                var selectedIndex = -1
+                while (scrubFlingSampleIndex < scrubFlingSampleFractions.size &&
+                    progress >= scrubFlingSampleFractions[scrubFlingSampleIndex]
+                ) {
+                    selectedIndex = scrubFlingSampleIndex
+                    scrubFlingSampleIndex++
                 }
+                if (selectedIndex >= 0) {
+                    val fraction = scrubFlingSampleFractions[selectedIndex]
+                    val candidateX = scrubFlingLastX +
+                        ((scrubFlingFinalX - scrubFlingLastX) * fraction).roundToInt()
+                    val candidateMs = (candidateX / pixelsPerMs.coerceAtLeast(0.000001f))
+                        .roundToLong().coerceIn(0L, duration)
+                    if (candidateMs != scrubFlingLastPreviewMs) {
+                        scrubFlingLastPreviewMs = candidateMs
+                        onFlingPreview(candidateMs, ScrubMode.FAST_SWIPE)
+                        scrubFlingPreviewCount++
+                    }
+                }
+
+                // Tail preview makin rapat saat mendekati akhir momentum.
+                val elapsedMs = (android.os.SystemClock.uptimeMillis() - scrubFlingStartedAtMs)
+                    .coerceAtLeast(0L)
+                val remainingMs = (scrubFlingEstimatedDurationMs - elapsedMs).coerceAtLeast(0L)
+                if (remainingMs <= 1_500L) {
+                    val now = android.os.SystemClock.uptimeMillis()
+                    val intervalMs = when {
+                        remainingMs <= 500L -> 50L
+                        remainingMs <= 1_000L -> 66L
+                        else -> 100L
+                    }
+                    if (scrubFlingLastLandingPreviewAtMs == 0L ||
+                        now - scrubFlingLastLandingPreviewAtMs >= intervalMs
+                    ) {
+                        scrubFlingLastLandingPreviewAtMs = now
+                        val candidateMs = (displayX / pixelsPerMs.coerceAtLeast(0.000001f))
+                            .roundToLong().coerceIn(0L, duration)
+                        if (candidateMs != scrubFlingLastPreviewMs) {
+                            scrubFlingLastPreviewMs = candidateMs
+                            onFlingPreview(candidateMs, ScrubMode.FAST_SWIPE)
+                            scrubFlingPreviewCount++
+                        }
+                    }
+                }
+
                 invalidate()
                 onViewportChanged()
                 postOnAnimation(this)
             } else {
                 scrubFlingScroller = null
-                // Final exact target comes from OverScroller's predicted endpoint.
-                controller.offsetPx = scroller.finalX.toFloat() - width / 2f
+                // Landing final tetap memakai endpoint prediksi dan satu SETTLE_EXACT.
+                controller.offsetPx = scrubFlingFinalX.toFloat() - width / 2f
                 controller.clampOffset()
                 controller.positionMs = centerTime().coerceIn(0L, duration)
                 val finalPosition = controller.positionMs
@@ -17833,9 +17874,10 @@ class TimelineView(
         // Gunakan friction default OverScroller, sama seperti standalone #450.
         scrubFlingScroller = scroller
         scrubFlingLastX = 0
+        scrubFlingFinalX = 0
+        scrubFlingLastDisplayX = 0
         scrubFlingSampleIndex = 0
         scrubFlingPreviewCount = 0
-        scrubFlingLastDispatchAtMs = 0L
         // OverScroller works in absolute timeline pixels just like standalone
         // #450. Bounds match SharedTimelineController so it decelerates naturally
         // at the real project edges instead of being abruptly clamped by the view.
@@ -17849,12 +17891,14 @@ class TimelineView(
         scrubFlingLastLandingPreviewAtMs = 0L
         scrubFlingLastPreviewMs = controller.positionMs
         scrubFlingLastX = startScrollX
+        scrubFlingLastDisplayX = startScrollX
         scroller.fling(
             startScrollX, 0,
             -velocityPx.toInt(), 0,
             0, maxScrollX,
             0, 0
         )
+        scrubFlingFinalX = scroller.finalX
         // Estimasi durasi deceleration dari jarak prediksi dan velocity awal,
         // sama seperti perhitungan standalone #450.
         // Estimate duration from fling travel distance, not absolute finalX.
