@@ -129,6 +129,17 @@ internal class CupcakeScrubRequestCoordinator(
         }
         val target = adapter.resolveTimelinePosition(positionMs)
         if (target == null) {
+            // Overlay/audio tails and the empty area after the final video clip
+            // can extend the project timeline beyond the native video track.
+            // Keep the last native frame visible; this is not a decoder failure.
+            if (nativeFrameReady || active != null || pending != null || sessionSourceKey != null) {
+                diagnostic(
+                    "UNMAPPED_TIMELINE_GAP_IGNORED positionMs=$positionMs " +
+                        "nativeFrameReady=$nativeFrameReady active=${active?.token} " +
+                        "pending=${pending?.token}; keep_native_session=true"
+                )
+                return
+            }
             fallback(positionMs, "unmapped_timeline_target")
             return
         }
