@@ -162,6 +162,21 @@ internal class CupcakeScrubRequestCoordinator(
             clipId = target.clipId,
             sourceKey = target.sourceKey
         )
+        if (request.mode == ScrubMode.SETTLE_EXACT) {
+            val sameActiveLanding = active?.let {
+                it.mode == ScrubMode.SETTLE_EXACT && it.positionMs == request.positionMs
+            } == true
+            val samePendingLanding = pending?.let {
+                it.mode == ScrubMode.SETTLE_EXACT && it.positionMs == request.positionMs
+            } == true
+            if (samePendingLanding || (sameActiveLanding && pending == null)) {
+                diagnostic(
+                    "SETTLE_EXACT_DUPLICATE_IGNORED positionMs=${request.positionMs} " +
+                        "active=${active?.token} pending=${pending?.token}"
+                )
+                return
+            }
+        }
         pending = request
         diagnostic("REQUEST token=${request.token} generation=$generation timelineMs=$positionMs sourceMs=${target.sourcePositionMs} clip=${target.clipId}")
         pump()
