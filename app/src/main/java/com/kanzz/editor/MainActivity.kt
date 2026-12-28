@@ -17865,9 +17865,10 @@ class TimelineView(
         val velocityDp = kotlin.math.abs(velocityX) / densityScale
         if (velocityDp < 420f) return
 
-        // Standalone #450 memakai velocityTracker.xVelocity apa adanya; jangan
-        // membatasi ke 5000dp/s karena ini memangkas jarak dan momentum fling.
-        val velocityPx = velocityX
+        // Perbandingan menunjukkan jarak momentum CUPCAKE asli sekitar 1/2
+        // Scrub Engine untuk swipe setara. Travel OverScroller ~ velocity^2;
+        // faktor sqrt(2) mengoreksi jarak tanpa mengubah drag langsung/landing.
+        val velocityPx = velocityX * 1.41421356f
         scrubFlingScroller?.forceFinished(true)
         removeCallbacks(scrubFlingRunnable)
         val scroller = android.widget.OverScroller(context)
@@ -17900,6 +17901,13 @@ class TimelineView(
             0, 0
         )
         scrubFlingFinalX = scroller.finalX
+        Log.i(
+            "SCRUB_ENGINE",
+            "FLING_PROFILE rawVelocityPx=$velocityX adjustedVelocityPx=$velocityPx " +
+                "velocityDp=$velocityDp startX=$startScrollX finalX=\${scroller.finalX} " +
+                "travelPx=\${kotlin.math.abs(scroller.finalX - startScrollX)} " +
+                "estimatedFlingMs=\${scroller.duration} friction=0.010"
+        )
         // Estimasi durasi deceleration dari jarak prediksi dan velocity awal,
         // sama seperti perhitungan standalone #450.
         // Estimate duration from fling travel distance, not absolute finalX.
