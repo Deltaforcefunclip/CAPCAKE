@@ -50,13 +50,13 @@ class NativeScrubEngine : CupcakeScrubEngine {
         val forceFlush: Boolean,
         val direction: Int,
         val serial: Long,
-        val onClipInfo: ((VideoClipInfo) -> Unit)?
+        val onClipInfo: ((VideoClipInfo) -> Unit)?,
+        val onFrameRendered: ((ScrubFrameResult) -> Unit)?
     )
 
     private val pendingScrub = AtomicReference<PendingScrubRequest?>(null)
     private val scrubSerial = AtomicLong(0L)
     private val isScrubDraining = AtomicBoolean(false)
-    @Volatile private var scrubCallback: ((ScrubFrameResult) -> Unit)? = null
 
     companion object {
         private const val TAG = "CupcakeScrubEngine"
@@ -242,7 +242,6 @@ class NativeScrubEngine : CupcakeScrubEngine {
         onFrameRendered: ((ScrubFrameResult) -> Unit)?
     ) {
         val serial = scrubSerial.incrementAndGet()
-        scrubCallback = onFrameRendered
         pendingScrub.set(
             PendingScrubRequest(
                 appContext = context.applicationContext,
@@ -255,7 +254,8 @@ class NativeScrubEngine : CupcakeScrubEngine {
                 forceFlush = forceFlush,
                 direction = direction.coerceIn(-1, 1),
                 serial = serial,
-                onClipInfo = onClipInfo
+                onClipInfo = onClipInfo,
+                onFrameRendered = onFrameRendered
             )
         )
         // Supersede stale decode immediately so the newest drag target
@@ -324,7 +324,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
                             timelinePosMs = req.timelinePosMs,
                             clipSegmentId = req.clipSegmentId
                         )
-                        scrubCallback?.let { cb -> mainHandler.post { cb(res) } }
+                        req.onFrameRendered?.let { cb -> mainHandler.post { cb(res) } }
                         continue
                     }
 
@@ -355,7 +355,7 @@ class NativeScrubEngine : CupcakeScrubEngine {
                         timelinePosMs = req.timelinePosMs,
                         clipSegmentId = req.clipSegmentId
                     )
-                    scrubCallback?.let { cb -> mainHandler.post { cb(res) } }
+                    req.onFrameRendered?.let { cb -> mainHandler.post { cb(res) } }
                 }
             } finally {
                 isScrubDraining.set(false)
