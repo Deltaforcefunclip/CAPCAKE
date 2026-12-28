@@ -1344,6 +1344,12 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     int64_t pts = -1;
     bool eos = false;
     bool ok = false;
+    if (mode != MODE_FAST_SWIPE) {
+        // Do not carry tail convergence state across gestures or into exact landing.
+        eng->fastSwipeLastTargetUs = -1;
+        eng->fastSwipeStableTargetCount = 0;
+    }
+
     if (mode == MODE_FAST_SWIPE) {
         // Fast dragging is latest-frame-wins, not frame-by-frame playback.
         // Finish the current bounded GOP walk even if a newer pointer serial
