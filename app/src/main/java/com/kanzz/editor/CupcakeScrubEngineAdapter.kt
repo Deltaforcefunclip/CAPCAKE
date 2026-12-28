@@ -60,39 +60,13 @@ class CupcakeScrubEngineAdapter(
         )
     }
 
-    fun timelinePositionForSource(referenceTimelineMs: Long, sourcePositionMs: Long): Long? {
-        val clips = clipManager.clips.toList()
-        val current = CupcakeTimelineMapper.resolve(clips, referenceTimelineMs)?.clip ?: return null
-
-        // A reverse frame-step can decode one source frame before the current
-        // split's sourceStartMs. Mapping that PTS through the current segment
-        // clamps it to offset 0, so the timeline remains on the cut. The next
-        // reverse tap then anchors to the same frame and appears stuck.
-        // Resolve the neighboring split that actually owns the returned PTS.
-        val sourceClip = when {
-            sourcePositionMs < current.sourceStartMs -> clips
-                .asSequence()
-                .filter { it.sourceUri == current.sourceUri }
-                .filter { it.timelineStartMs < current.timelineStartMs }
-                .filter { sourcePositionMs >= it.sourceStartMs && sourcePositionMs <= it.sourceEndMs }
-                .maxByOrNull { it.sourceEndMs }
-            sourcePositionMs > current.sourceEndMs -> clips
-                .asSequence()
-                .filter { it.sourceUri == current.sourceUri }
-                .filter { it.timelineStartMs > current.timelineStartMs }
-                .filter { sourcePositionMs >= it.sourceStartMs && sourcePositionMs <= it.sourceEndMs }
-                .minByOrNull { it.sourceStartMs }
-            else -> current
-        } ?: current
-
-        val speed = sourceClip.speed
-            .takeIf { it.isFinite() && it > 0f }
-            ?.coerceIn(0.25f, 4f) ?: 1f
-        val sourceOffsetMs = (sourcePositionMs - sourceClip.sourceStartMs)
-            .coerceIn(0L, sourceClip.durationMs.coerceAtLeast(0L))
-        return sourceClip.timelineStartMs +
-            (sourceOffsetMs.toDouble() / speed.toDouble()).toLong()
-    }
+    fun timelinePositionForSource(
+        referenceTimelineMs: Long,
+        sourcePositionMs: Long,
+        direction: Int = 0
+    ): Long? = CupcakeTimelineMapper.timelinePositionForStep(
+        clipManager.clips.toList(), referenceTimelineMs, sourcePositionMs, direction
+    )
 
     /** Map native source PTS back to the exact split segment that issued the request. */
     fun timelinePositionForSource(clipId: String, sourcePositionMs: Long): Long? {
@@ -157,11 +131,15 @@ class CupcakeScrubEngineAdapter(
         onResult: (FrameStepResult) -> Unit
     ): Boolean {
         if (released) return false
-        val target = resolveTimelinePosition(timelinePositionMs) ?: return false
+        val target = CupcakeTimelineMapper.resolveStepTarget(
+            clipManager.clips.toList(), timelinePositionMs, direction
+        ) ?: return false
+        if (target.clip.isImage) return false
+        val uri = runCatching { Uri.parse(target.clip.sourceUri) }.getOrNull() ?: return false
         engine.stepFrameInClip(
             context = appContext,
-            sourceKey = target.sourceKey,
-            uri = target.uri,
+            sourceKey = target.clip.sourceUri,
+            uri = uri,
             direction = if (direction < 0) -1 else 1,
             fallbackSourceMs = target.sourcePositionMs,
             onClipInfo = onClipInfo,
