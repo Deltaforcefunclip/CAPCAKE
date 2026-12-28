@@ -17792,7 +17792,7 @@ class TimelineView(
                     val earlyWaypoint = scrubFlingPreviewCount == 0 && progress >= 0.12f ||
                         scrubFlingPreviewCount == 1 && progress >= 0.35f
                     val landingTailWaypoint = progress >= 0.45f &&
-                        (scrubFlingLastDispatchAtMs == 0L || sinceDispatchMs >= 70L)
+                        (scrubFlingLastDispatchAtMs == 0L || sinceDispatchMs >= 50L)
                     if (earlyWaypoint || landingTailWaypoint) {
                         scrubFlingPreviewCount++
                         scrubFlingLastDispatchAtMs = android.os.SystemClock.uptimeMillis()
