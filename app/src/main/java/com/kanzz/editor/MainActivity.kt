@@ -17783,7 +17783,6 @@ class TimelineView(
                         .coerceAtLeast(1f)
                     val progress = (kotlin.math.abs(currentX - scrubFlingStartOffsetPx) /
                         travelPx).coerceIn(0f, 1f)
-                    val elapsedMs = android.os.SystemClock.uptimeMillis() - scrubFlingStartedAtMs
                     val sinceDispatchMs = android.os.SystemClock.uptimeMillis() -
                         scrubFlingLastDispatchAtMs
                     // Dua waypoint cukup untuk mengenali arah perjalanan. Setelah
