@@ -17906,7 +17906,7 @@ class TimelineView(
             "FLING_PROFILE rawVelocityPx=$velocityX adjustedVelocityPx=$velocityPx " +
                 "velocityDp=$velocityDp startX=$startScrollX finalX=${scroller.finalX} " +
                 "travelPx=${kotlin.math.abs(scroller.finalX - startScrollX)} " +
-                "estimatedFlingMs=${scroller.duration} friction=0.010"
+                "friction=0.010"
         )
         // Estimasi durasi deceleration dari jarak prediksi dan velocity awal,
         // sama seperti perhitungan standalone #450.
