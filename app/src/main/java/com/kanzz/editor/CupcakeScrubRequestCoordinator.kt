@@ -485,7 +485,9 @@ internal class CupcakeScrubRequestCoordinator(
     }
 
     private companion object {
-        const val FAST_SWIPE_SUBMIT_INTERVAL_MS = 50L
+        // Sparse high-speed waypoints preserve decoder time for the deceleration
+        // tail, which switches to normal latest-target seeking below 650 dp/s.
+        const val FAST_SWIPE_SUBMIT_INTERVAL_MS = 70L
         const val TAG = "CAPCAKE_SCRUB_COORDINATOR"
     }
 }
