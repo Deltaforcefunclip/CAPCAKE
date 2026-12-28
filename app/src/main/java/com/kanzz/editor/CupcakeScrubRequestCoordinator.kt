@@ -390,8 +390,22 @@ internal class CupcakeScrubRequestCoordinator(
         request: Request,
         result: ScrubFrameResult
     ) {
-        if (requestGeneration != generation || active?.token != request.token) {
-            Log.w(TAG, "STALE_RESULT token=${request.token} requestGeneration=$requestGeneration currentGeneration=$generation")
+        if (requestGeneration != generation) {
+            Log.w(TAG, "STALE_RESULT token=${request.token} requestGeneration=${requestGeneration} currentGeneration=${generation}")
+            return
+        }
+        if (active?.token != request.token) {
+            // Standalone #450 presents an in-flight FAST_SWIPE frame even when
+            // a newer target arrived during decode. Native now does the same;
+            // expose that valid frame without allowing an older source to win.
+            if (request.mode == ScrubMode.FAST_SWIPE &&
+                result.success && request.sourceKey == sessionSourceKey) {
+                nativeFrameReady = true
+                bridge.onFrameRendered(surfaceGeneration, true)
+                diagnostic("FAST_SWIPE_INFLIGHT_FRAME_PRESENTED token=${request.token} ptsMs=${result.renderedPtsMs} active=${active?.token}")
+            } else {
+                Log.w(TAG, "STALE_RESULT token=${request.token} active=${active?.token} currentGeneration=${generation}")
+            }
             return
         }
         handler.removeCallbacks(timeout)
