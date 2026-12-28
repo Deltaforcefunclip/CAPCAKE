@@ -1377,15 +1377,19 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             eng->fastSwipeStableTargetCount = 0;
         }
         eng->fastSwipeLastTargetUs = targetUs;
+        // A converged landing can still be more than a second ahead of the
+        // current decoder cursor when the source GOP is long. Give this final
+        // preview slice enough time to advance visibly toward the landing;
+        // early fling waypoints remain tightly bounded at 45ms.
         const int64_t fastDecodeBudgetUs =
-            eng->fastSwipeStableTargetCount >= 2 ? 120000 : 45000;
+            eng->fastSwipeStableTargetCount >= 2 ? 360000 : 45000;
         const int64_t fastDecodeDeadlineUs = nowUs() + fastDecodeBudgetUs;
         if (fastDecodeBudgetUs > 45000) {
             LOGI("SCRUB_FAST_TAIL_BUDGET targetUs=%lld stable=%d budgetUs=%lld",
                  (long long)targetUs, eng->fastSwipeStableTargetCount,
                  (long long)fastDecodeBudgetUs);
         }
-        while (decodedFrames < 240 && nowUs() < fastDecodeDeadlineUs) {
+        while (decodedFrames < 480 && nowUs() < fastDecodeDeadlineUs) {
             int64_t decodedPts = -1;
             bool frameEos = false;
             const int64_t remainingBudgetUs = fastDecodeDeadlineUs - nowUs();
