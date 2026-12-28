@@ -177,8 +177,21 @@ internal class CupcakeScrubRequestCoordinator(
                 return
             }
         }
-        pending = request
         diagnostic("REQUEST token=${request.token} generation=$generation timelineMs=$positionMs sourceMs=${target.sourcePositionMs} clip=${target.clipId}")
+        val inFlight = active
+        if (inFlight != null &&
+            (request.mode == ScrubMode.FAST_SWIPE || request.mode == ScrubMode.SETTLE_EXACT)) {
+            // Match standalone #450: publish the newest target immediately so
+            // NativeScrubEngine can invalidate the stale decode on its worker.
+            // The decoder remains single-threaded; only request ownership changes.
+            pending = null
+            active = request
+            handler.removeCallbacks(timeout)
+            diagnostic("LATEST_WINS_SUPERSEDE oldToken=${inFlight.token} oldMode=${inFlight.mode} newToken=${request.token} newMode=${request.mode}")
+            submit(request)
+            return
+        }
+        pending = request
         pump()
     }
 
@@ -296,6 +309,10 @@ internal class CupcakeScrubRequestCoordinator(
         val request = pending ?: return
         pending = null
         active = request
+        submit(request)
+    }
+
+    private fun submit(request: Request) {
         val requestGeneration = generation
         val surfaceGeneration = bridge.currentSurfaceGeneration()
         handler.removeCallbacks(timeout)
