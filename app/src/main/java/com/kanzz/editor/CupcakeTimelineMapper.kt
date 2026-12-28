@@ -47,11 +47,32 @@ internal object CupcakeTimelineMapper {
         direction: Int
     ): Mapping? {
         val current = resolve(clips, timelinePositionMs) ?: return null
-        if (direction >= 0 || timelinePositionMs != current.clip.timelineStartMs) return current
-        val previous = clips.asSequence()
-            .filter { !it.isImage && it.timelineEndMs <= current.clip.timelineStartMs }
-            .maxByOrNull { it.timelineEndMs } ?: return current
-        return Mapping(previous, previous.sourceEndMs)
+        val clip = current.clip
+        val speed = clip.speed
+            .takeIf { it.isFinite() && it > 0f }
+            ?.coerceIn(0.25f, 4f) ?: 1f
+        // One frame-step may cross a cut even when the playhead is a frame
+        // inside the adjacent clip. Use a small source-frame tolerance so the
+        // decoder opens the correct source before it can expose trimmed-away
+        // frames from the previous/next file.
+        val boundaryToleranceTimelineMs = (34.0 / speed.toDouble()).toLong().coerceAtLeast(1L)
+        if (direction < 0 &&
+            timelinePositionMs - clip.timelineStartMs <= boundaryToleranceTimelineMs
+        ) {
+            val previous = clips.asSequence()
+                .filter { !it.isImage && it.timelineEndMs <= clip.timelineStartMs }
+                .maxByOrNull { it.timelineEndMs }
+            if (previous != null) return Mapping(previous, previous.sourceEndMs)
+        }
+        if (direction > 0 &&
+            clip.timelineEndMs - timelinePositionMs <= boundaryToleranceTimelineMs
+        ) {
+            val next = clips.asSequence()
+                .filter { !it.isImage && it.timelineStartMs >= clip.timelineEndMs }
+                .minByOrNull { it.timelineStartMs }
+            if (next != null) return Mapping(next, next.sourceStartMs)
+        }
+        return current
     }
 
     /** Map a decoded step PTS to the timeline clip that owns it, including a
@@ -62,29 +83,11 @@ internal object CupcakeTimelineMapper {
         sourcePositionMs: Long,
         direction: Int
     ): Long? {
-        val current = resolve(clips, referenceTimelineMs)?.clip ?: return null
-        var owner = current
-        if (sourcePositionMs < current.sourceStartMs || sourcePositionMs > current.sourceEndMs) {
-            val adjacent = when {
-                direction < 0 && sourcePositionMs < current.sourceStartMs ->
-                    clips.asSequence()
-                        .filter { !it.isImage && it.timelineEndMs <= current.timelineStartMs }
-                        .maxByOrNull { it.timelineEndMs }
-                direction > 0 && sourcePositionMs > current.sourceEndMs ->
-                    clips.asSequence()
-                        .filter { !it.isImage && it.timelineStartMs >= current.timelineEndMs }
-                        .minByOrNull { it.timelineStartMs }
-                else -> null
-            }
-            if (adjacent != null) owner = adjacent
-            else {
-                owner = clips.asSequence()
-                    .filter { it.sourceUri == current.sourceUri }
-                    .filter { if (direction < 0) it.timelineStartMs < current.timelineStartMs else it.timelineStartMs > current.timelineStartMs }
-                    .filter { sourcePositionMs >= it.sourceStartMs && sourcePositionMs <= it.sourceEndMs }
-                    .firstOrNull() ?: current
-            }
-        }
+        // Resolve the same segment used to open the native decoder. Do not
+        // infer ownership from the currently visible clip: at a cross-source
+        // cut the returned PTS belongs to the adjacent source, not this one.
+        val owner = resolveStepTarget(clips, referenceTimelineMs, direction)?.clip
+            ?: return null
         val speed = owner.speed.takeIf { it.isFinite() && it > 0f }?.coerceIn(0.25f, 4f) ?: 1f
         val offset = (sourcePositionMs - owner.sourceStartMs)
             .coerceIn(0L, owner.durationMs.coerceAtLeast(0L))
