@@ -17873,7 +17873,9 @@ class TimelineView(
         val velocityDp = kotlin.math.abs(velocityX) / densityScale
         if (velocityDp < 420f) return
 
-        val velocityPx = velocityX.coerceIn(-5000f * densityScale, 5000f * densityScale)
+        // Standalone #450 memakai velocityTracker.xVelocity apa adanya; jangan
+        // membatasi ke 5000dp/s karena ini memangkas jarak dan momentum fling.
+        val velocityPx = velocityX
         scrubFlingScroller?.forceFinished(true)
         removeCallbacks(scrubFlingRunnable)
         val scroller = android.widget.OverScroller(context)
