@@ -1334,26 +1334,23 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         decoderCursorUs >= 0 &&
         targetUs > decoderCursorUs + 250000;
 
-    const bool forwardTargetJump =
-        mode == MODE_FAST_SWIPE &&
-        eng->scrubForwardSeekPending &&
-        targetUs > eng->scrubForwardSeekTargetUs + 1500000;
+    // During FAST_SWIPE, keep walking the active GOP even when the
+    // playhead target advances by more than 1.5s between preview submissions.
+    // Re-seeking on every large fling waypoint repeatedly resets the decoder
+    // before it can publish intermediate frames. Continue only while the
+    // extractor/codec demonstrably advances; otherwise the normal resync
+    // conditions below still recover the decoder.
     const bool forwardSeekProgressed =
         mode == MODE_FAST_SWIPE &&
         !eng->needsResync &&
         eng->scrubForwardSeekPending &&
         nowUs() - eng->scrubForwardSeekLastCallUs <= 250000 &&
         targetUs >= eng->scrubForwardSeekTargetUs &&
-        !forwardTargetJump &&
         (eng->diagQueuedBuffers > eng->scrubForwardQueuedAtLastCall ||
          eng->diagDequeuedBuffers > eng->scrubForwardDequeuedAtLastCall);
     const bool continueForwardSeek = forwardSeekProgressed && !reverseTarget;
-    // Reposition on a large jump between sparse flick samples. Small target
-    // advances keep the current GOP warm, while a >1.5s jump starts near the
-    // new target instead of letting preview PTS trail the moving playhead.
-    // Reverse cache misses still seek to the preceding sync frame.
     bool doFlush = !continueForwardSeek &&
-        (forceFlush || eng->needsResync || reverseTarget || forwardTargetJump ||
+        (forceFlush || eng->needsResync || reverseTarget ||
          settleNeedsLandingGop ||
          (eng->lastPtsUs >= 0 && targetUs - eng->lastPtsUs > 1500000));
     if (doFlush) {
