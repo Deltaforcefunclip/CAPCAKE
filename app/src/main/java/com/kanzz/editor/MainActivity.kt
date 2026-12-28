@@ -678,7 +678,7 @@ class MainActivity : AppCompatActivity() {
             onResult = { result ->
                 if (!result.success || result.renderedPtsMs < 0L) { onComplete?.invoke(false, 17L); return@stepFrame }
                 val frameMs = sourcePosition?.let { kotlin.math.abs(result.renderedPtsMs - it).coerceAtLeast(1L) } ?: 17L
-                val stepped = adapter.timelinePositionForSource(position, result.renderedPtsMs) ?: position
+                val stepped = adapter.timelinePositionForSource(position, result.renderedPtsMs, direction) ?: position
                 pendingScrubPositionMs = stepped; timelineController.positionMs = stepped
                 nativePreviewRetained = true; isTimelineScrubbing = false
                 recordScrubEngineDiagnostic("NATIVE_STEP_TIMELINE positionMs=$stepped ptsMs=${result.renderedPtsMs} direction=$direction")
