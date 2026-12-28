@@ -357,13 +357,16 @@ internal class CupcakeScrubRequestCoordinator(
             pump()
             return
         }
-        val previous = active
+        // Match standalone #450 worker semantics: never invalidate an in-flight
+        // FAST_SWIPE decode. Keep only the newest pending target and dispatch it
+        // after the current decode callback completes.
+        if (active != null) {
+            diagnostic("FAST_SWIPE_WAIT_INFLIGHT active=${active?.token} pending=${request.token}")
+            return
+        }
         pending = null
         active = request
         handler.removeCallbacks(timeout)
-        if (previous != null) {
-            diagnostic("LATEST_WINS_SUPERSEDE oldToken=${previous.token} oldMode=${previous.mode} newToken=${request.token} newMode=${request.mode}")
-        }
         submit(request)
     }
 
