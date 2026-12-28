@@ -3719,11 +3719,10 @@ class MainActivity : AppCompatActivity() {
                 }
             },
             onFlingPreview = { position ->
-                // Biarkan requestScrubSeek mengklasifikasikan kecepatan momentum
-                // per tick: FAST_SWIPE saat masih cepat, lalu NORMAL_DRAG/SLOW_DRAG
-                // ketika OverScroller melambat. Momentum hanya menggerakkan playhead;
-                // jalur preview mengikuti mode scrub normal pada kecepatan rendah.
-                requestScrubSeek(position)
+                // Keep native fast-preview decoding active through the full
+                // inertial tail; normal target-seeking is too slow for dense
+                // previews before the exact landing frame.
+                requestScrubSeek(position, forceFastSwipe = true)
             },
             onFlingSettled = { position ->
                 requestScrubSeek(position, forceExact = true)
@@ -5811,10 +5810,7 @@ class MainActivity : AppCompatActivity() {
         val speedDp = pxPerSec / resources.displayMetrics.density.coerceAtLeast(0.1f)
         val mode = when {
             forceExact || scrubGestureForcedPrecision -> ScrubMode.SETTLE_EXACT
-            // Keep native fast-preview decoding active through the momentum
-            // tail. Normal/slow target-seeking takes 125-220ms per frame and
-            // leaves too few visible previews before SETTLE_EXACT.
-            forceFastSwipe || speedDp > 140.0 -> ScrubMode.FAST_SWIPE
+            forceFastSwipe || speedDp > 650.0 -> ScrubMode.FAST_SWIPE
             speedDp >= 140.0 -> ScrubMode.NORMAL_DRAG
             else -> ScrubMode.SLOW_DRAG
         }
