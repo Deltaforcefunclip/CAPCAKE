@@ -17749,6 +17749,8 @@ class TimelineView(
     private var scrubFlingScroller: android.widget.OverScroller? = null
     private var scrubFlingLastX = 0
     private var scrubFlingSampleIndex = 0
+    private var scrubFlingPreviewCount = 0
+    private val scrubFlingMaxPreviewCount = 8
     // Samakan Fast Swipe dengan standalone #450: waypoint awal jarang,
     // lalu preview berbasis waktu semakin rapat mendekati landing.
     private val scrubFlingSampleFractions = floatArrayOf(0.10f, 0.30f, 0.52f, 0.68f)
@@ -17795,8 +17797,11 @@ class TimelineView(
                             (scroller.finalX - scrubFlingStartOffsetPx) * fraction
                         val candidateMs = (candidateScrollX / pixelsPerMs)
                             .roundToLong().coerceIn(0L, duration)
-                        if (candidateMs != scrubFlingLastPreviewMs) {
+                        if (candidateMs != scrubFlingLastPreviewMs &&
+                            scrubFlingPreviewCount < scrubFlingMaxPreviewCount
+                        ) {
                             scrubFlingLastPreviewMs = candidateMs
+                            scrubFlingPreviewCount++
                             onFlingPreview(candidateMs)
                         }
                     }
@@ -17843,8 +17848,11 @@ class TimelineView(
 
         scrubFlingLastLandingPreviewAtMs = now
         val candidateMs = centerTime().coerceIn(0L, duration)
-        if (candidateMs != scrubFlingLastPreviewMs) {
+        if (candidateMs != scrubFlingLastPreviewMs &&
+            scrubFlingPreviewCount < scrubFlingMaxPreviewCount
+        ) {
             scrubFlingLastPreviewMs = candidateMs
+            scrubFlingPreviewCount++
             onFlingPreview(candidateMs)
         }
     }
@@ -17872,6 +17880,7 @@ class TimelineView(
         scrubFlingScroller = scroller
         scrubFlingLastX = 0
         scrubFlingSampleIndex = 0
+        scrubFlingPreviewCount = 0
         // OverScroller works in absolute timeline pixels just like standalone
         // #450. Bounds match SharedTimelineController so it decelerates naturally
         // at the real project edges instead of being abruptly clamped by the view.
@@ -17893,10 +17902,10 @@ class TimelineView(
         )
         // Estimasi durasi deceleration dari jarak prediksi dan velocity awal,
         // sama seperti perhitungan standalone #450.
-        scrubFlingEstimatedDurationMs = if (kotlin.math.abs(velocityPx) > 0f) {
-            (kotlin.math.abs(scroller.finalX).toDouble() * 2_000.0 /
-                kotlin.math.abs(velocityPx).toDouble()).toLong().coerceAtLeast(1L)
-        } else 0L
+        // OverScroller already knows the actual deceleration duration.
+        // Do not derive it from absolute finalX: the timeline offset would
+        // inflate the estimate and suppress the adaptive landing-tail previews.
+        scrubFlingEstimatedDurationMs = scroller.duration.toLong().coerceAtLeast(1L)
         postOnAnimation(scrubFlingRunnable)
     }
 
