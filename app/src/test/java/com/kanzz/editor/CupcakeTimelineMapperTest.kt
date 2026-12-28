@@ -100,6 +100,55 @@ class CupcakeTimelineMapperTest {
         assertEquals("segment-b", result?.clip?.id)
         assertEquals(600L, result?.sourcePositionMs)
     }
+    @Test
+    fun reverseStepAtCutSelectsPreviousClipEvenWhenSourceUriDiffers() {
+        val previous = VideoClip(
+            id = "previous",
+            sourceUri = "content://media/video/a",
+            sourceStartMs = 2_000L,
+            durationMs = 1_000L,
+            timelineStartMs = 0L
+        )
+        val current = VideoClip(
+            id = "current",
+            sourceUri = "content://media/video/b",
+            sourceStartMs = 5_000L,
+            durationMs = 2_000L,
+            timelineStartMs = 1_000L
+        )
+
+        val target = CupcakeTimelineMapper.resolveStepTarget(
+            listOf(previous, current), 1_000L, -1
+        )
+
+        assertEquals("previous", target?.clip?.id)
+        assertEquals(3_000L, target?.sourcePositionMs)
+    }
+
+    @Test
+    fun reverseStepResultMapsBackIntoPreviousDifferentSourceClip() {
+        val previous = VideoClip(
+            id = "previous",
+            sourceUri = "content://media/video/a",
+            sourceStartMs = 2_000L,
+            durationMs = 1_000L,
+            timelineStartMs = 0L
+        )
+        val current = VideoClip(
+            id = "current",
+            sourceUri = "content://media/video/b",
+            sourceStartMs = 5_000L,
+            durationMs = 2_000L,
+            timelineStartMs = 1_000L
+        )
+
+        val mapped = CupcakeTimelineMapper.timelinePositionForStep(
+            listOf(previous, current), 1_000L, 2_983L, -1
+        )
+
+        assertEquals(983L, mapped)
+    }
+
 }
 
 
