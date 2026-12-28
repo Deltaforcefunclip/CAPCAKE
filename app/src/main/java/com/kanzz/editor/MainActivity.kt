@@ -5811,7 +5811,10 @@ class MainActivity : AppCompatActivity() {
         val speedDp = pxPerSec / resources.displayMetrics.density.coerceAtLeast(0.1f)
         val mode = when {
             forceExact || scrubGestureForcedPrecision -> ScrubMode.SETTLE_EXACT
-            forceFastSwipe || speedDp > 650.0 -> ScrubMode.FAST_SWIPE
+            // Keep native fast-preview decoding active through the momentum
+            // tail. Normal/slow target-seeking takes 125-220ms per frame and
+            // leaves too few visible previews before SETTLE_EXACT.
+            forceFastSwipe || speedDp > 140.0 -> ScrubMode.FAST_SWIPE
             speedDp >= 140.0 -> ScrubMode.NORMAL_DRAG
             else -> ScrubMode.SLOW_DRAG
         }
