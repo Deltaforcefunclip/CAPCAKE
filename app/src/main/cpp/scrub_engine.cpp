@@ -1179,20 +1179,18 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
 
         int64_t decodedPts = -1;
         bool eos = false;
-        // One output frame per waypoint, as in #450. Let an in-flight frame
-        // finish even if a newer pointer sample arrives; only the newest serial
-        // may present it, while the cached decode remains useful to the next one.
-        const bool decoded = eng->decodeNextFrame(
-            env, false, &decodedPts, &eos, false, -1, -1, 250, 2000, 0, true);
-        const bool requestStillCurrent =
-            eng->latestSerial.load(std::memory_order_acquire) == serial;
-        int64_t renderedPts = -1;
-        const bool presented = decoded && requestStillCurrent &&
-            eng->renderCachedFrame(decodedPts, true, &renderedPts);
+        // Match standalone #450: one decoded frame is presented immediately,
+        // even if a newer waypoint arrived during this decode. The worker then
+        // consumes the newest pending target. This preserves visible motion
+        // instead of discarding every in-flight frame under 60Hz pointer input.
+        // Fast preview bypasses FBO cache copy and renders the decoder output
+        // directly to the native Surface, as in the standalone engine.
+        const bool presented = eng->decodeNextFrame(
+            env, true, &decodedPts, &eos, true, -1, -1, 250, 2000, 0, true);
         if (presented) {
-            eng->lastPtsUs = renderedPts;
+            eng->lastPtsUs = decodedPts;
             eng->resumeNeedsResync = false;
-            stats[0] = renderedPts;
+            stats[0] = decodedPts;
         }
         stats[1] = nowUs() - t0;
         stats[3] = eos ? 1 : 0;
