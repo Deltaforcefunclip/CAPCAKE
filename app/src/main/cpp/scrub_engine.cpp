@@ -1152,6 +1152,55 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         return JNI_TRUE;
     }
 
+    // FAST_SWIPE native path follows standalone #450: decode one useful
+    // frame per latest waypoint and reposition when the visible decoder PTS
+    // falls more than 1.5s behind the moving target. Do not keep walking a
+    // stale GOP indefinitely; that was the source of the multi-second preview lag.
+    if (mode == MODE_FAST_SWIPE && !reverseTarget) {
+        const bool fastNeedsResync =
+            forceFlush || eng->needsResync ||
+            (eng->lastPtsUs >= 0 && targetUs - eng->lastPtsUs > 1500000);
+        if (fastNeedsResync) {
+            AMediaExtractor_seekTo(eng->extractor, targetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+            AMediaCodec_flush(eng->codec);
+            eng->inputEos = false;
+            eng->outputEos = false;
+            eng->needsResync = false;
+            eng->resumeNeedsResync = false;
+            eng->scrubForwardSeekPending = false;
+            eng->scrubForwardSeekTargetUs = -1;
+            eng->reverseRefillPending = false;
+            eng->reverseRefillCursorUs = -1;
+            stats[2] = 1;
+            LOGI("SCRUB_FAST_LANDING_GOP targetUs=%lld lastPtsUs=%lld gapUs=%lld",
+                 (long long)targetUs, (long long)eng->lastPtsUs,
+                 (long long)(eng->lastPtsUs >= 0 ? targetUs - eng->lastPtsUs : 0));
+        }
+
+        int64_t decodedPts = -1;
+        bool eos = false;
+        // One output frame per waypoint, as in #450. Let an in-flight frame
+        // finish even if a newer pointer sample arrives; only the newest serial
+        // may present it, while the cached decode remains useful to the next one.
+        const bool decoded = eng->decodeNextFrame(
+            env, false, &decodedPts, &eos, false, -1, -1, 250, 2000, 0, true);
+        const bool requestStillCurrent =
+            eng->latestSerial.load(std::memory_order_acquire) == serial;
+        int64_t renderedPts = -1;
+        const bool presented = decoded && requestStillCurrent &&
+            eng->renderCachedFrame(decodedPts, true, &renderedPts);
+        if (presented) {
+            eng->lastPtsUs = renderedPts;
+            eng->resumeNeedsResync = false;
+            stats[0] = renderedPts;
+        }
+        stats[1] = nowUs() - t0;
+        stats[3] = eos ? 1 : 0;
+        stats[8] = (jlong)eng->frameCache.size();
+        env->SetLongArrayRegion(outStats, 0, 9, stats);
+        return presented ? JNI_TRUE : JNI_FALSE;
+    }
+
     // Reverse drag needs a GOP refill path, not a one-frame seek on every
     // pointer update. Decode forward from the preceding sync frame into the
     // texture cache, then present only the newest requested target. The refill
