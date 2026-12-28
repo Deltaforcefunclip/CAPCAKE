@@ -17809,7 +17809,7 @@ class TimelineView(
                 val elapsedMs = (android.os.SystemClock.uptimeMillis() - scrubFlingStartedAtMs)
                     .coerceAtLeast(0L)
                 val remainingMs = (scrubFlingEstimatedDurationMs - elapsedMs).coerceAtLeast(0L)
-                if (remainingMs <= 1_500L) {
+                if (remainingMs <= 2_500L) {
                     val now = android.os.SystemClock.uptimeMillis()
                     val intervalMs = when {
                         remainingMs <= 500L -> 50L
@@ -17871,7 +17871,9 @@ class TimelineView(
         scrubFlingScroller?.forceFinished(true)
         removeCallbacks(scrubFlingRunnable)
         val scroller = android.widget.OverScroller(context)
-        // Gunakan friction default OverScroller, sama seperti standalone #450.
+        // Perlambat momentum lebih bertahap agar fase tengah tetap melaju,
+        // sementara ekor landing memberi decoder waktu menyiapkan frame.
+        scroller.setFriction(0.010f)
         scrubFlingScroller = scroller
         scrubFlingLastX = 0
         scrubFlingFinalX = 0
