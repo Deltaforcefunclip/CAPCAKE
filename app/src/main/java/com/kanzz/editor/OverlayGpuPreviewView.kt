@@ -56,7 +56,12 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
     private var transform0Handle = 0
     private var transform1Handle = 0
     private var cropHandle = 0
-    private var inputMatrix = FloatArray(16)
+    private var inputMatrix = FloatArray(16).apply {
+        this[0] = 1f
+        this[5] = 1f
+        this[10] = 1f
+        this[15] = 1f
+    }
     private val framePending = AtomicBoolean(false)
     @Volatile private var generation = 0L
     @Volatile private var sourceWidth = 16
@@ -70,7 +75,7 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
     @Volatile private var cropTop = 0f
     @Volatile private var cropRight = 0f
     @Volatile private var cropBottom = 0f
-    @Volatile private var inputListener: ((Input) -> Unit)? = null
+    @Volatile private var inputListener: ((Input?) -> Unit)? = null
 
     private val vertices: FloatBuffer = ByteBuffer.allocateDirect(16 * 4)
         .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
@@ -89,7 +94,8 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         setWillNotDraw(false)
     }
 
-    fun setOnInputSurfaceReadyListener(listener: ((Input) -> Unit)?) {
+    /** Listener must detach any player output synchronously when it receives null. */
+    fun setOnInputSurfaceReadyListener(listener: ((Input?) -> Unit)?) {
         inputListener = listener
         val current = inputSurface
         if (listener != null && current != null) {
@@ -207,7 +213,6 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         check(EGL14.eglMakeCurrent(eglDisplay, eglWindow, eglWindow, eglContext)) {
             "Overlay EGL make-current failed"
         }
-        EGLExt.eglPresentationTimeANDROID(eglDisplay, eglWindow, System.nanoTime())
         GLES20.glViewport(0, 0, max(1, width), max(1, height))
         GLES20.glDisable(GLES20.GL_DEPTH_TEST)
         GLES20.glEnable(GLES20.GL_BLEND)
@@ -319,6 +324,8 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         val handler = renderHandler
         val thread = renderThread
         val surface = inputSurface
+        // Give the owner a synchronous chance to detach Media3 before its Surface is released.
+        runCatching { inputListener?.invoke(null) }
         renderHandler = null
         renderThread = null
         generation += 1L
@@ -337,6 +344,7 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
                 releaseGl()
             } finally {
                 runCatching { surface?.release() }
+                runCatching { inputTexture?.release() }
                 if (inputSurface === surface) inputSurface = null
                 inputTexture = null
                 released.countDown()
@@ -369,8 +377,6 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
     }
 
     private fun releaseGl() {
-        runCatching { inputTexture?.release() }
-        inputTexture = null
         if (oesTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(oesTexture), 0)
         oesTexture = 0
         if (program != 0) GLES20.glDeleteProgram(program)
