@@ -1251,7 +1251,14 @@ class MainActivity : AppCompatActivity() {
             if (::timeLabel.isInitialized && (player.isPlaying || player.playWhenReady || isLayerTailPlaying)) updateTime()
             viewInvalidateOverlayTracks()
             overlaySelectionOverlay?.postInvalidateOnAnimation()
-            if (isTimelineScrubbing) syncOverlayVideoPreview()
+            // Overlay hanya mengikuti NORMAL_DRAG/SLOW_DRAG.
+            // Momentum Fast Swipe sengaja dilewati agar decoder overlay tidak
+            // menambah beban pada jalur landing native.
+            if (isTimelineScrubbing && !scrubFastSwipeModeLatched &&
+                !runCatching { timeline.isScrubFlingActive() }.getOrDefault(false)
+            ) {
+                syncOverlayVideoPreview()
+            }
             updateGlTransitionPreview()
             handler.postDelayed(this, 33L)
         }
@@ -11212,8 +11219,8 @@ class MainActivity : AppCompatActivity() {
                 } else if (isTimelineScrubbing) {
                     // Scrub lambat tetap harus menggerakkan frame overlay.
                     // Ambang drift kecil mencegah posisi tertahan di dalam toleransi lama 55 ms.
-                    if (now - session.lastHardSeekAtMs >= 60L &&
-                        kotlin.math.abs(overlayPlayer.currentPosition - localPosition) > 12L
+                    if (now - session.lastHardSeekAtMs >= 35L &&
+                        kotlin.math.abs(overlayPlayer.currentPosition - localPosition) > 5L
                     ) {
                         overlayPlayer.seekTo(localPosition)
                         session.lastHardSeekAtMs = now
