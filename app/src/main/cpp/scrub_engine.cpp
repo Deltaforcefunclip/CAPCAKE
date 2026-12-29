@@ -1416,8 +1416,16 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         // the predicted landing. The exact target remains the final authority.
         const int64_t catchupDeadlineUs = nowUs() + 700000;
         int catchupFrames = 0;
+        int catchupEmptyPolls = 0;
         bool reachedLanding = false;
         while (catchupFrames < 48 && nowUs() < catchupDeadlineUs) {
+            // A single decodeNextFrame call is only a bounded poll window.
+            // TRY_AGAIN_LATER is not a terminal failure: keep polling while
+            // this landing request owns the decoder, otherwise the first
+            // temporary output gap would abort progressive catch-up.
+            if (eng->latestSerial.load(std::memory_order_acquire) != serial) {
+                break;
+            }
             int64_t decodedPts = -1;
             bool frameEos = false;
             const bool gotFrame = eng->decodeNextFrame(
@@ -1425,7 +1433,12 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
                 true, 0, -1, 32, 1000, 18000, false
             );
             eos = eos || frameEos;
-            if (!gotFrame) break;
+            if (!gotFrame) {
+                ++catchupEmptyPolls;
+                if (frameEos) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                continue;
+            }
             ++catchupFrames;
             pts = decodedPts;
             if (decodedPts + eng->frameDeltaUs / 2 >= targetUs || frameEos) {
@@ -1461,9 +1474,10 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         } else {
             pts = -1;
         }
-        LOGI("SCRUB_SETTLE_PROGRESSIVE targetUs=%lld catchupFrames=%d reachedLanding=%d presented=%d elapsedMs=%.1f",
-             (long long)targetUs, catchupFrames, reachedLanding ? 1 : 0,
-             ok ? 1 : 0, (double)(nowUs() - t0) / 1000.0);
+        LOGI("SCRUB_SETTLE_PROGRESSIVE targetUs=%lld catchupFrames=%d emptyPolls=%d reachedLanding=%d presented=%d elapsedMs=%.1f",
+             (long long)targetUs, catchupFrames, catchupEmptyPolls,
+             reachedLanding ? 1 : 0, ok ? 1 : 0,
+             (double)(nowUs() - t0) / 1000.0);
     } else {
         // Non-landing scrub modes retain their existing coalesced decode path.
         const bool decoded = eng->decodeNextFrame(
