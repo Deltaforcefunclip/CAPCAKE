@@ -313,9 +313,6 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         runCatching { inputSurface?.release() }
         inputSurface = null
         inputTexture = null
-        inputListener?.let { listener ->
-            mainHandler.post { if (inputListener === listener) listener(null as? Input ?: return@post) }
-        }
         generation += 1L
     }
 
