@@ -1409,12 +1409,63 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             eng->lastPtsUs = cachedRenderPts;
             eng->resumeNeedsResync = false;
         }
+    } else if (mode == MODE_SETTLE_EXACT) {
+        // Landing catch-up is visual, not a single hidden decode followed by
+        // an abrupt jump to the target. After re-anchoring to the landing GOP,
+        // present each decoded frame in order while the decoder approaches
+        // the predicted landing. The exact target remains the final authority.
+        const int64_t catchupDeadlineUs = nowUs() + 700000;
+        int catchupFrames = 0;
+        bool reachedLanding = false;
+        while (catchupFrames < 48 && nowUs() < catchupDeadlineUs) {
+            int64_t decodedPts = -1;
+            bool frameEos = false;
+            const bool gotFrame = eng->decodeNextFrame(
+                env, false, &decodedPts, &frameEos,
+                true, 0, -1, 32, 1000, 18000, false
+            );
+            eos = eos || frameEos;
+            if (!gotFrame) break;
+            ++catchupFrames;
+            pts = decodedPts;
+            if (decodedPts + eng->frameDeltaUs / 2 >= targetUs || frameEos) {
+                reachedLanding = true;
+                break;
+            }
+        }
+        const bool requestStillCurrent =
+            eng->latestSerial.load(std::memory_order_acquire) == serial;
+        int64_t cachedRenderPts = -1;
+        if (requestStillCurrent && reachedLanding) {
+            ok = eng->renderCachedFrame(targetUs, true, &cachedRenderPts);
+        }
+        if (!ok && requestStillCurrent) {
+            // If the bounded visual catch-up did not reach the landing, finish
+            // with the existing exact-target decode. Intermediate frames shown
+            // above remain in order; this final decode preserves frame accuracy.
+            const bool decodedLanding = eng->decodeNextFrame(
+                env, false, &pts, &eos,
+                false, -1, targetUs, 250, 2000, 0, true
+            );
+            const bool stillCurrent =
+                eng->latestSerial.load(std::memory_order_acquire) == serial;
+            if (decodedLanding && stillCurrent) {
+                ok = eng->renderCachedFrame(targetUs, true, &cachedRenderPts,
+                                            reverseTarget);
+            }
+        }
+        if (ok) {
+            pts = cachedRenderPts;
+            eng->lastPtsUs = cachedRenderPts;
+            eng->resumeNeedsResync = false;
+        } else {
+            pts = -1;
+        }
+        LOGI("SCRUB_SETTLE_PROGRESSIVE targetUs=%lld catchupFrames=%d reachedLanding=%d presented=%d elapsedMs=%.1f",
+             (long long)targetUs, catchupFrames, reachedLanding ? 1 : 0,
+             ok ? 1 : 0, (double)(nowUs() - t0) / 1000.0);
     } else {
-        // Scrub requests are coalesced by the Kotlin worker. Let the active
-        // decode finish its bounded seek even if a newer pointer serial arrives:
-        // this advances the real decoder cursor and fills the cache for the
-        // newest request. Never present this intermediate frame unless its
-        // request is still the latest one.
+        // Non-landing scrub modes retain their existing coalesced decode path.
         const bool decoded = eng->decodeNextFrame(
             env, false, &pts, &eos,
             false, -1, targetUs, 250, 2000, 0, true
@@ -1423,15 +1474,13 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             eng->latestSerial.load(std::memory_order_acquire) == serial;
         int64_t cachedRenderPts = -1;
         ok = decoded && requestStillCurrent &&
-            eng->renderCachedFrame(targetUs, mode == MODE_SETTLE_EXACT,
-                                   &cachedRenderPts, reverseTarget);
+            eng->renderCachedFrame(targetUs, false, &cachedRenderPts,
+                                   reverseTarget);
         if (ok) {
             pts = cachedRenderPts;
             eng->lastPtsUs = cachedRenderPts;
             eng->resumeNeedsResync = false;
         } else if (decoded) {
-            // The decoded image is intentionally retained in cache; the next
-            // coalesced request can present it or continue from this cursor.
             pts = -1;
         }
     }
