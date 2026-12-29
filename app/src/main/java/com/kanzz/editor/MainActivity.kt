@@ -3879,35 +3879,13 @@ class MainActivity : AppCompatActivity() {
             }
 
             private fun startPanFling(velocityX: Float) {
-                val velocity = velocityX.coerceIn(-5000f, 5000f)
-                if (kotlin.math.abs(velocity) < 450f) return
-
-                // Jarak momentum dihitung dari kecepatan awal dengan perlambatan bertahap.
-                val duration = (kotlin.math.abs(velocity) * 0.16f)
-                    .toInt().coerceIn(220, 850)
-                val totalDistance = velocity * duration / 2000f
-                var previousFraction = 0f
+                // Area kosong memakai mesin momentum yang sama persis dengan
+                // TimelineView utama: OverScroller, velocity scaling, waypoint,
+                // landing tail, dan SETTLE_EXACT tidak dibuat ulang di sini.
                 flingAnimator?.cancel()
-                flingAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                    this.duration = duration.toLong()
-                    interpolator = DecelerateInterpolator(1.8f)
-                    addUpdateListener { animator ->
-                        val fraction = animator.animatedValue as Float
-                        val delta = totalDistance * (fraction - previousFraction)
-                        previousFraction = fraction
-                        applyPanDelta(delta)
-                    }
-                    addListener(object : android.animation.AnimatorListenerAdapter() {
-                        override fun onAnimationEnd(animation: android.animation.Animator) {
-                            if (flingAnimator === this@apply) {
-                                handler.removeCallbacks(scrubFinishRunnable)
-                                handler.postDelayed(scrubFinishRunnable, 140L)
-                                flingAnimator = null
-                            }
-                        }
-                    })
-                    start()
-                }
+                flingAnimator = null
+                handler.removeCallbacks(scrubFinishRunnable)
+                timeline.startExternalTimelineFling(velocityX)
             }
 
             override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
@@ -17955,6 +17933,11 @@ class TimelineView(
                 kotlin.math.abs(velocityPx).toDouble()).toLong().coerceAtLeast(1L)
         } else 0L
         postOnAnimation(scrubFlingRunnable)
+    }
+
+    /** Gunakan profil fling timeline utama dari gesture area timeline lainnya. */
+    fun startExternalTimelineFling(velocityX: Float) {
+        startTimelineFling(velocityX)
     }
 
     private var moved = false
