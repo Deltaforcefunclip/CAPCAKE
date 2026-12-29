@@ -1254,9 +1254,13 @@ class MainActivity : AppCompatActivity() {
             // Overlay hanya mengikuti NORMAL_DRAG/SLOW_DRAG.
             // Momentum Fast Swipe sengaja dilewati agar decoder overlay tidak
             // menambah beban pada jalur landing native.
-            if (isTimelineScrubbing && !scrubFastSwipeModeLatched &&
+            if (isTimelineScrubbing &&
                 !runCatching { timeline.isScrubFlingActive() }.getOrDefault(false)
             ) {
+                // Jangan gunakan scrubFastSwipeModeLatched sebagai pengunci:
+                // drag normal yang sesaat cepat dapat terklasifikasi FAST_SWIPE,
+                // padahal belum ada momentum OverScroller. Overlay tetap mengikuti
+                // drag langsung; hanya gerakan fling/momentum yang dilewati.
                 syncOverlayVideoPreview()
             }
             updateGlTransitionPreview()
