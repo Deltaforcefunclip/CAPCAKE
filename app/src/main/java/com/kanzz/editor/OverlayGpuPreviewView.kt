@@ -260,14 +260,19 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
         val texture = SurfaceTexture(oesTexture)
         inputTexture = texture
+        generation += 1L
+        val token = generation
         texture.setOnFrameAvailableListener({
-            framePending.set(true)
-            requestFrame()
+            // Ignore callbacks from a retired producer after a renderer restart.
+            // Otherwise an old SurfaceTexture could schedule updateTexImage() on
+            // the new GL context and consume the wrong input texture.
+            if (generation == token && inputTexture === texture) {
+                framePending.set(true)
+                requestFrame()
+            }
         }, renderHandler)
         val surface = Surface(texture)
         inputSurface = surface
-        generation += 1L
-        val token = generation
         mainHandler.post {
             val listener = inputListener
             if (listener != null && generation == token && inputSurface === surface) {
