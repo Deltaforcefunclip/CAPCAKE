@@ -8635,6 +8635,9 @@ class MainActivity : AppCompatActivity() {
                         if (selectedOverlayVideoClipId != null) {
                             pushUndoSnapshot()
                             overlayVideoClips.removeAll { it.id == selectedOverlayVideoClipId }
+                            OverlayGopIndexCache.retainSources(
+                                overlayVideoClips.filterNot { it.isImage }.map { it.sourceUri }.toSet()
+                            )
                             clearOverlayVideoSelection()
                             refreshOverlayVideoTracks(); saveCurrentProject(); updateToolMenu()
                         } else if (selectedEffectClipId != null) {
@@ -8680,6 +8683,9 @@ class MainActivity : AppCompatActivity() {
                                             clip.startTimeMs < removedEndMs && clip.endTimeMs > removedStartMs
                                         }.map { it.id }.toSet()
                                         overlayVideoClips.removeAll { it.id in removedOverlayIds }
+                                        OverlayGopIndexCache.retainSources(
+                                            overlayVideoClips.filterNot { it.isImage }.map { it.sourceUri }.toSet()
+                                        )
                                         overlayVideoClips.forEach { clip ->
                                             if (clip.startTimeMs >= removedEndMs) clip.startTimeMs = (clip.startTimeMs - removedDurationMs).coerceAtLeast(0L)
                                         }
