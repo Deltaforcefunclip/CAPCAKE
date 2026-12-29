@@ -185,12 +185,13 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         check(EGL14.eglChooseConfig(eglDisplay, attributes, 0, configs, 0, 1, count, 0) && count[0] > 0) {
             "Overlay EGL RGBA config unavailable"
         }
-        eglConfig = configs[0]
+        val config = configs[0] ?: error("Overlay EGL config missing")
+        eglConfig = config
         val contextAttributes = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
-        eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, contextAttributes, 0)
+        eglContext = EGL14.eglCreateContext(eglDisplay, config, EGL14.EGL_NO_CONTEXT, contextAttributes, 0)
         check(eglContext != EGL14.EGL_NO_CONTEXT) { "Overlay EGL context creation failed" }
         eglWindow = EGL14.eglCreateWindowSurface(
-            eglDisplay, eglConfig, output,
+            eglDisplay, config, output,
             intArrayOf(EGL14.EGL_NONE), 0
         )
         check(eglWindow != EGL14.EGL_NO_SURFACE) { "Overlay EGL window creation failed" }
