@@ -3903,6 +3903,12 @@ class MainActivity : AppCompatActivity() {
             override fun onTouchEvent(event: MotionEvent): Boolean {
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        // Area kosong di bawah layer harus bisa menghentikan fling
+                        // yang sedang dijalankan TimelineView utama.
+                        val brakedMainTimelineFling = timeline.brakeScrubFlingFromEmptyArea()
+                        if (brakedMainTimelineFling) {
+                            recordPlaybackDiagnostic("FLING_BRAKED source=EMPTY_AREA_TAP")
+                        }
                         flingAnimator?.cancel()
                         flingAnimator = null
                         handler.removeCallbacks(scrubFinishRunnable)
@@ -17882,6 +17888,28 @@ class TimelineView(
                 if (kotlin.math.abs(x - seamX) <= 12f * density) return false
             }
         }
+        return true
+    }
+
+    /**
+     * Ketukan pada area kosong di bawah layer menghentikan momentum timeline
+     * tepat pada frame yang sedang terlihat, tanpa menjalankan landing lama.
+     */
+    fun brakeScrubFlingFromEmptyArea(): Boolean {
+        if (!isScrubFlingActive()) return false
+        scrubFlingScroller?.forceFinished(true)
+        scrubFlingScroller = null
+        removeCallbacks(scrubFlingRunnable)
+        removeCallbacks(scrubSettleRunnable)
+        scrubVelocityTracker?.recycle()
+        scrubVelocityTracker = null
+        isScrubbingTimeline = false
+        invalidate()
+        Log.i(
+            "SCRUB_ENGINE",
+            "FLING_BRAKED source=EMPTY_AREA positionMs=" + controller.positionMs +
+                " offsetPx=" + controller.offsetPx
+        )
         return true
     }
 
