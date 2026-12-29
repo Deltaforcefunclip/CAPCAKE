@@ -195,6 +195,11 @@ class MainActivity : AppCompatActivity() {
         val dreamyPreviewState: DreamyPreviewState = DreamyPreviewState(),
         var lastChromaRefreshAtMs: Long = 0L,
         var previewCropSignature: String? = null,
+        // Keep only the newest target while the overlay decoder is busy.
+        var pendingScrubLocalPositionMs: Long = -1L,
+        var scrubSeekRunnable: Runnable? = null,
+        var lastScrubSeekDispatchAtMs: Long = 0L,
+        var wasScrubbing: Boolean = false,
         var failed: Boolean = false
     )
     private val overlayPreviewSessions = linkedMapOf<String, OverlayPreviewSession>()
@@ -1233,6 +1238,9 @@ class MainActivity : AppCompatActivity() {
             val coordinator = scrubRequestCoordinator
             if (coordinator != null) { coordinator.request(target, ScrubMode.SETTLE_EXACT, 0); coordinator.finish(target) }
             else { seekTimelinePosition(target); isTimelineScrubbing = false; updateTime() }
+            handler.postDelayed({
+                if (!isFinishing && !isDestroyed && !isTimelineScrubbing) syncOverlayVideoPreview()
+            }, 140L)
         }
     }
 
@@ -10926,6 +10934,43 @@ class MainActivity : AppCompatActivity() {
         return session
     }
 
+    /**
+     * Coalesce rapid timeline updates into a bounded overlay seek cadence.
+     * The last rendered frame stays visible while the decoder resolves the
+     * newest target; obsolete intermediate seeks are deliberately discarded.
+     */
+    private fun queueOverlayScrubSeek(
+        clip: OverlayVideoClip,
+        session: OverlayPreviewSession,
+        localPositionMs: Long
+    ) {
+        session.pendingScrubLocalPositionMs = localPositionMs.coerceIn(0L, clip.durationMs.coerceAtLeast(0L))
+        if (session.scrubSeekRunnable != null) return
+
+        val now = android.os.SystemClock.elapsedRealtime()
+        val cadenceMs = 90L
+        val delayMs = (cadenceMs - (now - session.lastScrubSeekDispatchAtMs)).coerceAtLeast(0L)
+        val task = Runnable {
+            session.scrubSeekRunnable = null
+            if (overlayPreviewSessions[clip.id] !== session || session.failed || !isTimelineScrubbing) return@Runnable
+            val target = session.pendingScrubLocalPositionMs
+            session.pendingScrubLocalPositionMs = -1L
+            if (target < 0L) return@Runnable
+
+            // Use a small seek tolerance during motion; exact is restored at landing.
+            session.player.setSeekParameters(SeekParameters(50_000L, 50_000L))
+            session.player.seekTo(target)
+            val dispatchedAt = android.os.SystemClock.elapsedRealtime()
+            session.lastScrubSeekDispatchAtMs = dispatchedAt
+            session.lastHardSeekAtMs = dispatchedAt
+            recordPlaybackDiagnostic(
+                "OVERLAY_SCRUB_SEEK clip=${clip.id.take(8)} target=${target}ms coalesced=true"
+            )
+        }
+        session.scrubSeekRunnable = task
+        handler.postDelayed(task, delayMs)
+    }
+
     private fun clearOverlayPreviewSessions() {
         overlayPreviewSessions.values.toList().forEach { session ->
             runCatching { session.player.stop() }
@@ -11221,19 +11266,34 @@ class MainActivity : AppCompatActivity() {
                             overlayPlayer.setPlaybackSpeed(masterSpeed)
                     }
                 } else if (isTimelineScrubbing) {
-                    // Scrub lambat tetap harus menggerakkan frame overlay.
-                    // Ambang drift kecil mencegah posisi tertahan di dalam toleransi lama 55 ms.
-                    if (now - session.lastHardSeekAtMs >= 35L &&
-                        kotlin.math.abs(overlayPlayer.currentPosition - localPosition) > 5L
-                    ) {
-                        overlayPlayer.seekTo(localPosition)
-                        session.lastHardSeekAtMs = now
-                    }
+                    // Jangan membanjiri decoder dengan seek baru setiap 33 ms.
+                    // Simpan target terbaru dan buang target antara yang sudah usang.
+                    session.wasScrubbing = true
                     if (kotlin.math.abs(overlayPlayer.playbackParameters.speed - masterSpeed) > 0.005f) {
                         overlayPlayer.setPlaybackSpeed(masterSpeed)
                     }
+                    if (kotlin.math.abs(overlayPlayer.currentPosition - localPosition) > 5L ||
+                        session.pendingScrubLocalPositionMs >= 0L
+                    ) {
+                        queueOverlayScrubSeek(clip, session, localPosition)
+                    }
                 } else if (!player.isPlaying) {
-                    if (kotlin.math.abs(overlayPlayer.currentPosition - localPosition) > 45L) overlayPlayer.seekTo(localPosition)
+                    if (session.wasScrubbing) {
+                        session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
+                        session.scrubSeekRunnable = null
+                        session.pendingScrubLocalPositionMs = -1L
+                        overlayPlayer.setSeekParameters(SeekParameters.EXACT)
+                        overlayPlayer.seekTo(localPosition)
+                        session.lastHardSeekAtMs = now
+                        session.lastScrubSeekDispatchAtMs = now
+                        session.wasScrubbing = false
+                        recordPlaybackDiagnostic(
+                            "OVERLAY_SCRUB_SETTLE clip=${clip.id.take(8)} target=${localPosition}ms exact=true"
+                        )
+                    } else if (kotlin.math.abs(overlayPlayer.currentPosition - localPosition) > 45L) {
+                        overlayPlayer.setSeekParameters(SeekParameters.EXACT)
+                        overlayPlayer.seekTo(localPosition)
+                    }
                     overlayPlayer.setPlaybackSpeed(masterSpeed)
                 }
             }
