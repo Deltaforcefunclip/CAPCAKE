@@ -17818,9 +17818,9 @@ class TimelineView(
                 if (remainingMs <= 3_500L) {
                     val now = android.os.SystemClock.uptimeMillis()
                     val intervalMs = when {
-                        remainingMs <= 500L -> 33L
-                        remainingMs <= 1_000L -> 50L
-                        else -> 80L
+                        remainingMs <= 500L -> 24L
+                        remainingMs <= 1_000L -> 33L
+                        else -> 50L
                     }
                     if (scrubFlingLastLandingPreviewAtMs == 0L ||
                         now - scrubFlingLastLandingPreviewAtMs >= intervalMs
