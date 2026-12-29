@@ -11243,7 +11243,8 @@ class MainActivity : AppCompatActivity() {
                     session.preparedClipId = clip.id
                     session.preparedSourceUri = clip.sourceUri
                     if (!clip.isImage) OverlayGopIndexCache.request(this, clip.sourceUri)
-                    if (!previousSourceUri.isNullOrBlank() && overlayVideoClips.none { it.id != clip.id && it.sourceUri == previousSourceUri }) {
+                    if (!previousSourceUri.isNullOrBlank() && previousSourceUri != clip.sourceUri &&
+                        overlayVideoClips.none { it.id != clip.id && it.sourceUri == previousSourceUri }) {
                         OverlayGopIndexCache.invalidate(this, previousSourceUri)
                     }
                     session.lastClockSyncAtMs = now
