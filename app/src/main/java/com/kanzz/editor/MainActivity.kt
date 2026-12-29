@@ -17858,6 +17858,33 @@ class TimelineView(
     /** Momentum masih aktif sampai OverScroller benar-benar selesai. */
     fun isScrubFlingActive(): Boolean = scrubFlingScroller?.isFinished == false
 
+    /**
+     * Sentuhan pada ruang kosong saat momentum berjalan berfungsi sebagai rem.
+     * Klip dan tombol transisi tetap mempertahankan fungsi sentuh normalnya.
+     */
+    private fun shouldBrakeScrubFlingAt(x: Float, y: Float): Boolean {
+        if (!isScrubFlingActive()) return false
+
+        val trackTop = 27f * density
+        val trackBottom = 92f * density
+        if (y in trackTop..trackBottom) {
+            val tappedTime = controller.xToTime(x)
+            val hitClip = videoClips.clips.firstOrNull {
+                tappedTime >= it.timelineStartMs && tappedTime < it.timelineEndMs
+            }
+            if (hitClip != null) return false
+
+            // Jangan mengambil alih tombol transisi di antara dua klip.
+            val clipsOnScreen = displayedClipPositions()
+            for (index in 0 until (clipsOnScreen.size - 1).coerceAtLeast(0)) {
+                val (leftClip, leftStart) = clipsOnScreen[index]
+                val seamX = timeToX(leftStart + leftClip.timelineDurationMs)
+                if (kotlin.math.abs(x - seamX) <= 12f * density) return false
+            }
+        }
+        return true
+    }
+
     /** Hentikan momentum/settle timeline sebelum frame-step mengambil alih. */
     fun cancelScrubMotionForFrameStep() {
         scrubFlingScroller?.forceFinished(true)
@@ -17942,6 +17969,8 @@ class TimelineView(
     }
 
     private var moved = false
+    // Menandai sentuhan yang dipakai untuk menghentikan momentum, bukan memilih klip.
+    private var scrubBrakeGesture = false
     private var isSelected = false
     private var selectedClipId: String? = null
 
@@ -18984,6 +19013,39 @@ class TimelineView(
     override fun onTouchEvent(event: MotionEvent): Boolean {
 
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            if (shouldBrakeScrubFlingAt(event.x, event.y)) {
+                // Bekukan posisi yang sedang terlihat; jangan lompat ke koordinat jari.
+                scrubFlingScroller?.forceFinished(true)
+                scrubFlingScroller = null
+                removeCallbacks(scrubFlingRunnable)
+                removeCallbacks(scrubSettleRunnable)
+                scrubVelocityTracker?.recycle()
+                scrubVelocityTracker = VelocityTracker.obtain()
+                scrubVelocityTracker?.addMovement(event)
+                scrubBrakeGesture = true
+                downX = event.x
+                downY = event.y
+                lastX = event.x
+                moved = false
+                pointerDown = true
+                isPinchGesture = false
+                isDraggingClip = false
+                pressedClip = null
+                pressedTransition = null
+                trimClipId = null
+                trimEdge = 0
+                dragSnapTargetMs = null
+                isScrubbingTimeline = true
+                scaleDetector.onTouchEvent(event)
+                parent?.requestDisallowInterceptTouchEvent(true)
+                invalidate()
+                Log.i(
+                    "SCRUB_ENGINE",
+                    "FLING_BRAKED positionMs=${controller.positionMs} offsetPx=${controller.offsetPx}"
+                )
+                return true
+            }
+            scrubBrakeGesture = false
             scrubFlingScroller?.forceFinished(true)
             scrubFlingScroller = null
             removeCallbacks(scrubFlingRunnable)
@@ -18992,6 +19054,67 @@ class TimelineView(
         }
         scrubVelocityTracker?.addMovement(event)
         scaleDetector.onTouchEvent(event)
+
+        // Gesture rem tidak boleh berubah menjadi tap, pemilihan klip, trim, atau long-press.
+        if (scrubBrakeGesture) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    if (event.pointerCount != 1 || isPinchGesture) return true
+                    if (abs(event.x - downX) > dp(3)) moved = true
+                    if (moved) {
+                        val dx = event.x - lastX
+                        offset -= dx
+                        clampOffset()
+                        lastX = event.x
+                        position = centerTime().coerceIn(0L, duration)
+                        onChange(position)
+                        invalidate()
+                        onViewportChanged()
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    isPinchGesture = true
+                    moved = true
+                    return true
+                }
+                MotionEvent.ACTION_POINTER_UP -> return true
+                MotionEvent.ACTION_UP -> {
+                    scrubVelocityTracker?.computeCurrentVelocity(1000)
+                    val swipeVelocityX = scrubVelocityTracker?.xVelocity ?: 0f
+                    scrubVelocityTracker?.recycle()
+                    scrubVelocityTracker = null
+                    pointerDown = false
+                    if (moved && !isPinchGesture) {
+                        removeCallbacks(scrubSettleRunnable)
+                        postDelayed(scrubSettleRunnable, 140L)
+                        startTimelineFling(swipeVelocityX)
+                    } else {
+                        isScrubbingTimeline = false
+                        removeCallbacks(scrubSettleRunnable)
+                    }
+                    scrubBrakeGesture = false
+                    isPinchGesture = false
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    invalidate()
+                    return true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    scrubVelocityTracker?.recycle()
+                    scrubVelocityTracker = null
+                    pointerDown = false
+                    scrubBrakeGesture = false
+                    isScrubbingTimeline = false
+                    isPinchGesture = false
+                    removeCallbacks(scrubSettleRunnable)
+                    parent?.requestDisallowInterceptTouchEvent(false)
+                    invalidate()
+                    return true
+                }
+            }
+            return true
+        }
+
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 removeCallbacks(scrubSettleRunnable)
