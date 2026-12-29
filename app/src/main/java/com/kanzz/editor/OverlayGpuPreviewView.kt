@@ -3,7 +3,6 @@ package com.kanzz.editor
 import android.content.Context
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
-import android.opengl.EGLExt
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.os.Handler
@@ -300,9 +299,11 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         // Forward transform maps source coordinates into the preview canvas.
         // Keep each output axis in its own aspect-correct coordinate space.
         // The fragment shader applies the inverse to sample the correct source pixel.
+        // Fit source coordinates first, then rotate in preview coordinates.
+        // This preserves the source aspect ratio for non-zero rotation angles.
         val a = scale * c * fitScaleX
-        val b = -scale * s * fitScaleX
-        val transformedC = scale * s * fitScaleY
+        val b = -scale * s * fitScaleY
+        val transformedC = scale * s * fitScaleX
         val d = scale * c * fitScaleY
         val tx = translateX * 2f / viewW
         val ty = translateY * -2f / viewH
