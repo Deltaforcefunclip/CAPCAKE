@@ -342,7 +342,9 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         val posted = handler.post {
             try {
                 releaseGl()
-            } finally {
+                if (inputSurface === surface) inputSurface = null
+                released.countDown()
+            } catch (_: Throwable) {
                 runCatching { surface?.release() }
                 runCatching { inputTexture?.release() }
                 if (inputSurface === surface) inputSurface = null
@@ -377,6 +379,11 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
     }
 
     private fun releaseGl() {
+        // Surface is the producer wrapper; release it before its SurfaceTexture.
+        runCatching { inputSurface?.release() }
+        inputSurface = null
+        runCatching { inputTexture?.release() }
+        inputTexture = null
         if (oesTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(oesTexture), 0)
         oesTexture = 0
         if (program != 0) GLES20.glDeleteProgram(program)
