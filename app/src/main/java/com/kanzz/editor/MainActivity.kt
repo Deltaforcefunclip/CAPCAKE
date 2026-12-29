@@ -5814,7 +5814,7 @@ class MainActivity : AppCompatActivity() {
         // visual baru, tetapi tetap membebani antrean decoder dan membuat PTS tertinggal.
         if (mode == ScrubMode.FAST_SWIPE && !forceExact &&
             lastScrubFastDispatchTargetMs >= 0L &&
-            kotlin.math.abs(target - lastScrubFastDispatchTargetMs) < 40L
+            kotlin.math.abs(target - lastScrubFastDispatchTargetMs) < 20L
         ) {
             recordScrubEngineDiagnostic("FAST_SWIPE_SAMPLE_SKIPPED reason=too-close targetMs=$target")
             handler.removeCallbacks(scrubFinishRunnable)
@@ -17810,16 +17810,17 @@ class TimelineView(
                     }
                 }
 
-                // Tail preview makin rapat saat mendekati akhir momentum.
+                // Mulai memperpadat preview lebih awal dan ikuti kemampuan decoder.
+                // Di ekor landing, interval 33ms cukup rapat tanpa membanjiri antrean.
                 val elapsedMs = (android.os.SystemClock.uptimeMillis() - scrubFlingStartedAtMs)
                     .coerceAtLeast(0L)
                 val remainingMs = (scrubFlingEstimatedDurationMs - elapsedMs).coerceAtLeast(0L)
-                if (remainingMs <= 2_500L) {
+                if (remainingMs <= 3_500L) {
                     val now = android.os.SystemClock.uptimeMillis()
                     val intervalMs = when {
-                        remainingMs <= 500L -> 50L
-                        remainingMs <= 1_000L -> 66L
-                        else -> 100L
+                        remainingMs <= 500L -> 33L
+                        remainingMs <= 1_000L -> 50L
+                        else -> 80L
                     }
                     if (scrubFlingLastLandingPreviewAtMs == 0L ||
                         now - scrubFlingLastLandingPreviewAtMs >= intervalMs
