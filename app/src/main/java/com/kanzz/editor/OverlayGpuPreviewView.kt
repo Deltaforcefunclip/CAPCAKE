@@ -122,10 +122,14 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         this.rotationDegrees = rotationDegrees.takeIf { it.isFinite() } ?: 0f
         translateX = translationXPx.takeIf { it.isFinite() } ?: 0f
         translateY = translationYPx.takeIf { it.isFinite() } ?: 0f
-        this.cropLeft = cropLeft.coerceIn(0f, 0.97f)
-        this.cropTop = cropTop.coerceIn(0f, 0.97f)
-        this.cropRight = cropRight.coerceIn(0f, 0.97f)
-        this.cropBottom = cropBottom.coerceIn(0f, 0.97f)
+        val left = cropLeft.takeIf { it.isFinite() }?.coerceIn(0f, 0.97f) ?: 0f
+        val top = cropTop.takeIf { it.isFinite() }?.coerceIn(0f, 0.97f) ?: 0f
+        val right = cropRight.takeIf { it.isFinite() }?.coerceIn(0f, 0.97f) ?: 0f
+        val bottom = cropBottom.takeIf { it.isFinite() }?.coerceIn(0f, 0.97f) ?: 0f
+        this.cropLeft = left.coerceAtMost(0.97f - right)
+        this.cropTop = top.coerceAtMost(0.97f - bottom)
+        this.cropRight = right.coerceAtMost(0.97f - this.cropLeft)
+        this.cropBottom = bottom.coerceAtMost(0.97f - this.cropTop)
         requestFrame()
     }
 
@@ -286,16 +290,17 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         val cropT = cropTop
         val cropR = cropRight
         val cropB = cropBottom
-        val crop = floatArrayOf(cropL, cropT, 1f - cropR, 1f - cropB)
         // Forward transform maps source coordinates into the preview canvas.
-        // The fragment shader applies its inverse to sample the correct source pixel.
+        // Keep each output axis in its own aspect-correct coordinate space.
+        // The fragment shader applies the inverse to sample the correct source pixel.
         val a = scale * c * fitScaleX
-        val b = -scale * s * fitScaleY
+        val b = -scale * s * fitScaleX
+        val transformedC = scale * s * fitScaleY
         val d = scale * c * fitScaleY
         val tx = translateX * 2f / viewW
         val ty = translateY * -2f / viewH
         GLES20.glUniform4f(transform0Handle, a, b, tx, ty)
-        GLES20.glUniform4f(transform1Handle, scale * s * fitScaleX, d, 0f, 0f)
+        GLES20.glUniform4f(transform1Handle, transformedC, d, 0f, 0f)
         GLES20.glUniform4f(cropHandle, cropL, cropT, 1f - cropR, 1f - cropB)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         GLES20.glDisableVertexAttribArray(positionHandle)
@@ -401,7 +406,9 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
                 vec2 sourceUv = (sourcePoint + 1.0) * 0.5;
                 vec2 sampleUv = mix(uCrop.xy, uCrop.zw, sourceUv);
                 vec4 color = texture2D(sTexture, (uTextureMatrix * vec4(sampleUv, 0.0, 1.0)).xy);
-                gl_FragColor = vec4(color.rgb, color.a * uOpacity);
+                float outAlpha = color.a * uOpacity;
+                // Output uses premultiplied alpha for GL_ONE blending.
+                gl_FragColor = vec4(color.rgb * outAlpha, outAlpha);
             }
         """
     }
