@@ -1193,7 +1193,9 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             targetGapUs > 350000 ? eng->frameDeltaUs * 2 :
                                    eng->frameDeltaUs;
         const int64_t minimumPreviewPtsUs = fastNeedsResync
-            ? std::max<int64_t>(0, targetUs - 250000)
+            ? std::max<int64_t>(
+                std::max<int64_t>(0, targetUs - 250000),
+                eng->lastPtsUs >= 0 ? eng->lastPtsUs + 1 : 0)
             : (eng->lastPtsUs >= 0
                 ? eng->lastPtsUs + previewStrideUs
                 : std::max<int64_t>(0, targetUs - 250000));
