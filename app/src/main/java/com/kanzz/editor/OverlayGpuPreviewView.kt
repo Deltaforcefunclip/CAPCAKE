@@ -14,6 +14,8 @@ import android.view.TextureView
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
@@ -157,7 +159,7 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
 
     private fun startRenderer(output: SurfaceTexture, width: Int, height: Int) {
-        stopRenderer()
+        if (!stopRenderer()) return
         val thread = HandlerThread("OverlayGpuPreviewGL").apply { start() }
         renderThread = thread
         val handler = Handler(thread.looper)
@@ -308,20 +310,62 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         EGL14.eglSwapBuffers(eglDisplay, eglWindow)
     }
 
-    private fun stopRenderer() {
+    /**
+     * Stops the GL owner before releasing its input Surface/SurfaceTexture.
+     * All GL objects and the producer Surface are released on the render thread,
+     * preventing ExoPlayer or a late GL task from touching a half-destroyed input.
+     */
+    private fun stopRenderer(): Boolean {
         val handler = renderHandler
         val thread = renderThread
-        if (handler != null && thread != null) {
-            handler.post { releaseGl() }
-            thread.quitSafely()
-            runCatching { thread.join(500L) }
-        }
+        val surface = inputSurface
         renderHandler = null
         renderThread = null
-        runCatching { inputSurface?.release() }
-        inputSurface = null
-        inputTexture = null
         generation += 1L
+
+        if (handler == null || thread == null) {
+            runCatching { surface?.release() }
+            inputSurface = null
+            runCatching { inputTexture?.release() }
+            inputTexture = null
+            return true
+        }
+
+        val released = CountDownLatch(1)
+        val posted = handler.post {
+            try {
+                releaseGl()
+            } finally {
+                runCatching { surface?.release() }
+                if (inputSurface === surface) inputSurface = null
+                inputTexture = null
+                released.countDown()
+            }
+        }
+        thread.quitSafely()
+
+        if (!posted) {
+            // The looper has already stopped accepting work; do not race a live GL owner.
+            val stopped = runCatching {
+                thread.join(1_500L)
+                !thread.isAlive
+            }.getOrDefault(false)
+            if (stopped) {
+                runCatching { surface?.release() }
+                if (inputSurface === surface) inputSurface = null
+                runCatching { inputTexture?.release() }
+                inputTexture = null
+            }
+            return stopped
+        }
+
+        val completed = runCatching { released.await(1_500L, TimeUnit.MILLISECONDS) }
+            .getOrDefault(false)
+        if (!completed) {
+            // Give EGL teardown a final short window; never release its input concurrently.
+            runCatching { thread.join(500L) }
+        }
+        return completed || !thread.isAlive
     }
 
     private fun releaseGl() {
