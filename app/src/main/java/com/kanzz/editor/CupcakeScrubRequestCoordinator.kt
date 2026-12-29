@@ -53,6 +53,11 @@ internal class CupcakeScrubRequestCoordinator(
     private var lastGestureMode: ScrubMode? = null
     private val fastSwipeDispatch = Runnable { dispatchLatestFastSwipe() }
     private var fallbackPositionMs = 0L
+    // Timeline position corresponding to the frame that is actually visible.
+    // A close-enough frame can become the landing without a second decoder seek.
+    private var lastPresentedTimelineMs: Long? = null
+    private var visualFirstLandingPositionMs: Long? = null
+    private val visualLandingToleranceMs = 1500L
     private var pendingStepDirection = 0
     private var pendingStepCallback: ((FrameStepResult) -> Unit)? = null
     private var pendingStepFailureCallback: (() -> Unit)? = null
@@ -70,6 +75,7 @@ internal class CupcakeScrubRequestCoordinator(
             finishRequested = false
             accepting = false
             handler.removeCallbacks(timeout)
+            visualFirstLandingPositionMs = null
             diagnostic("NATIVE_SESSION_SETTLED generation=$generation positionMs=$fallbackPositionMs renderer=SCRUB_ENGINE")
             runCatching { onNativeSessionSettled(fallbackPositionMs) }
         }
@@ -97,6 +103,8 @@ internal class CupcakeScrubRequestCoordinator(
         sessionSourceKey = null
         lastGestureMode = null
         settleRetryCount = 0
+        lastPresentedTimelineMs = null
+        visualFirstLandingPositionMs = null
         accepting = true
         finishRequested = false
         nativeFrameReady = false
@@ -172,6 +180,25 @@ internal class CupcakeScrubRequestCoordinator(
                     "to=$effectiveMode positionMs=$positionMs"
             )
             lastGestureMode = effectiveMode
+        }
+        if (mode == ScrubMode.SETTLE_EXACT && active == null && pending == null) {
+            val visibleLanding = lastPresentedTimelineMs
+            val landingGap = visibleLanding?.let { kotlin.math.abs(positionMs - it) }
+            if (visibleLanding != null && landingGap != null && landingGap <= visualLandingToleranceMs) {
+                // The visible frame is already close enough to the fling landing.
+                // Keep it, and move the logical timeline landing to the same PTS;
+                // this avoids a second seek and prevents preview/playhead divergence.
+                visualFirstLandingPositionMs = visibleLanding
+                fallbackPositionMs = visibleLanding
+                accepting = false
+                finishRequested = true
+                diagnostic("VISUAL_FIRST_LANDING_ACCEPTED requestedMs=$positionMs visibleMs=$visibleLanding gapMs=$landingGap toleranceMs=$visualLandingToleranceMs; exact_seek_skipped=true")
+                scheduleFinishHandoff()
+                return
+            }
+            if (visibleLanding != null && landingGap != null) {
+                diagnostic("VISUAL_FIRST_LANDING_REJECTED requestedMs=$positionMs visibleMs=$visibleLanding gapMs=$landingGap toleranceMs=$visualLandingToleranceMs; exact_seek_required=true")
+            }
         }
         val request = Request(
             token = ++nextToken,
@@ -316,7 +343,7 @@ internal class CupcakeScrubRequestCoordinator(
      * starts or native preview genuinely fails.
      */
     fun finish(positionMs: Long) {
-        fallbackPositionMs = positionMs.coerceAtLeast(0L)
+        fallbackPositionMs = (visualFirstLandingPositionMs ?: positionMs).coerceAtLeast(0L)
         if (fallbackStarted) return
         finishRequested = true
         accepting = false
@@ -463,6 +490,12 @@ internal class CupcakeScrubRequestCoordinator(
             return
         }
 
+        if (result.success && result.renderedPtsMs >= 0L) {
+            adapter.timelinePositionForSource(request.clipId, result.renderedPtsMs)?.let { visibleTimelineMs ->
+                lastPresentedTimelineMs = visibleTimelineMs
+                diagnostic("VISIBLE_FRAME_TIMELINE_SYNC token=${request.token} frameTimelineMs=$visibleTimelineMs sourcePtsMs=${result.renderedPtsMs}")
+            }
+        }
         if (request.mode == ScrubMode.SETTLE_EXACT) settleRetryCount = 0
 
         // Fast-swipe samples are intentionally sparse representative previews.
