@@ -15,6 +15,7 @@ import java.util.concurrent.Executors
  */
 internal object OverlayGopIndexCache {
     private data class Entry(
+        val sourceUri: String,
         val sourceIdentity: String,
         val syncSamplesUs: LongArray
     ) {
@@ -40,7 +41,7 @@ internal object OverlayGopIndexCache {
             try {
                 val samples = scanSyncSamples(appContext, sourceUri)
                 if (samples.isNotEmpty()) {
-                    synchronized(lock) { cache.put(identity, Entry(identity, samples)) }
+                    synchronized(lock) { cache.put(identity, Entry(sourceUri, identity, samples)) }
                 }
             } catch (_: Throwable) {
                 // Unsupported providers/codecs simply leave Media3's normal seek path intact.
@@ -57,6 +58,14 @@ internal object OverlayGopIndexCache {
         val targetUs = sourceTimeMs.coerceAtLeast(0L) * 1_000L
         val index = samples.binarySearch(targetUs).let { if (it >= 0) it else -it - 2 }
         return samples.getOrNull(index.coerceAtLeast(0))
+    }
+
+    /** Keep only indexes whose source is still referenced by the current project. */
+    fun retainSources(sourceUris: Set<String>) {
+        synchronized(lock) {
+            val stale = cache.snapshot().filterValues { it.sourceUri !in sourceUris }.keys
+            stale.forEach { cache.remove(it) }
+        }
     }
 
     /** Drop entries for a source when it is explicitly replaced or removed. */
