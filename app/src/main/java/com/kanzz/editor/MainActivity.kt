@@ -1400,6 +1400,7 @@ class MainActivity : AppCompatActivity() {
                     textClipManager.clips.clear()
                     effectClipManager.clips.clear()
                     overlayVideoClips.clear()
+                    OverlayGopIndexCache.retainSources(emptySet())
                     clearOverlayVideoSelection()
                     clearOverlayPreviewSessions()
                     undoStack.clear()
@@ -2172,6 +2173,7 @@ class MainActivity : AppCompatActivity() {
         textClipManager.clips.clear()
         effectClipManager.clips.clear()
         overlayVideoClips.clear()
+                    OverlayGopIndexCache.retainSources(emptySet())
         clearOverlayVideoSelection()
         overlayCropModeEnabled = false
         overlaySelectionOverlay?.setCropMode(false)
@@ -14180,6 +14182,7 @@ class MainActivity : AppCompatActivity() {
             restoreTextClips(null)
             restoreEffectClips(null)
             overlayVideoClips.clear()
+                    OverlayGopIndexCache.retainSources(emptySet())
             return
         }
         runCatching {
@@ -14191,6 +14194,7 @@ class MainActivity : AppCompatActivity() {
             restoreTextClips(json)
             restoreEffectClips(null)
             overlayVideoClips.clear()
+                    OverlayGopIndexCache.retainSources(emptySet())
         }
         if (::overlayVideoTracksContainer.isInitialized) refreshOverlayVideoTracks()
     }
