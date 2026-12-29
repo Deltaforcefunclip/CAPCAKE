@@ -187,6 +187,7 @@ class MainActivity : AppCompatActivity() {
         val player: ExoPlayer,
         val view: PlayerView,
         var preparedClipId: String? = null,
+        var preparedSourceUri: String? = null,
         var lastClockSyncAtMs: Long = 0L,
         var lastHardSeekAtMs: Long = 0L,
         var lastMasterSpeed: Float = 1f,
@@ -10964,6 +10965,11 @@ class MainActivity : AppCompatActivity() {
         if (target < 0L) return
         session.pendingScrubLocalPositionMs = -1L
         session.scrubSeekInFlight = true
+        val sourceTargetMs = clip.sourceStartMs + target
+        val cachedGopStartUs = OverlayGopIndexCache.precedingSyncSampleUs(this, clip.sourceUri, sourceTargetMs)
+        if (cachedGopStartUs != null) {
+            recordPlaybackDiagnostic("OVERLAY_GOP_INDEX_HIT clip=${clip.id.take(8)} target=${sourceTargetMs}ms gopStart=${cachedGopStartUs / 1000L}ms")
+        }
         session.player.setSeekParameters(SeekParameters(50_000L, 50_000L))
         session.player.seekTo(target)
         val dispatchedAt = android.os.SystemClock.elapsedRealtime()
@@ -11170,6 +11176,9 @@ class MainActivity : AppCompatActivity() {
             .distinctBy { it.id }
             .sortedBy { it.trackIndex }
         val desiredIds = desiredClips.map { it.id }.toSet()
+        // GOP index is source-scoped: retain it across splits/trims while any Overlay
+        // references the source, and evict indexes for sources removed from the project.
+        OverlayGopIndexCache.retainSources(overlayVideoClips.filterNot { it.isImage }.map { it.sourceUri }.toSet())
 
         // Batasi decoder/tekstur hanya untuk clip yang sedang tampil.
         overlayPreviewSessions.keys.toList().filter { it !in desiredIds }.forEach { id ->
@@ -11201,7 +11210,8 @@ class MainActivity : AppCompatActivity() {
             // so edits refresh the overlay effect pipeline without rebuilding on every frame.
             val effectSignature = overlayEffectPipelineSignature(clip)
             val localPosition = (position - clip.startTimeMs).coerceIn(0L, clip.durationMs.coerceAtLeast(0L))
-            if (session.preparedClipId != clip.id) {
+            if (session.preparedClipId != clip.id || session.preparedSourceUri != clip.sourceUri) {
+                val previousSourceUri = session.preparedSourceUri
                 val itemBuilder = MediaItem.Builder().setUri(Uri.parse(clip.sourceUri))
                 if (clip.isImage) {
                     itemBuilder.setImageDurationMs(clip.durationMs.coerceAtLeast(1L))
@@ -11231,6 +11241,11 @@ class MainActivity : AppCompatActivity() {
                     overlayPlayer.volume = clip.volume.coerceIn(0f, 2f)
                     overlayPlayer.prepare()
                     session.preparedClipId = clip.id
+                    session.preparedSourceUri = clip.sourceUri
+                    if (!clip.isImage) OverlayGopIndexCache.request(this, clip.sourceUri)
+                    if (!previousSourceUri.isNullOrBlank() && overlayVideoClips.none { it.id != clip.id && it.sourceUri == previousSourceUri }) {
+                        OverlayGopIndexCache.invalidate(this, previousSourceUri)
+                    }
                     session.lastClockSyncAtMs = now
                     session.lastHardSeekAtMs = now
                     session.lastMasterSpeed = masterSpeed
