@@ -51,6 +51,9 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
     private var samplerHandle = 0
     private var matrixHandle = 0
     private var opacityHandle = 0
+    private var transform0Handle = 0
+    private var transform1Handle = 0
+    private var cropHandle = 0
     private var inputMatrix = FloatArray(16)
     private val framePending = AtomicBoolean(false)
     @Volatile private var generation = 0L
@@ -209,6 +212,9 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         samplerHandle = GLES20.glGetUniformLocation(program, "sTexture")
         matrixHandle = GLES20.glGetUniformLocation(program, "uTextureMatrix")
         opacityHandle = GLES20.glGetUniformLocation(program, "uOpacity")
+        transform0Handle = GLES20.glGetUniformLocation(program, "uTransform0")
+        transform1Handle = GLES20.glGetUniformLocation(program, "uTransform1")
+        cropHandle = GLES20.glGetUniformLocation(program, "uCrop")
     }
 
     private fun createInput() {
@@ -281,20 +287,16 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         val cropR = cropRight
         val cropB = cropBottom
         val crop = floatArrayOf(cropL, cropT, 1f - cropR, 1f - cropB)
-        val transform = floatArrayOf(
-            scale * c * fitScaleX, -scale * s * fitScaleY,
-            scale * s * fitScaleX, scale * c * fitScaleY
-        )
-        // The view itself remains the full preview canvas; shader transforms preserve
-        // transparent pixels outside the fitted/cropped source rectangle.
-        GLES20.glUniform4f(
-            GLES20.glGetUniformLocation(program, "uTransform0"),
-            transform[0], transform[1], translateX * 2f / viewW
-        , translateY * -2f / viewH)
-        GLES20.glUniform4f(
-            GLES20.glGetUniformLocation(program, "uCrop"),
-            crop[0], crop[1], crop[2], crop[3]
-        )
+        // Forward transform maps source coordinates into the preview canvas.
+        // The fragment shader applies its inverse to sample the correct source pixel.
+        val a = scale * c * fitScaleX
+        val b = -scale * s * fitScaleY
+        val d = scale * c * fitScaleY
+        val tx = translateX * 2f / viewW
+        val ty = translateY * -2f / viewH
+        GLES20.glUniform4f(transform0Handle, a, b, tx, ty)
+        GLES20.glUniform4f(transform1Handle, scale * s * fitScaleX, d, 0f, 0f)
+        GLES20.glUniform4f(cropHandle, cropL, cropT, 1f - cropR, 1f - cropB)
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         GLES20.glDisableVertexAttribArray(positionHandle)
         GLES20.glDisableVertexAttribArray(texCoordHandle)
@@ -373,17 +375,31 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
             uniform mat4 uTextureMatrix;
             uniform float uOpacity;
             uniform vec4 uTransform0;
+            uniform vec4 uTransform1;
             uniform vec4 uCrop;
             varying vec2 vTexCoord;
             void main() {
-                vec2 uv = mix(uCrop.xy, uCrop.zw, vTexCoord);
-                vec2 p = vTexCoord * 2.0 - 1.0;
-                vec2 q = vec2(
-                    uTransform0.x * p.x + uTransform0.y * p.y,
-                    -uTransform0.y * p.x + uTransform0.x * p.y
+                vec2 outputPoint = vTexCoord * 2.0 - 1.0;
+                vec2 delta = outputPoint - uTransform0.zw;
+                float a = uTransform0.x;
+                float b = uTransform0.y;
+                float c = uTransform1.x;
+                float d = uTransform1.y;
+                float determinant = a * d - b * c;
+                if (abs(determinant) < 0.00001) {
+                    gl_FragColor = vec4(0.0);
+                    return;
+                }
+                vec2 sourcePoint = vec2(
+                    (d * delta.x - b * delta.y) / determinant,
+                    (-c * delta.x + a * delta.y) / determinant
                 );
-                q -= uTransform0.zw;
-                vec2 sampleUv = mix(uCrop.xy, uCrop.zw, (q + 1.0) * 0.5);
+                if (any(greaterThan(abs(sourcePoint), vec2(1.0)))) {
+                    gl_FragColor = vec4(0.0);
+                    return;
+                }
+                vec2 sourceUv = (sourcePoint + 1.0) * 0.5;
+                vec2 sampleUv = mix(uCrop.xy, uCrop.zw, sourceUv);
                 vec4 color = texture2D(sTexture, (uTextureMatrix * vec4(sampleUv, 0.0, 1.0)).xy);
                 gl_FragColor = vec4(color.rgb, color.a * uOpacity);
             }
