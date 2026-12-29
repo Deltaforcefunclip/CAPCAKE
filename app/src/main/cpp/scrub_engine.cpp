@@ -1178,46 +1178,16 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         }
 
         int64_t decodedPts = -1;
-        int64_t firstPreviewPts = -1;
         bool eos = false;
-        bool presented = false;
-        int previewFrames = 0;
 
-        // Render a short tail of decoded GOP frames instead of discarding every
-        // frame before the exact waypoint. Under a fast fling, requests arrive
-        // faster than the decoder can finish; latest-wins coalescing therefore
-        // creates large jumps if only the single frame at targetUs is shown.
-        // Decode the final ~400ms as a visible burst, then let the next pending
-        // waypoint move the window forward. SETTLE_EXACT remains unchanged.
-        const int64_t previewWindowUs = std::max<int64_t>(
-            400000, eng->frameDeltaUs * 12);
-        const int64_t previewFloorUs = std::max<int64_t>(
-            0, targetUs - previewWindowUs);
-        const int maxPreviewFrames = (int)std::min<int64_t>(
-            48, std::max<int64_t>(12,
-                (previewWindowUs + std::max<int64_t>(1, eng->frameDeltaUs) - 1) /
-                    std::max<int64_t>(1, eng->frameDeltaUs) + 4));
-
-        while (previewFrames < maxPreviewFrames) {
-            int64_t framePts = -1;
-            bool frameEos = false;
-            const bool gotFrame = eng->decodeNextFrame(
-                env, true, &framePts, &frameEos, true, -1,
-                previewFloorUs, 250, 2000, 0, true);
-            eos = eos || frameEos;
-            if (!gotFrame) break;
-
-            if (firstPreviewPts < 0) firstPreviewPts = framePts;
-            decodedPts = framePts;
-            ++previewFrames;
-            presented = true;
-
-            // Stop as soon as the decoder reaches this waypoint. Frames in the
-            // final window have already been decoded as preroll before; this
-            // only makes those frames visible, without changing fling timing.
-            if (framePts + eng->frameDeltaUs / 2 >= targetUs) break;
-        }
-
+        // Keep FAST_SWIPE frames sequential, following the standalone engine
+        // behavior: present the next decoder output instead of decoding a
+        // target-relative 400ms burst. The burst caused visible frame pacing
+        // irregularity and large jumps whenever latest-wins requests advanced
+        // the target while a decode was in flight.
+        // SETTLE_EXACT remains responsible for the final precise landing.
+        const bool presented = eng->decodeNextFrame(
+            env, true, &decodedPts, &eos, true, -1, -1, 250, 2000, 0, true);
         if (presented) {
             eng->lastPtsUs = decodedPts;
             eng->resumeNeedsResync = false;
@@ -1225,11 +1195,10 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         }
         stats[1] = nowUs() - t0;
         stats[3] = eos ? 1 : 0;
-        stats[4] = previewFrames > 0 ? previewFrames - 1 : 0;
         stats[8] = (jlong)eng->frameCache.size();
-        LOGI("SCRUB_FAST_PREVIEW_BURST targetUs=%lld firstPtsUs=%lld lastPtsUs=%lld frames=%d windowUs=%lld",
-             (long long)targetUs, (long long)firstPreviewPts,
-             (long long)decodedPts, previewFrames, (long long)previewWindowUs);
+        LOGI("SCRUB_FAST_SEQUENTIAL_PREVIEW targetUs=%lld renderedPtsUs=%lld decodeMs=%.3f",
+             (long long)targetUs, (long long)decodedPts,
+             (double)stats[1] / 1000.0);
         env->SetLongArrayRegion(outStats, 0, 9, stats);
         return presented ? JNI_TRUE : JNI_FALSE;
     }
