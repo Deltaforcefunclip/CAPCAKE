@@ -997,6 +997,7 @@ class MainActivity : AppCompatActivity() {
     private var scrubGestureForcedPrecision = false
     // Setelah Fast Swipe terdeteksi, pertahankan jalur preview cepat sampai landing exact.
     private var scrubFastSwipeModeLatched = false
+    private var lastScrubFastDispatchTargetMs = -1L
     private var scrubSlowMode = false
     private var scrubSettleStartedAtMs = 0L
     // Ukur frame video yang benar-benar masuk ke jalur render selama gesture scrub.
@@ -5679,6 +5680,7 @@ class MainActivity : AppCompatActivity() {
         hideScrubPreviewFrame()
         nativePreviewRetained = false; isTimelineScrubbing = true; scrubFinishing = false
         scrubFastSwipeModeLatched = false
+        lastScrubFastDispatchTargetMs = -1L
         pendingScrubPositionMs = timelineController.positionMs.coerceIn(0L, projectDurationMs())
         lastScrubInputPositionMs = pendingScrubPositionMs; lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
         player.pause()
@@ -5825,6 +5827,19 @@ class MainActivity : AppCompatActivity() {
         pendingScrubPositionMs = target
         if (!isTimelineScrubbing) beginTimelineScrubbing()
         lastScrubInputPositionMs = target; lastScrubInputElapsedMs = now
+        // Target yang hanya berbeda beberapa milidetik tidak menghasilkan frame
+        // visual baru, tetapi tetap membebani antrean decoder dan membuat PTS tertinggal.
+        if (mode == ScrubMode.FAST_SWIPE && !forceExact &&
+            lastScrubFastDispatchTargetMs >= 0L &&
+            kotlin.math.abs(target - lastScrubFastDispatchTargetMs) < 40L
+        ) {
+            recordScrubEngineDiagnostic("FAST_SWIPE_SAMPLE_SKIPPED reason=too-close targetMs=$target")
+            handler.removeCallbacks(scrubFinishRunnable)
+            handler.postDelayed(scrubFinishRunnable, 900L)
+            updateTime()
+            return
+        }
+        if (mode == ScrubMode.FAST_SWIPE) lastScrubFastDispatchTargetMs = target
         scrubRequestCoordinator?.request(target, mode, direction) ?: seekTimelinePosition(target)
         handler.removeCallbacks(scrubFinishRunnable); handler.postDelayed(scrubFinishRunnable, if (mode == ScrubMode.FAST_SWIPE) 900L else 140L)
         updateTime()
