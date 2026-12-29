@@ -1421,6 +1421,10 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
             eng->outputEos = false;
             eng->needsResync = false;
             eng->resumeNeedsResync = false;
+            // Treat the new extractor anchor as the active forward cursor so
+            // the generic stale-lastPts guard does not immediately undo this
+            // NEXT_SYNC re-anchor with another CLOSEST_SYNC flush.
+            eng->lastPtsUs = targetUs;
             eng->scrubForwardSeekPending = true;
             eng->scrubForwardSeekTargetUs = targetUs;
             eng->scrubForwardSeekLastCallUs = nowUs();
