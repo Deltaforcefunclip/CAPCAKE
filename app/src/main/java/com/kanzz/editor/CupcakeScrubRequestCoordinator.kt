@@ -181,25 +181,10 @@ internal class CupcakeScrubRequestCoordinator(
             )
             lastGestureMode = effectiveMode
         }
-        if (mode == ScrubMode.SETTLE_EXACT && active == null && pending == null) {
-            val visibleLanding = lastPresentedTimelineMs
-            val landingGap = visibleLanding?.let { kotlin.math.abs(positionMs - it) }
-            if (visibleLanding != null && landingGap != null && landingGap <= visualLandingToleranceMs) {
-                // The visible frame is already close enough to the fling landing.
-                // Keep it, and move the logical timeline landing to the same PTS;
-                // this avoids a second seek and prevents preview/playhead divergence.
-                visualFirstLandingPositionMs = visibleLanding
-                fallbackPositionMs = visibleLanding
-                accepting = false
-                finishRequested = true
-                diagnostic("VISUAL_FIRST_LANDING_ACCEPTED requestedMs=$positionMs visibleMs=$visibleLanding gapMs=$landingGap toleranceMs=$visualLandingToleranceMs; exact_seek_skipped=true")
-                scheduleFinishHandoff()
-                return
-            }
-            if (visibleLanding != null && landingGap != null) {
-                diagnostic("VISUAL_FIRST_LANDING_REJECTED requestedMs=$positionMs visibleMs=$visibleLanding gapMs=$landingGap toleranceMs=$visualLandingToleranceMs; exact_seek_required=true")
-            }
-        }
+        // Jangan menyelesaikan landing dari frame lama di sini.
+        // request() dapat dipanggil berulang ketika gesture/target masih berubah;
+        // keputusan final harus mengikuti target exact terbaru, bukan toleransi
+        // visual 1.5 detik. Karena itu SETTLE_EXACT selalu masuk antrean decoder.
         val request = Request(
             token = ++nextToken,
             positionMs = positionMs,
