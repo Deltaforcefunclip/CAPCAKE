@@ -1185,8 +1185,12 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         // instead of discarding every in-flight frame under 60Hz pointer input.
         // Fast preview bypasses FBO cache copy and renders the decoder output
         // directly to the native Surface, as in the standalone engine.
+        // Jangan tampilkan output lama yang masih menumpuk di MediaCodec.
+        // FAST_SWIPE harus membuang frame preroll sampai PTS mencapai waypoint
+        // terbaru; tanpa batas ini Surface dapat menampilkan frame ratusan ms
+        // di belakang target walaupun decode terlihat sangat cepat.
         const bool presented = eng->decodeNextFrame(
-            env, true, &decodedPts, &eos, true, -1, -1, 250, 2000, 0, true);
+            env, true, &decodedPts, &eos, true, -1, targetUs, 250, 2000, 0, true);
         if (presented) {
             eng->lastPtsUs = decodedPts;
             eng->resumeNeedsResync = false;
