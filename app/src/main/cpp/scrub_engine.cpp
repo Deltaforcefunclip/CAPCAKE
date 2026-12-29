@@ -1399,13 +1399,15 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         constexpr int64_t kFastSwipeMaxPresentationGapUs = 1500000;
         const int64_t fastSwipePresentationGapUs =
             (decodedFrames > 0 && pts >= 0)
-                ? std::llabs(targetUs - pts)
+                ? (targetUs >= pts ? targetUs - pts : pts - targetUs)
                 : INT64_MAX;
         const bool fastSwipeFrameRelevant =
             decodedFrames > 0 &&
             fastSwipePresentationGapUs <= kFastSwipeMaxPresentationGapUs;
-        if (decodedFrames > 0 && requestStillCurrent &&
-            !fastSwipeFrameRelevant && !reverseTarget) {
+        const bool fastSwipeFrameBehind =
+            decodedFrames > 0 && pts >= 0 && targetUs > pts &&
+            targetUs - pts > kFastSwipeMaxPresentationGapUs;
+        if (requestStillCurrent && fastSwipeFrameBehind && !reverseTarget) {
             // The sequential decoder has fallen too far behind. Re-anchor once
             // at the next sync sample near the current playhead instead of
             // spending the rest of the flick presenting stale GOP frames.
@@ -1429,7 +1431,7 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
                  (long long)fastSwipePresentationGapUs,
                  (long long)reanchorUs);
         } else if (decodedFrames > 0 && requestStillCurrent &&
-                   !fastSwipeFrameRelevant && reverseTarget) {
+                   !fastSwipeFrameRelevant) {
             LOGI("SCRUB_FAST_SWIPE_STALE_REJECT targetUs=%lld decodedPtsUs=%lld gapUs=%lld",
                  (long long)targetUs, (long long)pts,
                  (long long)fastSwipePresentationGapUs);
