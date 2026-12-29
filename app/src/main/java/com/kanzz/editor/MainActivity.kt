@@ -199,6 +199,7 @@ class MainActivity : AppCompatActivity() {
         var pendingScrubLocalPositionMs: Long = -1L,
         var scrubSeekRunnable: Runnable? = null,
         var lastScrubSeekDispatchAtMs: Long = 0L,
+        var scrubSeekInFlight: Boolean = false,
         var wasScrubbing: Boolean = false,
         var failed: Boolean = false
     )
@@ -10924,51 +10925,67 @@ class MainActivity : AppCompatActivity() {
             }
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 session.failed = true
+                session.scrubSeekInFlight = false
                 recordPlaybackDiagnostic("OVERLAY_PLAYER_ERROR clip=${clip.id.take(8)} code=${error.errorCodeName} message=${error.message}")
                 overlay.pause()
                 view.visibility = View.GONE
             }
         })
+        // Release the next seek only after the decoder outputs a frame.
+        overlay.setVideoFrameMetadataListener(
+            VideoFrameMetadataListener { _, _, _, _ ->
+                handler.post {
+                    if (overlayPreviewSessions[clip.id] !== session || !session.scrubSeekInFlight) {
+                        return@post
+                    }
+                    session.scrubSeekInFlight = false
+                    dispatchOverlayScrubSeek(clip, session)
+                }
+            }
+        )
         previewFrameContainer.addView(view, FrameLayout.LayoutParams(-1, -1))
         view.elevation = dp(4).toFloat() + clip.trackIndex
         return session
     }
 
     /**
-     * Coalesce rapid timeline updates into a bounded overlay seek cadence.
-     * The last rendered frame stays visible while the decoder resolves the
-     * newest target; obsolete intermediate seeks are deliberately discarded.
+     * Dispatch one overlay seek at a time. The next latest target is released
+     * by VideoFrameMetadataListener after the decoder outputs a frame.
+     */
+    private fun dispatchOverlayScrubSeek(
+        clip: OverlayVideoClip,
+        session: OverlayPreviewSession
+    ) {
+        if (session.scrubSeekInFlight || !isTimelineScrubbing ||
+            overlayPreviewSessions[clip.id] !== session || session.failed
+        ) return
+
+        val target = session.pendingScrubLocalPositionMs
+        if (target < 0L) return
+        session.pendingScrubLocalPositionMs = -1L
+        session.scrubSeekInFlight = true
+        session.player.setSeekParameters(SeekParameters(50_000L, 50_000L))
+        session.player.seekTo(target)
+        val dispatchedAt = android.os.SystemClock.elapsedRealtime()
+        session.lastScrubSeekDispatchAtMs = dispatchedAt
+        session.lastHardSeekAtMs = dispatchedAt
+        recordPlaybackDiagnostic(
+            "OVERLAY_SCRUB_SEEK clip=${clip.id.take(8)} target=${target}ms frameGated=true"
+        )
+    }
+
+    /**
+     * Keep only the newest target while a frame is being decoded. Intermediate
+     * seeks are discarded; the decoder is never interrupted by a newer seek.
      */
     private fun queueOverlayScrubSeek(
         clip: OverlayVideoClip,
         session: OverlayPreviewSession,
         localPositionMs: Long
     ) {
-        session.pendingScrubLocalPositionMs = localPositionMs.coerceIn(0L, clip.durationMs.coerceAtLeast(0L))
-        if (session.scrubSeekRunnable != null) return
-
-        val now = android.os.SystemClock.elapsedRealtime()
-        val cadenceMs = 90L
-        val delayMs = (cadenceMs - (now - session.lastScrubSeekDispatchAtMs)).coerceAtLeast(0L)
-        val task = Runnable {
-            session.scrubSeekRunnable = null
-            if (overlayPreviewSessions[clip.id] !== session || session.failed || !isTimelineScrubbing) return@Runnable
-            val target = session.pendingScrubLocalPositionMs
-            session.pendingScrubLocalPositionMs = -1L
-            if (target < 0L) return@Runnable
-
-            // Use a small seek tolerance during motion; exact is restored at landing.
-            session.player.setSeekParameters(SeekParameters(50_000L, 50_000L))
-            session.player.seekTo(target)
-            val dispatchedAt = android.os.SystemClock.elapsedRealtime()
-            session.lastScrubSeekDispatchAtMs = dispatchedAt
-            session.lastHardSeekAtMs = dispatchedAt
-            recordPlaybackDiagnostic(
-                "OVERLAY_SCRUB_SEEK clip=${clip.id.take(8)} target=${target}ms coalesced=true"
-            )
-        }
-        session.scrubSeekRunnable = task
-        handler.postDelayed(task, delayMs)
+        session.pendingScrubLocalPositionMs =
+            localPositionMs.coerceIn(0L, clip.durationMs.coerceAtLeast(0L))
+        if (!session.scrubSeekInFlight) dispatchOverlayScrubSeek(clip, session)
     }
 
     private fun clearOverlayPreviewSessions() {
@@ -11282,6 +11299,7 @@ class MainActivity : AppCompatActivity() {
                         session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
                         session.scrubSeekRunnable = null
                         session.pendingScrubLocalPositionMs = -1L
+                        session.scrubSeekInFlight = false
                         overlayPlayer.setSeekParameters(SeekParameters.EXACT)
                         overlayPlayer.seekTo(localPosition)
                         session.lastHardSeekAtMs = now
