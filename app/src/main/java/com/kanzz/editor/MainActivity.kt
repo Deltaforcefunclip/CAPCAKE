@@ -17860,10 +17860,17 @@ class TimelineView(
     }
 
     private fun startTimelineFling(velocityX: Float) {
-        // Ambang 420 dp/s dan OverScroller mengikuti standalone #450.
+        // Aktifkan momentum juga pada swipe sedang. Ambang 420 dp/s
+        // membuat banyak pelepasan jari langsung berhenti tanpa inersia.
         val densityScale = density.coerceAtLeast(0.1f)
         val velocityDp = kotlin.math.abs(velocityX) / densityScale
-        if (velocityDp < 420f) return
+        if (velocityDp < 120f) {
+            Log.i(
+                "SCRUB_ENGINE",
+                "FLING_REJECTED velocityPx=$velocityX velocityDp=$velocityDp thresholdDp=120"
+            )
+            return
+        }
 
         // Perbandingan menunjukkan jarak momentum CUPCAKE asli sekitar 1/2
         // Scrub Engine untuk swipe setara. Travel OverScroller ~ velocity^2;
