@@ -1180,14 +1180,29 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         int64_t decodedPts = -1;
         bool eos = false;
 
-        // Keep FAST_SWIPE frames sequential, following the standalone engine
-        // behavior: present the next decoder output instead of decoding a
-        // target-relative 400ms burst. The burst caused visible frame pacing
-        // irregularity and large jumps whenever latest-wins requests advanced
-        // the target while a decode was in flight.
-        // SETTLE_EXACT remains responsible for the final precise landing.
-        const bool presented = eng->decodeNextFrame(
-            env, true, &decodedPts, &eos, true, -1, -1, 250, 2000, 0, true);
+        // Keep the visible FAST_SWIPE PTS strictly forward. After a GOP
+        // reposition the decoder emits keyframe preroll; never expose those
+        // older frames, which otherwise look like a brief backward kick.
+        // Spend fewer preview frames while far from landing, then tighten the
+        // cadence as the target approaches. SETTLE_EXACT owns final precision.
+        const int64_t targetGapUs = eng->lastPtsUs >= 0
+            ? std::max<int64_t>(0, targetUs - eng->lastPtsUs)
+            : INT64_MAX;
+        const int64_t previewStrideUs =
+            targetGapUs > 900000 ? eng->frameDeltaUs * 3 :
+            targetGapUs > 350000 ? eng->frameDeltaUs * 2 :
+                                   eng->frameDeltaUs;
+        const int64_t minimumPreviewPtsUs = fastNeedsResync
+            ? std::max<int64_t>(0, targetUs - 250000)
+            : (eng->lastPtsUs >= 0
+                ? eng->lastPtsUs + previewStrideUs
+                : std::max<int64_t>(0, targetUs - 250000));
+
+        const bool decoded = eng->decodeNextFrame(
+            env, true, &decodedPts, &eos, true, -1,
+            minimumPreviewPtsUs, 250, 2000, 0, true);
+        const bool presented = decoded && decodedPts >= minimumPreviewPtsUs &&
+            (eng->lastPtsUs < 0 || decodedPts > eng->lastPtsUs);
         if (presented) {
             eng->lastPtsUs = decodedPts;
             eng->resumeNeedsResync = false;
@@ -1196,9 +1211,10 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         stats[1] = nowUs() - t0;
         stats[3] = eos ? 1 : 0;
         stats[8] = (jlong)eng->frameCache.size();
-        LOGI("SCRUB_FAST_SEQUENTIAL_PREVIEW targetUs=%lld renderedPtsUs=%lld decodeMs=%.3f",
+        LOGI("SCRUB_FAST_MONOTONIC_PREVIEW targetUs=%lld renderedPtsUs=%lld minPtsUs=%lld strideUs=%lld presented=%d decodeMs=%.3f",
              (long long)targetUs, (long long)decodedPts,
-             (double)stats[1] / 1000.0);
+             (long long)minimumPreviewPtsUs, (long long)previewStrideUs,
+             presented ? 1 : 0, (double)stats[1] / 1000.0);
         env->SetLongArrayRegion(outStats, 0, 9, stats);
         return presented ? JNI_TRUE : JNI_FALSE;
     }
