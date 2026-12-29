@@ -1,0 +1,394 @@
+package com.kanzz.editor
+
+import android.content.Context
+import android.graphics.SurfaceTexture
+import android.opengl.EGL14
+import android.opengl.EGLExt
+import android.opengl.GLES11Ext
+import android.opengl.GLES20
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.AttributeSet
+import android.view.Surface
+import android.view.TextureView
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
+
+/**
+ * Experimental single-source Overlay compositor.
+ *
+ * ExoPlayer/Media3 remains responsible for decoding and its video effects.
+ * Its output is attached to [setOnInputSurfaceReadyListener]. This TextureView
+ * owns only the final transparent composition pass, avoiding SurfaceView Z-order.
+ *
+ * This class is deliberately standalone: production Overlay sessions continue
+ * using PlayerView until lifecycle, alpha and device rendering are verified.
+ */
+internal class OverlayGpuPreviewView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null
+) : TextureView(context, attrs), TextureView.SurfaceTextureListener {
+
+    data class Input(val surface: Surface, val generation: Long)
+
+    private val mainHandler = Handler(context.mainLooper)
+    private var renderThread: HandlerThread? = null
+    private var renderHandler: Handler? = null
+    private var outputSurfaceTexture: SurfaceTexture? = null
+    private var inputTexture: SurfaceTexture? = null
+    private var inputSurface: Surface? = null
+    private var eglDisplay = EGL14.EGL_NO_DISPLAY
+    private var eglContext = EGL14.EGL_NO_CONTEXT
+    private var eglConfig: android.opengl.EGLConfig? = null
+    private var eglWindow = EGL14.EGL_NO_SURFACE
+    private var program = 0
+    private var oesTexture = 0
+    private var positionHandle = 0
+    private var texCoordHandle = 0
+    private var samplerHandle = 0
+    private var matrixHandle = 0
+    private var opacityHandle = 0
+    private var inputMatrix = FloatArray(16)
+    private val framePending = AtomicBoolean(false)
+    @Volatile private var generation = 0L
+    @Volatile private var sourceWidth = 16
+    @Volatile private var sourceHeight = 9
+    @Volatile private var opacity = 1f
+    @Volatile private var scale = 1f
+    @Volatile private var rotationDegrees = 0f
+    @Volatile private var translateX = 0f
+    @Volatile private var translateY = 0f
+    @Volatile private var cropLeft = 0f
+    @Volatile private var cropTop = 0f
+    @Volatile private var cropRight = 0f
+    @Volatile private var cropBottom = 0f
+    @Volatile private var inputListener: ((Input) -> Unit)? = null
+
+    private val vertices: FloatBuffer = ByteBuffer.allocateDirect(16 * 4)
+        .order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+            put(floatArrayOf(
+                -1f, -1f, 0f, 1f,
+                 1f, -1f, 1f, 1f,
+                -1f,  1f, 0f, 0f,
+                 1f,  1f, 1f, 0f
+            ))
+            position(0)
+        }
+
+    init {
+        isOpaque = false
+        surfaceTextureListener = this
+        setWillNotDraw(false)
+    }
+
+    fun setOnInputSurfaceReadyListener(listener: ((Input) -> Unit)?) {
+        inputListener = listener
+        val current = inputSurface
+        if (listener != null && current != null) {
+            val token = generation
+            mainHandler.post {
+                if (inputListener === listener && inputSurface === current) {
+                    listener(Input(current, token))
+                }
+            }
+        }
+    }
+
+    fun setSourceSize(width: Int, height: Int) {
+        sourceWidth = width.coerceAtLeast(1)
+        sourceHeight = height.coerceAtLeast(1)
+        requestFrame()
+    }
+
+    fun setLayerTransform(
+        opacity: Float,
+        scale: Float,
+        rotationDegrees: Float,
+        translationXPx: Float,
+        translationYPx: Float,
+        cropLeft: Float = 0f,
+        cropTop: Float = 0f,
+        cropRight: Float = 0f,
+        cropBottom: Float = 0f
+    ) {
+        this.opacity = opacity.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f
+        this.scale = scale.takeIf { it.isFinite() }?.coerceIn(0.05f, 8f) ?: 1f
+        this.rotationDegrees = rotationDegrees.takeIf { it.isFinite() } ?: 0f
+        translateX = translationXPx.takeIf { it.isFinite() } ?: 0f
+        translateY = translationYPx.takeIf { it.isFinite() } ?: 0f
+        this.cropLeft = cropLeft.coerceIn(0f, 0.97f)
+        this.cropTop = cropTop.coerceIn(0f, 0.97f)
+        this.cropRight = cropRight.coerceIn(0f, 0.97f)
+        this.cropBottom = cropBottom.coerceIn(0f, 0.97f)
+        requestFrame()
+    }
+
+    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+        outputSurfaceTexture = surface
+        startRenderer(surface, width, height)
+    }
+
+    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+        renderHandler?.post {
+            if (eglDisplay != EGL14.EGL_NO_DISPLAY && eglWindow != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglMakeCurrent(eglDisplay, eglWindow, eglWindow, eglContext)
+                GLES20.glViewport(0, 0, width, height)
+                drawFrame()
+            }
+        }
+    }
+
+    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+        outputSurfaceTexture = null
+        stopRenderer()
+        return true
+    }
+
+    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+
+    private fun startRenderer(output: SurfaceTexture, width: Int, height: Int) {
+        stopRenderer()
+        val thread = HandlerThread("OverlayGpuPreviewGL").apply { start() }
+        renderThread = thread
+        val handler = Handler(thread.looper)
+        renderHandler = handler
+        handler.post {
+            try {
+                createEgl(output, width, height)
+                createInput()
+                drawFrame()
+            } catch (_: Throwable) {
+                releaseGl()
+            }
+        }
+    }
+
+    private fun createEgl(output: SurfaceTexture, width: Int, height: Int) {
+        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        check(eglDisplay != EGL14.EGL_NO_DISPLAY) { "Overlay EGL display unavailable" }
+        val versions = IntArray(2)
+        check(EGL14.eglInitialize(eglDisplay, versions, 0, versions, 1)) { "Overlay EGL init failed" }
+        val attributes = intArrayOf(
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+            EGL14.EGL_NONE
+        )
+        val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
+        val count = IntArray(1)
+        check(EGL14.eglChooseConfig(eglDisplay, attributes, 0, configs, 0, 1, count, 0) && count[0] > 0) {
+            "Overlay EGL RGBA config unavailable"
+        }
+        eglConfig = configs[0]
+        val contextAttributes = intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE)
+        eglContext = EGL14.eglCreateContext(eglDisplay, eglConfig, EGL14.EGL_NO_CONTEXT, contextAttributes, 0)
+        check(eglContext != EGL14.EGL_NO_CONTEXT) { "Overlay EGL context creation failed" }
+        eglWindow = EGL14.eglCreateWindowSurface(
+            eglDisplay, eglConfig, output,
+            intArrayOf(EGL14.EGL_NONE), 0
+        )
+        check(eglWindow != EGL14.EGL_NO_SURFACE) { "Overlay EGL window creation failed" }
+        check(EGL14.eglMakeCurrent(eglDisplay, eglWindow, eglWindow, eglContext)) {
+            "Overlay EGL make-current failed"
+        }
+        EGLExt.eglPresentationTimeANDROID(eglDisplay, eglWindow, System.nanoTime())
+        GLES20.glViewport(0, 0, max(1, width), max(1, height))
+        GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        program = createProgram(VERTEX_SHADER, FRAGMENT_SHADER)
+        positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
+        texCoordHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
+        samplerHandle = GLES20.glGetUniformLocation(program, "sTexture")
+        matrixHandle = GLES20.glGetUniformLocation(program, "uTextureMatrix")
+        opacityHandle = GLES20.glGetUniformLocation(program, "uOpacity")
+    }
+
+    private fun createInput() {
+        val ids = IntArray(1)
+        GLES20.glGenTextures(1, ids, 0)
+        oesTexture = ids[0]
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        val texture = SurfaceTexture(oesTexture)
+        inputTexture = texture
+        texture.setOnFrameAvailableListener({
+            framePending.set(true)
+            requestFrame()
+        }, renderHandler)
+        val surface = Surface(texture)
+        inputSurface = surface
+        generation += 1L
+        val token = generation
+        mainHandler.post {
+            val listener = inputListener
+            if (listener != null && generation == token && inputSurface === surface) {
+                listener(Input(surface, token))
+            }
+        }
+    }
+
+    private fun requestFrame() {
+        renderHandler?.post {
+            if (eglDisplay == EGL14.EGL_NO_DISPLAY || eglWindow == EGL14.EGL_NO_SURFACE) return@post
+            if (framePending.getAndSet(false)) {
+                try {
+                    inputTexture?.updateTexImage()
+                    inputTexture?.getTransformMatrix(inputMatrix)
+                } catch (_: RuntimeException) {
+                    return@post
+                }
+            }
+            drawFrame()
+        }
+    }
+
+    private fun drawFrame() {
+        if (program == 0 || eglDisplay == EGL14.EGL_NO_DISPLAY) return
+        GLES20.glClearColor(0f, 0f, 0f, 0f)
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        GLES20.glUseProgram(program)
+        vertices.position(0)
+        GLES20.glEnableVertexAttribArray(positionHandle)
+        GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, 16, vertices)
+        vertices.position(2)
+        GLES20.glEnableVertexAttribArray(texCoordHandle)
+        GLES20.glVertexAttribPointer(texCoordHandle, 2, GLES20.GL_FLOAT, false, 16, vertices)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTexture)
+        GLES20.glUniform1i(samplerHandle, 0)
+        GLES20.glUniformMatrix4fv(matrixHandle, 1, false, inputMatrix, 0)
+        GLES20.glUniform1f(opacityHandle, opacity)
+        val viewW = width.coerceAtLeast(1).toFloat()
+        val viewH = height.coerceAtLeast(1).toFloat()
+        val radians = Math.toRadians(rotationDegrees.toDouble()).toFloat()
+        val c = kotlin.math.cos(radians)
+        val s = kotlin.math.sin(radians)
+        val fitScaleX = minOf(1f, (sourceWidth.toFloat() / sourceHeight) / (viewW / viewH))
+        val fitScaleY = minOf(1f, (viewW / viewH) / (sourceWidth.toFloat() / sourceHeight))
+        val cropL = cropLeft
+        val cropT = cropTop
+        val cropR = cropRight
+        val cropB = cropBottom
+        val crop = floatArrayOf(cropL, cropT, 1f - cropR, 1f - cropB)
+        val transform = floatArrayOf(
+            scale * c * fitScaleX, -scale * s * fitScaleY,
+            scale * s * fitScaleX, scale * c * fitScaleY
+        )
+        // The view itself remains the full preview canvas; shader transforms preserve
+        // transparent pixels outside the fitted/cropped source rectangle.
+        GLES20.glUniform4f(
+            GLES20.glGetUniformLocation(program, "uTransform0"),
+            transform[0], transform[1], translateX * 2f / viewW
+        , translateY * -2f / viewH)
+        GLES20.glUniform4f(
+            GLES20.glGetUniformLocation(program, "uCrop"),
+            crop[0], crop[1], crop[2], crop[3]
+        )
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+        GLES20.glDisableVertexAttribArray(positionHandle)
+        GLES20.glDisableVertexAttribArray(texCoordHandle)
+        EGL14.eglSwapBuffers(eglDisplay, eglWindow)
+    }
+
+    private fun stopRenderer() {
+        val handler = renderHandler
+        val thread = renderThread
+        if (handler != null && thread != null) {
+            handler.post { releaseGl() }
+            thread.quitSafely()
+            runCatching { thread.join(500L) }
+        }
+        renderHandler = null
+        renderThread = null
+        runCatching { inputSurface?.release() }
+        inputSurface = null
+        inputTexture = null
+        inputListener?.let { listener ->
+            mainHandler.post { if (inputListener === listener) listener(null as? Input ?: return@post) }
+        }
+        generation += 1L
+    }
+
+    private fun releaseGl() {
+        runCatching { inputTexture?.release() }
+        inputTexture = null
+        if (oesTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(oesTexture), 0)
+        oesTexture = 0
+        if (program != 0) GLES20.glDeleteProgram(program)
+        program = 0
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
+            if (eglWindow != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglWindow)
+            if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
+            EGL14.eglTerminate(eglDisplay)
+        }
+        eglWindow = EGL14.EGL_NO_SURFACE
+        eglContext = EGL14.EGL_NO_CONTEXT
+        eglDisplay = EGL14.EGL_NO_DISPLAY
+    }
+
+    private fun createProgram(vertex: String, fragment: String): Int {
+        fun compile(type: Int, source: String): Int {
+            val shader = GLES20.glCreateShader(type)
+            GLES20.glShaderSource(shader, source)
+            GLES20.glCompileShader(shader)
+            val status = IntArray(1)
+            GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+            check(status[0] != 0) { GLES20.glGetShaderInfoLog(shader) }
+            return shader
+        }
+        val vertexShader = compile(GLES20.GL_VERTEX_SHADER, vertex)
+        val fragmentShader = compile(GLES20.GL_FRAGMENT_SHADER, fragment)
+        val linked = GLES20.glCreateProgram()
+        GLES20.glAttachShader(linked, vertexShader)
+        GLES20.glAttachShader(linked, fragmentShader)
+        GLES20.glLinkProgram(linked)
+        GLES20.glDeleteShader(vertexShader)
+        GLES20.glDeleteShader(fragmentShader)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(linked, GLES20.GL_LINK_STATUS, status, 0)
+        check(status[0] != 0) { GLES20.glGetProgramInfoLog(linked) }
+        return linked
+    }
+
+    companion object {
+        private const val VERTEX_SHADER = """
+            attribute vec2 aPosition;
+            attribute vec2 aTexCoord;
+            varying vec2 vTexCoord;
+            void main() { gl_Position = vec4(aPosition, 0.0, 1.0); vTexCoord = aTexCoord; }
+        """
+        private const val FRAGMENT_SHADER = """
+            #extension GL_OES_EGL_image_external : require
+            precision mediump float;
+            uniform samplerExternalOES sTexture;
+            uniform mat4 uTextureMatrix;
+            uniform float uOpacity;
+            uniform vec4 uTransform0;
+            uniform vec4 uCrop;
+            varying vec2 vTexCoord;
+            void main() {
+                vec2 uv = mix(uCrop.xy, uCrop.zw, vTexCoord);
+                vec2 p = vTexCoord * 2.0 - 1.0;
+                vec2 q = vec2(
+                    uTransform0.x * p.x + uTransform0.y * p.y,
+                    -uTransform0.y * p.x + uTransform0.x * p.y
+                );
+                q -= uTransform0.zw;
+                vec2 sampleUv = mix(uCrop.xy, uCrop.zw, (q + 1.0) * 0.5);
+                vec4 color = texture2D(sTexture, (uTextureMatrix * vec4(sampleUv, 0.0, 1.0)).xy);
+                gl_FragColor = vec4(color.rgb, color.a * uOpacity);
+            }
+        """
+    }
+}
