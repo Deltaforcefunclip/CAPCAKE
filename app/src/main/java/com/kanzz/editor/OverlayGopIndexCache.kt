@@ -29,6 +29,7 @@ internal object OverlayGopIndexCache {
         override fun sizeOf(key: String, value: Entry): Int = value.byteSize.coerceAtLeast(1)
     }
     private val pending = HashSet<String>()
+    private var retainedSources: Set<String> = emptySet()
 
     fun request(context: Context, sourceUri: String) {
         if (sourceUri.isBlank()) return
@@ -41,7 +42,9 @@ internal object OverlayGopIndexCache {
             try {
                 val samples = scanSyncSamples(appContext, sourceUri)
                 if (samples.isNotEmpty()) {
-                    synchronized(lock) { cache.put(identity, Entry(sourceUri, identity, samples)) }
+                    synchronized(lock) {
+                        if (sourceUri in retainedSources) cache.put(identity, Entry(sourceUri, identity, samples))
+                    }
                 }
             } catch (_: Throwable) {
                 // Unsupported providers/codecs simply leave Media3's normal seek path intact.
@@ -63,7 +66,8 @@ internal object OverlayGopIndexCache {
     /** Keep only indexes whose source is still referenced by the current project. */
     fun retainSources(sourceUris: Set<String>) {
         synchronized(lock) {
-            val stale = cache.snapshot().filterValues { it.sourceUri !in sourceUris }.keys
+            retainedSources = sourceUris.toSet()
+            val stale = cache.snapshot().filterValues { it.sourceUri !in retainedSources }.keys
             stale.forEach { cache.remove(it) }
         }
     }
@@ -79,11 +83,13 @@ internal object OverlayGopIndexCache {
         var size = -1L
         var modified = -1L
         runCatching {
-            context.contentResolver.query(Uri.parse(source), arrayOf(OpenableColumns.SIZE), null, null, null)
+            context.contentResolver.query(Uri.parse(source), arrayOf(OpenableColumns.SIZE, android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null)
                 ?.use { cursor ->
                     if (cursor.moveToFirst()) {
                         val column = cursor.getColumnIndex(OpenableColumns.SIZE)
                         if (column >= 0 && !cursor.isNull(column)) size = cursor.getLong(column)
+                        val modifiedColumn = cursor.getColumnIndex(android.provider.DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                        if (modifiedColumn >= 0 && !cursor.isNull(modifiedColumn)) modified = cursor.getLong(modifiedColumn)
                     }
                 }
         }
