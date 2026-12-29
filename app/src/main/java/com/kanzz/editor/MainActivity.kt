@@ -5808,9 +5808,12 @@ class MainActivity : AppCompatActivity() {
         val previous = lastScrubInputPositionMs; val elapsed = (now - lastScrubInputElapsedMs).coerceAtLeast(1L); val delta = target - previous
         val pxPerSec = kotlin.math.abs(delta).toDouble() * timelineController.pixelsPerMs.toDouble() * 1000.0 / elapsed
         val speedDp = pxPerSec / resources.displayMetrics.density.coerceAtLeast(0.1f)
+        // Jangan turunkan mode ketika OverScroller masih membawa momentum.
+        // Kecepatan tiap frame memang terus turun, tetapi itu bukan akhir Fast Swipe.
+        val flingMomentumActive = timeline.isScrubFlingActive()
         val mode = modeOverride ?: when {
             forceExact || scrubGestureForcedPrecision -> ScrubMode.SETTLE_EXACT
-            forceFastSwipe || speedDp > 650.0 -> ScrubMode.FAST_SWIPE
+            forceFastSwipe || flingMomentumActive || speedDp > 650.0 -> ScrubMode.FAST_SWIPE
             speedDp >= 140.0 -> ScrubMode.NORMAL_DRAG
             else -> ScrubMode.SLOW_DRAG
         }
@@ -17848,6 +17851,9 @@ class TimelineView(
             }
         }
     }
+
+    /** Momentum masih aktif sampai OverScroller benar-benar selesai. */
+    fun isScrubFlingActive(): Boolean = scrubFlingScroller?.isFinished == false
 
     /** Hentikan momentum/settle timeline sebelum frame-step mengambil alih. */
     fun cancelScrubMotionForFrameStep() {
