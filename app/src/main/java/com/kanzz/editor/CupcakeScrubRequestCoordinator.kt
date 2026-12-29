@@ -43,6 +43,10 @@ internal class CupcakeScrubRequestCoordinator(
     private var finishRequested = false
     private var nativeFrameReady = false
     private var fallbackStarted = false
+    // Exact landing may race the final FAST_SWIPE decoder cancellation.
+    // Retry the same landing before exposing ExoPlayer, keeping the native
+    // Surface visible and avoiding a one-frame blink at gesture end.
+    private var settleRetryCount = 0
     private var sessionClipId: String? = null
     private var sessionSourceKey: String? = null
     // Keep the same per-tick velocity classification as standalone #450.
@@ -92,6 +96,7 @@ internal class CupcakeScrubRequestCoordinator(
         sessionClipId = null
         sessionSourceKey = null
         lastGestureMode = null
+        settleRetryCount = 0
         accepting = true
         finishRequested = false
         nativeFrameReady = false
@@ -436,11 +441,29 @@ internal class CupcakeScrubRequestCoordinator(
                 // destination. Keep the last valid native frame and wait for
                 // the next waypoint or SETTLE_EXACT landing request.
                 diagnostic("FAST_SWIPE_SAMPLE_DROPPED token=${request.token} targetMs=${request.positionMs}; waiting_for_landing=true")
+            } else if (request.mode == ScrubMode.SETTLE_EXACT && settleRetryCount < 2) {
+                // The last fast-swipe decode can be cancelled just as the exact
+                // landing takes ownership. A short retry lets the serialized
+                // native worker finish that cancellation before decoding landing.
+                settleRetryCount++
+                val retry = settleRetryCount
+                val landing = fallbackPositionMs
+                diagnostic("SETTLE_EXACT_RETRY attempt=$retry positionMs=$landing afterToken=${request.token}")
+                handler.postDelayed({
+                    if (requestGeneration == generation && !fallbackStarted) {
+                        accepting = true
+                        finishRequested = false
+                        request(landing, ScrubMode.SETTLE_EXACT, 0)
+                        finish(landing)
+                    }
+                }, 36L)
             } else {
                 fallback(fallbackPositionMs, "native_frame_failed")
             }
             return
         }
+
+        if (request.mode == ScrubMode.SETTLE_EXACT) settleRetryCount = 0
 
         // Fast-swipe samples are intentionally sparse representative previews.
         // Show a successful waypoint while the next FAST_SWIPE request is queued;
