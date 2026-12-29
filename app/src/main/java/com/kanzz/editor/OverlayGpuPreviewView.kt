@@ -535,7 +535,7 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
                 vec4 color = texture2D(sTexture, (uTextureMatrix * vec4(sourceUv, 0.0, 1.0)).xy);
                 float outAlpha = color.a * uOpacity;
                 // Output uses premultiplied alpha for GL_ONE blending.
-                gl_FragColor = vec4(color.rgb * outAlpha, outAlpha);
+                gl_FragColor = vec4(color.rgb * uOpacity, outAlpha);
             }
         """
     }
