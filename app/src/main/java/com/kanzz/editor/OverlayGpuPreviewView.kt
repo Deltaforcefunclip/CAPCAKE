@@ -520,8 +520,14 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
                     return;
                 }
                 vec2 sourceUv = (sourcePoint + 1.0) * 0.5;
-                vec2 sampleUv = mix(uCrop.xy, uCrop.zw, sourceUv);
-                vec4 color = texture2D(sTexture, (uTextureMatrix * vec4(sampleUv, 0.0, 1.0)).xy);
+                // Match PlayerView.clipBounds: crop hides pixels outside the
+                // selected rectangle without stretching the remaining image.
+                if (sourceUv.x < uCrop.x || sourceUv.y < uCrop.y ||
+                    sourceUv.x > uCrop.z || sourceUv.y > uCrop.w) {
+                    gl_FragColor = vec4(0.0);
+                    return;
+                }
+                vec4 color = texture2D(sTexture, (uTextureMatrix * vec4(sourceUv, 0.0, 1.0)).xy);
                 float outAlpha = color.a * uOpacity;
                 // Output uses premultiplied alpha for GL_ONE blending.
                 gl_FragColor = vec4(color.rgb * outAlpha, outAlpha);
