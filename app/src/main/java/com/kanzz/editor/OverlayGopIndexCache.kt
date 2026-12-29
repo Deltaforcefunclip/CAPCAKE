@@ -29,6 +29,8 @@ internal object OverlayGopIndexCache {
         override fun sizeOf(key: String, value: Entry): Int = value.byteSize.coerceAtLeast(1)
     }
     private val pending = HashSet<String>()
+    private val sourceEpoch = HashMap<String, Long>()
+    private val currentIdentityBySource = HashMap<String, String>()
     private var retainedSources: Set<String> = emptySet()
 
     fun request(context: Context, sourceUri: String) {
@@ -36,14 +38,30 @@ internal object OverlayGopIndexCache {
         val appContext = context.applicationContext
         worker.execute {
             val identity = sourceIdentity(appContext, sourceUri)
-            synchronized(lock) {
-                if (cache.get(identity) != null || !pending.add(identity)) return@execute
+            val epoch = synchronized(lock) {
+                val previousIdentity = currentIdentityBySource.put(sourceUri, identity)
+                if (previousIdentity != null && previousIdentity != identity) {
+                    // Same URI now resolves to a different file revision.
+                    sourceEpoch[sourceUri] = (sourceEpoch[sourceUri] ?: 0L) + 1L
+                    cache.snapshot().filterValues { it.sourceUri == sourceUri }.keys.forEach(cache::remove)
+                }
+                if (cache.get(identity) != null || sourceUri !in retainedSources || !pending.add(identity)) {
+                    return@execute
+                }
+                sourceEpoch[sourceUri] ?: 0L
             }
             try {
                 val samples = scanSyncSamples(appContext, sourceUri)
                 if (samples.isNotEmpty()) {
                     synchronized(lock) {
-                        if (sourceUri in retainedSources) cache.put(identity, Entry(sourceUri, identity, samples))
+                        // An invalidation/project removal during scanning must win over
+                        // this older asynchronous result, even if the URI is re-added.
+                        if ((sourceEpoch[sourceUri] ?: 0L) == epoch &&
+                            currentIdentityBySource[sourceUri] == identity &&
+                            sourceUri in retainedSources
+                        ) {
+                            cache.put(identity, Entry(sourceUri, identity, samples))
+                        }
                     }
                 }
             } catch (_: Throwable) {
@@ -54,10 +72,12 @@ internal object OverlayGopIndexCache {
         }
     }
 
-    /** Nearest preceding sync sample in source time, or null until indexing completes. */
+    /** Nearest preceding sync sample in source time; never queries a provider on the UI thread. */
     fun precedingSyncSampleUs(context: Context, sourceUri: String, sourceTimeMs: Long): Long? {
-        val identity = sourceIdentity(context.applicationContext, sourceUri)
-        val samples = synchronized(lock) { cache.get(identity)?.syncSamplesUs } ?: return null
+        val samples = synchronized(lock) {
+            val identity = currentIdentityBySource[sourceUri] ?: return null
+            cache.get(identity)?.syncSamplesUs
+        } ?: return null
         val targetUs = sourceTimeMs.coerceAtLeast(0L) * 1_000L
         val index = samples.binarySearch(targetUs).let { if (it >= 0) it else -it - 2 }
         return samples.getOrNull(index.coerceAtLeast(0))
@@ -66,17 +86,25 @@ internal object OverlayGopIndexCache {
     /** Keep only indexes whose source is still referenced by the current project. */
     fun retainSources(sourceUris: Set<String>) {
         synchronized(lock) {
-            retainedSources = sourceUris.toSet()
+            val next = sourceUris.toSet()
+            (retainedSources - next).forEach { removed ->
+                sourceEpoch[removed] = (sourceEpoch[removed] ?: 0L) + 1L
+                currentIdentityBySource.remove(removed)
+            }
+            retainedSources = next
             val stale = cache.snapshot().filterValues { it.sourceUri !in retainedSources }.keys
             stale.forEach { cache.remove(it) }
         }
     }
 
-    /** Drop entries for a source when it is explicitly replaced or removed. */
+    /** Drop every revision for a source when it is replaced, trimmed out or removed. */
     fun invalidate(context: Context, sourceUri: String) {
         if (sourceUri.isBlank()) return
-        val identity = sourceIdentity(context.applicationContext, sourceUri)
-        synchronized(lock) { cache.remove(identity) }
+        synchronized(lock) {
+            sourceEpoch[sourceUri] = (sourceEpoch[sourceUri] ?: 0L) + 1L
+            currentIdentityBySource.remove(sourceUri)
+            cache.snapshot().filterValues { it.sourceUri == sourceUri }.keys.forEach(cache::remove)
+        }
     }
 
     private fun sourceIdentity(context: Context, source: String): String {
