@@ -323,14 +323,14 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         val cropT = cropTop
         val cropR = cropRight
         val cropB = cropBottom
-        // Forward transform maps source coordinates into the preview canvas.
-        // Keep each output axis in its own aspect-correct coordinate space.
-        // The fragment shader applies the inverse to sample the correct source pixel.
-        // Fit source coordinates first, then rotate in preview coordinates.
-        // This preserves the source aspect ratio for non-zero rotation angles.
+        // PlayerView rotates in pixel space around the fitted view center.
+        // Convert that rotation to normalized canvas coordinates so non-square
+        // preview canvases do not distort the angle or the rotated layer bounds.
+        // The shader applies the inverse matrix to sample the source frame.
+        val canvasAspect = viewW / viewH
         val a = scale * c * fitScaleX
-        val b = -scale * s * fitScaleY
-        val transformedC = scale * s * fitScaleX
+        val b = -scale * s * fitScaleY / canvasAspect
+        val transformedC = scale * s * fitScaleX * canvasAspect
         val d = scale * c * fitScaleY
         val tx = translateX * 2f / viewW
         val ty = translateY * -2f / viewH
