@@ -63,6 +63,7 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         this[15] = 1f
     }
     private val framePending = AtomicBoolean(false)
+    private val drawScheduled = AtomicBoolean(false)
     @Volatile private var generation = 0L
     @Volatile private var sourceWidth = 16
     @Volatile private var sourceHeight = 9
@@ -247,6 +248,8 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
     }
 
     private fun createInput() {
+        framePending.set(false)
+        drawScheduled.set(false)
         val ids = IntArray(1)
         GLES20.glGenTextures(1, ids, 0)
         oesTexture = ids[0]
@@ -274,7 +277,11 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
     }
 
     private fun requestFrame() {
-        renderHandler?.post {
+        val handler = renderHandler ?: return
+        // Coalesce rapid scrub/transform updates; only the newest state needs drawing.
+        if (!drawScheduled.compareAndSet(false, true)) return
+        val posted = handler.post {
+            drawScheduled.set(false)
             if (eglDisplay == EGL14.EGL_NO_DISPLAY || eglWindow == EGL14.EGL_NO_SURFACE) return@post
             if (framePending.getAndSet(false)) {
                 try {
@@ -286,6 +293,7 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
             }
             drawFrame()
         }
+        if (!posted) drawScheduled.set(false)
     }
 
     private fun drawFrame() {
@@ -349,6 +357,8 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         renderHandler = null
         renderThread = null
         generation += 1L
+        framePending.set(false)
+        drawScheduled.set(false)
 
         if (handler == null || thread == null) {
             val retiring = retiringThread
