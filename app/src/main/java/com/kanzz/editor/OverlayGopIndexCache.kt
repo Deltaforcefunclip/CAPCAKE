@@ -28,7 +28,7 @@ internal object OverlayGopIndexCache {
     private val cache = object : LruCache<String, Entry>(MAX_BYTES) {
         override fun sizeOf(key: String, value: Entry): Int = value.byteSize.coerceAtLeast(1)
     }
-    private val pending = HashSet<String>()
+    private val pending = HashMap<String, Long>()
     private val sourceEpoch = HashMap<String, Long>()
     private val currentIdentityBySource = HashMap<String, String>()
     private var retainedSources: Set<String> = emptySet()
@@ -45,10 +45,14 @@ internal object OverlayGopIndexCache {
                     sourceEpoch[sourceUri] = (sourceEpoch[sourceUri] ?: 0L) + 1L
                     cache.snapshot().filterValues { it.sourceUri == sourceUri }.keys.forEach(cache::remove)
                 }
-                if (cache.get(identity) != null || sourceUri !in retainedSources || !pending.add(identity)) {
+                val currentEpoch = sourceEpoch[sourceUri] ?: 0L
+                if (cache.get(identity) != null || sourceUri !in retainedSources ||
+                    pending[identity] == currentEpoch
+                ) {
                     return@execute
                 }
-                sourceEpoch[sourceUri] ?: 0L
+                pending[identity] = currentEpoch
+                currentEpoch
             }
             try {
                 val samples = scanSyncSamples(appContext, sourceUri)
@@ -67,7 +71,9 @@ internal object OverlayGopIndexCache {
             } catch (_: Throwable) {
                 // Unsupported providers/codecs simply leave Media3's normal seek path intact.
             } finally {
-                synchronized(lock) { pending.remove(identity) }
+                synchronized(lock) {
+                    if (pending[identity] == epoch) pending.remove(identity)
+                }
             }
         }
     }
