@@ -1392,18 +1392,56 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         const bool requestStillCurrent =
             eng->latestSerial.load(std::memory_order_acquire) == serial;
         int64_t cachedRenderPts = -1;
-        // A fast flick often lands several GOP frames ahead of the decoder's
-        // bounded progress window. Requiring the decoded frame to be within
-        // two frame intervals of the pointer target turns useful decode work
-        // into a failed preview. Present the newest frame decoded in this
-        // slice instead; SETTLE_EXACT remains responsible for the true landing.
-        // Fast-swipe waypoints are representative previews, not exact seeks.
-        // In reverse flicks the decoder may still be filling the preceding GOP;
-        // requiring a frame within one source-frame of the requested timestamp
-        // rejects useful decoded output and leaves the preview frozen until landing.
-        // Present the newest frame decoded in this bounded slice in either direction.
-        ok = decodedFrames > 0 && requestStillCurrent &&
+        // A representative FAST_SWIPE frame must still be temporally relevant
+        // to the moving playhead. Never present a frame that is more than 1.5s
+        // behind/ahead: doing so creates a visibly smooth but badly displaced
+        // preview, followed by a large jump at SETTLE_EXACT.
+        constexpr int64_t kFastSwipeMaxPresentationGapUs = 1500000;
+        const int64_t fastSwipePresentationGapUs =
+            (decodedFrames > 0 && pts >= 0)
+                ? std::llabs(targetUs - pts)
+                : INT64_MAX;
+        const bool fastSwipeFrameRelevant =
+            decodedFrames > 0 &&
+            fastSwipePresentationGapUs <= kFastSwipeMaxPresentationGapUs;
+        if (decodedFrames > 0 && requestStillCurrent &&
+            !fastSwipeFrameRelevant && !reverseTarget) {
+            // The sequential decoder has fallen too far behind. Re-anchor once
+            // at the next sync sample near the current playhead instead of
+            // spending the rest of the flick presenting stale GOP frames.
+            // Keep the decoder warm from this new anchor for subsequent samples.
+            const int64_t reanchorUs =
+                std::max<int64_t>(0, targetUs - kFastSwipeMaxPresentationGapUs);
+            AMediaExtractor_seekTo(
+                eng->extractor, reanchorUs, AMEDIAEXTRACTOR_SEEK_NEXT_SYNC);
+            AMediaCodec_flush(eng->codec);
+            eng->inputEos = false;
+            eng->outputEos = false;
+            eng->needsResync = false;
+            eng->resumeNeedsResync = false;
+            eng->scrubForwardSeekPending = true;
+            eng->scrubForwardSeekTargetUs = targetUs;
+            eng->scrubForwardSeekLastCallUs = nowUs();
+            eng->scrubForwardQueuedAtLastCall = eng->diagQueuedBuffers;
+            eng->scrubForwardDequeuedAtLastCall = eng->diagDequeuedBuffers;
+            LOGI("SCRUB_FAST_SWIPE_REANCHOR targetUs=%lld decodedPtsUs=%lld gapUs=%lld seekUs=%lld direction=NEXT_SYNC",
+                 (long long)targetUs, (long long)pts,
+                 (long long)fastSwipePresentationGapUs,
+                 (long long)reanchorUs);
+        } else if (decodedFrames > 0 && requestStillCurrent &&
+                   !fastSwipeFrameRelevant && reverseTarget) {
+            LOGI("SCRUB_FAST_SWIPE_STALE_REJECT targetUs=%lld decodedPtsUs=%lld gapUs=%lld",
+                 (long long)targetUs, (long long)pts,
+                 (long long)fastSwipePresentationGapUs);
+        }
+        ok = fastSwipeFrameRelevant && requestStillCurrent &&
             eng->renderCachedFrame(pts, true, &cachedRenderPts);
+        if (decodedFrames > 0 && requestStillCurrent) {
+            LOGI("SCRUB_FAST_SWIPE_FRAME_GATE targetUs=%lld decodedPtsUs=%lld gapUs=%lld relevant=%d presented=%d",
+                 (long long)targetUs, (long long)pts,
+                 (long long)fastSwipePresentationGapUs,
+                 fastSwipeFrameRelevant ? 1 : 0, ok ? 1 : 0);
+        }
         if (ok) {
             pts = cachedRenderPts;
             eng->lastPtsUs = cachedRenderPts;
