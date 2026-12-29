@@ -249,6 +249,10 @@ public:
     // exact landing replaces it, without slowing the early fling waypoints.
     int64_t fastSwipeLastTargetUs = -1;
     int32_t fastSwipeStableTargetCount = 0;
+    // Keep preview density stable across noisy fling waypoint gaps. The band
+    // changes with hysteresis, so small target/decoder fluctuations do not
+    // make the cadence alternate between sparse and dense on adjacent frames.
+    int32_t fastSwipeCadenceBand = 0;
 
     // Keep partial reverse-GOP progress between latest-wins pointer requests.
     // A short refill often cannot reach a target in one 120ms slice; restarting
@@ -1183,22 +1187,36 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         // Keep the visible FAST_SWIPE PTS strictly forward. After a GOP
         // reposition the decoder emits keyframe preroll; never expose those
         // older frames, which otherwise look like a brief backward kick.
-        // Spend fewer preview frames while far from landing, then tighten the
-        // cadence as the target approaches. SETTLE_EXACT owns final precision.
+        // Preview is deliberately allowed to trail the finger: the fling
+        // momentum/landing is authoritative, while preview only supplies a
+        // relaxed visual guide. A 220ms lead window avoids chasing every
+        // high-speed waypoint and leaves SETTLE_EXACT to show the true landing.
+        // Cadence uses hysteresis so noisy gaps cannot switch density every
+        // request (the cause of the observed dense-sparse-dense rhythm).
         const int64_t targetGapUs = eng->lastPtsUs >= 0
             ? std::max<int64_t>(0, targetUs - eng->lastPtsUs)
             : INT64_MAX;
+        if (eng->fastSwipeCadenceBand == 0 && targetGapUs < 800000) {
+            eng->fastSwipeCadenceBand = 1;
+        } else if (eng->fastSwipeCadenceBand == 1) {
+            if (targetGapUs < 280000) eng->fastSwipeCadenceBand = 2;
+            else if (targetGapUs > 1100000) eng->fastSwipeCadenceBand = 0;
+        } else if (eng->fastSwipeCadenceBand == 2 && targetGapUs > 480000) {
+            eng->fastSwipeCadenceBand = 1;
+        }
         const int64_t previewStrideUs =
-            targetGapUs > 900000 ? eng->frameDeltaUs * 3 :
-            targetGapUs > 350000 ? eng->frameDeltaUs * 2 :
-                                   eng->frameDeltaUs;
+            eng->frameDeltaUs * (eng->fastSwipeCadenceBand == 0 ? 3 :
+                                 eng->fastSwipeCadenceBand == 1 ? 2 : 1);
+        constexpr int64_t kFastSwipePreviewLeadUs = 220000;
+        const int64_t previewFloorUs = std::max<int64_t>(
+            0, targetUs - kFastSwipePreviewLeadUs);
         const int64_t minimumPreviewPtsUs = fastNeedsResync
             ? std::max<int64_t>(
-                std::max<int64_t>(0, targetUs - 250000),
+                previewFloorUs,
                 eng->lastPtsUs >= 0 ? eng->lastPtsUs + 1 : 0)
             : (eng->lastPtsUs >= 0
-                ? eng->lastPtsUs + previewStrideUs
-                : std::max<int64_t>(0, targetUs - 250000));
+                ? std::max<int64_t>(eng->lastPtsUs + previewStrideUs, previewFloorUs)
+                : previewFloorUs);
 
         const bool decoded = eng->decodeNextFrame(
             env, true, &decodedPts, &eos, true, -1,
@@ -1213,10 +1231,10 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         stats[1] = nowUs() - t0;
         stats[3] = eos ? 1 : 0;
         stats[8] = (jlong)eng->frameCache.size();
-        LOGI("SCRUB_FAST_MONOTONIC_PREVIEW targetUs=%lld renderedPtsUs=%lld minPtsUs=%lld strideUs=%lld presented=%d decodeMs=%.3f",
+        LOGI("SCRUB_FAST_MONOTONIC_PREVIEW targetUs=%lld renderedPtsUs=%lld minPtsUs=%lld strideUs=%lld cadenceBand=%d leadUs=220000 presented=%d decodeMs=%.3f",
              (long long)targetUs, (long long)decodedPts,
              (long long)minimumPreviewPtsUs, (long long)previewStrideUs,
-             presented ? 1 : 0, (double)stats[1] / 1000.0);
+             eng->fastSwipeCadenceBand, presented ? 1 : 0, (double)stats[1] / 1000.0);
         env->SetLongArrayRegion(outStats, 0, 9, stats);
         return presented ? JNI_TRUE : JNI_FALSE;
     }
