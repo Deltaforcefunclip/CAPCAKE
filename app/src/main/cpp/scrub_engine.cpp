@@ -1291,11 +1291,20 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
     // GOP. This avoids carrying a stale preview GOP across a large final jump.
     const int64_t decoderCursorUs = std::max(
         eng->diagLastQueuedPtsUs, eng->diagExtractorSamplePtsUs);
+    const int64_t settleDecoderGapUs = decoderCursorUs >= 0
+        ? (targetUs >= decoderCursorUs
+            ? targetUs - decoderCursorUs
+            : decoderCursorUs - targetUs)
+        : INT64_MAX;
+    // The sequential preview can remain far behind (or occasionally pass)
+    // the final fling position. Always validate the real decoder cursor at
+    // release; do not depend on scrubForwardSeekPending, which may have been
+    // cleared by a cache/preview transition. Re-anchor the exact landing GOP
+    // whenever the cursor is more than 250ms away in either direction.
     const bool settleNeedsLandingGop =
         mode == MODE_SETTLE_EXACT &&
-        eng->scrubForwardSeekPending &&
         decoderCursorUs >= 0 &&
-        targetUs > decoderCursorUs + 250000;
+        settleDecoderGapUs > 250000;
 
     // During FAST_SWIPE, keep walking the active GOP even when the
     // playhead target advances by more than 1.5s between preview submissions.
