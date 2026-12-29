@@ -1178,19 +1178,46 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         }
 
         int64_t decodedPts = -1;
+        int64_t firstPreviewPts = -1;
         bool eos = false;
-        // Match standalone #450: one decoded frame is presented immediately,
-        // even if a newer waypoint arrived during this decode. The worker then
-        // consumes the newest pending target. This preserves visible motion
-        // instead of discarding every in-flight frame under 60Hz pointer input.
-        // Fast preview bypasses FBO cache copy and renders the decoder output
-        // directly to the native Surface, as in the standalone engine.
-        // Jangan tampilkan output lama yang masih menumpuk di MediaCodec.
-        // FAST_SWIPE harus membuang frame preroll sampai PTS mencapai waypoint
-        // terbaru; tanpa batas ini Surface dapat menampilkan frame ratusan ms
-        // di belakang target walaupun decode terlihat sangat cepat.
-        const bool presented = eng->decodeNextFrame(
-            env, true, &decodedPts, &eos, true, -1, targetUs, 250, 2000, 0, true);
+        bool presented = false;
+        int previewFrames = 0;
+
+        // Render a short tail of decoded GOP frames instead of discarding every
+        // frame before the exact waypoint. Under a fast fling, requests arrive
+        // faster than the decoder can finish; latest-wins coalescing therefore
+        // creates large jumps if only the single frame at targetUs is shown.
+        // Decode the final ~400ms as a visible burst, then let the next pending
+        // waypoint move the window forward. SETTLE_EXACT remains unchanged.
+        const int64_t previewWindowUs = std::max<int64_t>(
+            400000, eng->frameDeltaUs * 12);
+        const int64_t previewFloorUs = std::max<int64_t>(
+            0, targetUs - previewWindowUs);
+        const int maxPreviewFrames = (int)std::min<int64_t>(
+            48, std::max<int64_t>(12,
+                (previewWindowUs + std::max<int64_t>(1, eng->frameDeltaUs) - 1) /
+                    std::max<int64_t>(1, eng->frameDeltaUs) + 4));
+
+        while (previewFrames < maxPreviewFrames) {
+            int64_t framePts = -1;
+            bool frameEos = false;
+            const bool gotFrame = eng->decodeNextFrame(
+                env, true, &framePts, &frameEos, true, -1,
+                previewFloorUs, 250, 2000, 0, true);
+            eos = eos || frameEos;
+            if (!gotFrame) break;
+
+            if (firstPreviewPts < 0) firstPreviewPts = framePts;
+            decodedPts = framePts;
+            ++previewFrames;
+            presented = true;
+
+            // Stop as soon as the decoder reaches this waypoint. Frames in the
+            // final window have already been decoded as preroll before; this
+            // only makes those frames visible, without changing fling timing.
+            if (framePts + eng->frameDeltaUs / 2 >= targetUs) break;
+        }
+
         if (presented) {
             eng->lastPtsUs = decodedPts;
             eng->resumeNeedsResync = false;
@@ -1198,7 +1225,11 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         }
         stats[1] = nowUs() - t0;
         stats[3] = eos ? 1 : 0;
+        stats[4] = previewFrames > 0 ? previewFrames - 1 : 0;
         stats[8] = (jlong)eng->frameCache.size();
+        LOGI("SCRUB_FAST_PREVIEW_BURST targetUs=%lld firstPtsUs=%lld lastPtsUs=%lld frames=%d windowUs=%lld",
+             (long long)targetUs, (long long)firstPreviewPts,
+             (long long)decodedPts, previewFrames, (long long)previewWindowUs);
         env->SetLongArrayRegion(outStats, 0, 9, stats);
         return presented ? JNI_TRUE : JNI_FALSE;
     }
