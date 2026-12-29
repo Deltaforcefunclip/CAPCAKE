@@ -1156,88 +1156,13 @@ Java_com_cupcake_scrubengine_NativeScrubEngine_nativeScrubTo(
         return JNI_TRUE;
     }
 
-    // FAST_SWIPE native path follows standalone #450: decode one useful
-    // frame per latest waypoint and reposition when the visible decoder PTS
-    // falls more than 1.5s behind the moving target. Do not keep walking a
-    // stale GOP indefinitely; that was the source of the multi-second preview lag.
-    if (mode == MODE_FAST_SWIPE && !reverseTarget) {
-        const bool fastNeedsResync =
-            forceFlush || eng->needsResync ||
-            (eng->lastPtsUs >= 0 && targetUs - eng->lastPtsUs > 1500000);
-        if (fastNeedsResync) {
-            AMediaExtractor_seekTo(eng->extractor, targetUs, AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
-            AMediaCodec_flush(eng->codec);
-            eng->inputEos = false;
-            eng->outputEos = false;
-            eng->needsResync = false;
-            eng->resumeNeedsResync = false;
-            eng->scrubForwardSeekPending = false;
-            eng->scrubForwardSeekTargetUs = -1;
-            eng->reverseRefillPending = false;
-            eng->reverseRefillCursorUs = -1;
-            stats[2] = 1;
-            LOGI("SCRUB_FAST_LANDING_GOP targetUs=%lld lastPtsUs=%lld gapUs=%lld",
-                 (long long)targetUs, (long long)eng->lastPtsUs,
-                 (long long)(eng->lastPtsUs >= 0 ? targetUs - eng->lastPtsUs : 0));
-        }
-
-        int64_t decodedPts = -1;
-        bool eos = false;
-
-        // Keep the visible FAST_SWIPE PTS strictly forward. After a GOP
-        // reposition the decoder emits keyframe preroll; never expose those
-        // older frames, which otherwise look like a brief backward kick.
-        // Preview is deliberately allowed to trail the finger: the fling
-        // momentum/landing is authoritative, while preview only supplies a
-        // relaxed visual guide. A 220ms lead window avoids chasing every
-        // high-speed waypoint and leaves SETTLE_EXACT to show the true landing.
-        // Cadence uses hysteresis so noisy gaps cannot switch density every
-        // request (the cause of the observed dense-sparse-dense rhythm).
-        const int64_t targetGapUs = eng->lastPtsUs >= 0
-            ? std::max<int64_t>(0, targetUs - eng->lastPtsUs)
-            : INT64_MAX;
-        if (eng->fastSwipeCadenceBand == 0 && targetGapUs < 800000) {
-            eng->fastSwipeCadenceBand = 1;
-        } else if (eng->fastSwipeCadenceBand == 1) {
-            if (targetGapUs < 280000) eng->fastSwipeCadenceBand = 2;
-            else if (targetGapUs > 1100000) eng->fastSwipeCadenceBand = 0;
-        } else if (eng->fastSwipeCadenceBand == 2 && targetGapUs > 480000) {
-            eng->fastSwipeCadenceBand = 1;
-        }
-        const int64_t previewStrideUs =
-            eng->frameDeltaUs * (eng->fastSwipeCadenceBand == 0 ? 3 :
-                                 eng->fastSwipeCadenceBand == 1 ? 2 : 1);
-        constexpr int64_t kFastSwipePreviewLeadUs = 220000;
-        const int64_t previewFloorUs = std::max<int64_t>(
-            0, targetUs - kFastSwipePreviewLeadUs);
-        const int64_t minimumPreviewPtsUs = fastNeedsResync
-            ? std::max<int64_t>(
-                previewFloorUs,
-                eng->lastPtsUs >= 0 ? eng->lastPtsUs + 1 : 0)
-            : (eng->lastPtsUs >= 0
-                ? std::max<int64_t>(eng->lastPtsUs + previewStrideUs, previewFloorUs)
-                : previewFloorUs);
-
-        const bool decoded = eng->decodeNextFrame(
-            env, true, &decodedPts, &eos, true, -1,
-            minimumPreviewPtsUs, 250, 2000, 0, true);
-        const bool presented = decoded && decodedPts >= minimumPreviewPtsUs &&
-            (eng->lastPtsUs < 0 || decodedPts > eng->lastPtsUs);
-        if (presented) {
-            eng->lastPtsUs = decodedPts;
-            eng->resumeNeedsResync = false;
-            stats[0] = decodedPts;
-        }
-        stats[1] = nowUs() - t0;
-        stats[3] = eos ? 1 : 0;
-        stats[8] = (jlong)eng->frameCache.size();
-        LOGI("SCRUB_FAST_MONOTONIC_PREVIEW targetUs=%lld renderedPtsUs=%lld minPtsUs=%lld strideUs=%lld cadenceBand=%d leadUs=220000 presented=%d decodeMs=%.3f",
-             (long long)targetUs, (long long)decodedPts,
-             (long long)minimumPreviewPtsUs, (long long)previewStrideUs,
-             eng->fastSwipeCadenceBand, presented ? 1 : 0, (double)stats[1] / 1000.0);
-        env->SetLongArrayRegion(outStats, 0, 9, stats);
-        return presented ? JNI_TRUE : JNI_FALSE;
-    }
+    // FAST_SWIPE intentionally shares the bounded sequential GOP-walk path below.
+    // Do not decode only one output for each latest pointer waypoint: when a
+    // decode takes longer than the waypoint interval, latest-wins coalescing
+    // discards intermediate requests and leaves the preview sparse. The
+    // sequential path below advances the warm decoder for a bounded time slice,
+    // caches every decoded frame, and presents the newest useful frame only
+    // when the request is still current. SETTLE_EXACT remains authoritative.
 
     // Reverse drag needs a GOP refill path, not a one-frame seek on every
     // pointer update. Decode forward from the preceding sync frame into the
