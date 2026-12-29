@@ -995,6 +995,8 @@ class MainActivity : AppCompatActivity() {
     // Precision hanya diaktifkan oleh tekan-tahan + geser pada area kosong bawah timeline.
     // Gesture di atas track tetap memakai klasifikasi NORMAL/FLICK yang stabil.
     private var scrubGestureForcedPrecision = false
+    // Setelah Fast Swipe terdeteksi, pertahankan jalur preview cepat sampai landing exact.
+    private var scrubFastSwipeModeLatched = false
     private var scrubSlowMode = false
     private var scrubSettleStartedAtMs = 0L
     // Ukur frame video yang benar-benar masuk ke jalur render selama gesture scrub.
@@ -5676,6 +5678,7 @@ class MainActivity : AppCompatActivity() {
         stopDedicatedScrubProxy()
         hideScrubPreviewFrame()
         nativePreviewRetained = false; isTimelineScrubbing = true; scrubFinishing = false
+        scrubFastSwipeModeLatched = false
         pendingScrubPositionMs = timelineController.positionMs.coerceIn(0L, projectDurationMs())
         lastScrubInputPositionMs = pendingScrubPositionMs; lastScrubInputElapsedMs = SystemClock.elapsedRealtime()
         player.pause()
@@ -5811,12 +5814,13 @@ class MainActivity : AppCompatActivity() {
         // Jangan turunkan mode ketika OverScroller masih membawa momentum.
         // Kecepatan tiap frame memang terus turun, tetapi itu bukan akhir Fast Swipe.
         val flingMomentumActive = timeline.isScrubFlingActive()
-        val mode = modeOverride ?: when {
+        var mode = modeOverride ?: when {
             forceExact || scrubGestureForcedPrecision -> ScrubMode.SETTLE_EXACT
-            forceFastSwipe || flingMomentumActive || speedDp > 650.0 -> ScrubMode.FAST_SWIPE
+            forceFastSwipe || flingMomentumActive || scrubFastSwipeModeLatched || speedDp > 650.0 -> ScrubMode.FAST_SWIPE
             speedDp >= 140.0 -> ScrubMode.NORMAL_DRAG
             else -> ScrubMode.SLOW_DRAG
         }
+        if (mode == ScrubMode.FAST_SWIPE) scrubFastSwipeModeLatched = true
         val direction = when { delta > 0L -> 1; delta < 0L -> -1; else -> 0 }
         pendingScrubPositionMs = target
         if (!isTimelineScrubbing) beginTimelineScrubbing()
