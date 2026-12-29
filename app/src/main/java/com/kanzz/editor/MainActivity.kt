@@ -5827,6 +5827,11 @@ class MainActivity : AppCompatActivity() {
         pendingScrubPositionMs = target
         if (!isTimelineScrubbing) beginTimelineScrubbing()
         lastScrubInputPositionMs = target; lastScrubInputElapsedMs = now
+        // Exact landing mengambil alih sesi momentum. Batalkan timer fallback
+        // agar tidak mengirim SETTLE_EXACT kedua setelah landing native selesai.
+        if (forceExact) {
+            handler.removeCallbacks(scrubFinishRunnable)
+        }
         // Target yang hanya berbeda beberapa milidetik tidak menghasilkan frame
         // visual baru, tetapi tetap membebani antrean decoder dan membuat PTS tertinggal.
         if (mode == ScrubMode.FAST_SWIPE && !forceExact &&
@@ -17903,10 +17908,10 @@ class TimelineView(
         val velocityPx = velocityX * 1.41421356f
         scrubFlingScroller?.forceFinished(true)
         removeCallbacks(scrubFlingRunnable)
+        // Ikuti profil standalone Scrub Engine #450: gunakan friction default
+        // OverScroller Android, sehingga kurva deselerasi tidak berubah menjadi
+        // gerak konstan yang lalu berhenti mendadak.
         val scroller = android.widget.OverScroller(context)
-        // Perlambat momentum lebih bertahap agar fase tengah tetap melaju,
-        // sementara ekor landing memberi decoder waktu menyiapkan frame.
-        scroller.setFriction(0.010f)
         scrubFlingScroller = scroller
         scrubFlingLastX = 0
         scrubFlingFinalX = 0
@@ -17938,7 +17943,7 @@ class TimelineView(
             "FLING_PROFILE rawVelocityPx=$velocityX adjustedVelocityPx=$velocityPx " +
                 "velocityDp=$velocityDp startX=$startScrollX finalX=${scroller.finalX} " +
                 "travelPx=${kotlin.math.abs(scroller.finalX - startScrollX)} " +
-                "friction=0.010"
+                "friction=ANDROID_DEFAULT"
         )
         // Estimasi durasi deceleration dari jarak prediksi dan velocity awal,
         // sama seperti perhitungan standalone #450.
