@@ -38,6 +38,7 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
     private val mainHandler = Handler(context.mainLooper)
     private var renderThread: HandlerThread? = null
     private var renderHandler: Handler? = null
+    @Volatile private var retiringThread: HandlerThread? = null
     private var outputSurfaceTexture: SurfaceTexture? = null
     private var inputTexture: SurfaceTexture? = null
     private var inputSurface: Surface? = null
@@ -157,14 +158,32 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
 
     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
         outputSurfaceTexture = null
-        stopRenderer()
-        return true
+        if (stopRenderer()) return true
+
+        // TextureView must not release its SurfaceTexture while EGL still owns it.
+        // Returning false transfers release responsibility to this view.
+        val retiring = retiringThread
+        Thread({
+            runCatching { retiring?.join() }
+            runCatching { surface.release() }
+            if (retiringThread === retiring) retiringThread = null
+        }, "OverlayGpuSurfaceRelease").start()
+        return false
     }
 
     override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
 
     private fun startRenderer(output: SurfaceTexture, width: Int, height: Int) {
-        if (!stopRenderer()) return
+        if (!stopRenderer()) {
+            val retiring = retiringThread
+            Thread({
+                runCatching { retiring?.join() }
+                mainHandler.post {
+                    if (outputSurfaceTexture === output) startRenderer(output, width, height)
+                }
+            }, "OverlayGpuRendererRestart").start()
+            return
+        }
         val thread = HandlerThread("OverlayGpuPreviewGL").apply { start() }
         renderThread = thread
         val handler = Handler(thread.looper)
@@ -332,6 +351,15 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
         generation += 1L
 
         if (handler == null || thread == null) {
+            val retiring = retiringThread
+            if (retiring != null && retiring.isAlive) {
+                val stopped = runCatching {
+                    retiring.join(1_500L)
+                    !retiring.isAlive
+                }.getOrDefault(false)
+                if (!stopped) return false
+            }
+            retiringThread = null
             runCatching { surface?.release() }
             inputSurface = null
             runCatching { inputTexture?.release() }
@@ -339,6 +367,7 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
             return true
         }
 
+        retiringThread = thread
         val released = CountDownLatch(1)
         val posted = handler.post {
             try {
@@ -362,6 +391,7 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
                 !thread.isAlive
             }.getOrDefault(false)
             if (stopped) {
+                retiringThread = null
                 runCatching { surface?.release() }
                 if (inputSurface === surface) inputSurface = null
                 runCatching { inputTexture?.release() }
@@ -376,7 +406,9 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
             // Give EGL teardown a final short window; never release its input concurrently.
             runCatching { thread.join(500L) }
         }
-        return completed || !thread.isAlive
+        val stopped = completed || !thread.isAlive
+        if (stopped) retiringThread = null
+        return stopped
     }
 
     private fun releaseGl() {
