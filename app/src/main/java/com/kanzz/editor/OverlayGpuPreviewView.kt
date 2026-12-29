@@ -389,25 +389,41 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
     private fun createProgram(vertex: String, fragment: String): Int {
         fun compile(type: Int, source: String): Int {
             val shader = GLES20.glCreateShader(type)
+            check(shader != 0) { "Overlay GL shader allocation failed" }
             GLES20.glShaderSource(shader, source)
             GLES20.glCompileShader(shader)
             val status = IntArray(1)
             GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
-            check(status[0] != 0) { GLES20.glGetShaderInfoLog(shader) }
+            if (status[0] == 0) {
+                val message = GLES20.glGetShaderInfoLog(shader)
+                GLES20.glDeleteShader(shader)
+                error(message.ifBlank { "Overlay GL shader compilation failed" })
+            }
             return shader
         }
-        val vertexShader = compile(GLES20.GL_VERTEX_SHADER, vertex)
-        val fragmentShader = compile(GLES20.GL_FRAGMENT_SHADER, fragment)
-        val linked = GLES20.glCreateProgram()
-        GLES20.glAttachShader(linked, vertexShader)
-        GLES20.glAttachShader(linked, fragmentShader)
-        GLES20.glLinkProgram(linked)
-        GLES20.glDeleteShader(vertexShader)
-        GLES20.glDeleteShader(fragmentShader)
-        val status = IntArray(1)
-        GLES20.glGetProgramiv(linked, GLES20.GL_LINK_STATUS, status, 0)
-        check(status[0] != 0) { GLES20.glGetProgramInfoLog(linked) }
-        return linked
+
+        var vertexShader = 0
+        var fragmentShader = 0
+        var linkedProgram = 0
+        try {
+            vertexShader = compile(GLES20.GL_VERTEX_SHADER, vertex)
+            fragmentShader = compile(GLES20.GL_FRAGMENT_SHADER, fragment)
+            linkedProgram = GLES20.glCreateProgram()
+            check(linkedProgram != 0) { "Overlay GL program allocation failed" }
+            GLES20.glAttachShader(linkedProgram, vertexShader)
+            GLES20.glAttachShader(linkedProgram, fragmentShader)
+            GLES20.glLinkProgram(linkedProgram)
+            val status = IntArray(1)
+            GLES20.glGetProgramiv(linkedProgram, GLES20.GL_LINK_STATUS, status, 0)
+            check(status[0] != 0) {
+                GLES20.glGetProgramInfoLog(linkedProgram).ifBlank { "Overlay GL program link failed" }
+            }
+            return linkedProgram.also { linkedProgram = 0 }
+        } finally {
+            if (vertexShader != 0) GLES20.glDeleteShader(vertexShader)
+            if (fragmentShader != 0) GLES20.glDeleteShader(fragmentShader)
+            if (linkedProgram != 0) GLES20.glDeleteProgram(linkedProgram)
+        }
     }
 
     companion object {
