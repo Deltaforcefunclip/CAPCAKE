@@ -431,23 +431,38 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
     }
 
     private fun releaseGl() {
-        // Surface is the producer wrapper; release it before its SurfaceTexture.
+        // Teardown is best-effort per resource: one failed GL/EGL call must not
+        // prevent the remaining handles from being released on the owner thread.
         runCatching { inputSurface?.release() }
         inputSurface = null
         runCatching { inputTexture?.release() }
         inputTexture = null
-        if (oesTexture != 0) GLES20.glDeleteTextures(1, intArrayOf(oesTexture), 0)
-        oesTexture = 0
-        if (program != 0) GLES20.glDeleteProgram(program)
-        program = 0
-        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
-            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT)
-            if (eglWindow != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(eglDisplay, eglWindow)
-            if (eglContext != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(eglDisplay, eglContext)
-            EGL14.eglTerminate(eglDisplay)
+        if (oesTexture != 0) {
+            runCatching { GLES20.glDeleteTextures(1, intArrayOf(oesTexture), 0) }
+            oesTexture = 0
+        }
+        if (program != 0) {
+            runCatching { GLES20.glDeleteProgram(program) }
+            program = 0
+        }
+        val display = eglDisplay
+        if (display != EGL14.EGL_NO_DISPLAY) {
+            runCatching {
+                EGL14.eglMakeCurrent(
+                    display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
+                )
+            }
+            if (eglWindow != EGL14.EGL_NO_SURFACE) {
+                runCatching { EGL14.eglDestroySurface(display, eglWindow) }
+            }
+            if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                runCatching { EGL14.eglDestroyContext(display, eglContext) }
+            }
+            runCatching { EGL14.eglTerminate(display) }
         }
         eglWindow = EGL14.EGL_NO_SURFACE
         eglContext = EGL14.EGL_NO_CONTEXT
+        eglConfig = null
         eglDisplay = EGL14.EGL_NO_DISPLAY
     }
 
