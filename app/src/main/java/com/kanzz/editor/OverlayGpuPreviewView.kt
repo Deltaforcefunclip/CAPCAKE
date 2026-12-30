@@ -195,7 +195,11 @@ internal class OverlayGpuPreviewView @JvmOverloads constructor(
                 createInput()
                 drawFrame()
             } catch (_: Throwable) {
-                releaseGl()
+                // Initialization can fail before the first input Surface is published.
+                // Release partial EGL state on its owner thread and stop the otherwise
+                // idle HandlerThread; stopRenderer() can still join and clear its refs.
+                runCatching { releaseGl() }
+                thread.quitSafely()
             }
         }
     }
