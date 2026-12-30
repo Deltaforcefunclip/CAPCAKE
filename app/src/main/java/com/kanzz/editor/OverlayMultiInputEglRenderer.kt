@@ -136,7 +136,7 @@ internal class OverlayMultiInputEglRenderer(
                     GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE
                 )
 
-                slot = OverlayGpuInputSlot(
+                val createdSlot = OverlayGpuInputSlot(
                     token = token,
                     ownerHandler = handler,
                     oesTextureId = textureId,
@@ -157,10 +157,12 @@ internal class OverlayMultiInputEglRenderer(
                     }
                 )
 
+                slot = createdSlot
+
                 // Publish only after every resource has been created successfully.
                 textureIds[token] = textureId
-                inputs[token] = Input(token, slot)
-                InputHandle(token, slot.decoderSurface)
+                inputs[token] = Input(token, createdSlot)
+                InputHandle(token, createdSlot.decoderSurface)
             } catch (failure: Throwable) {
                 inputs.remove(token)
                 textureIds.remove(token)
