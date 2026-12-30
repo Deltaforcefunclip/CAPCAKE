@@ -115,25 +115,28 @@ internal class OverlayMultiInputEglRenderer(
             }
             makeCurrent()
             val generatedTextureIds = IntArray(1)
-            GLES20.glGenTextures(1, generatedTextureIds, 0)
-            val textureId = generatedTextureIds[0]
-            check(textureId != 0) { "OES texture allocation failed" }
-            GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
-            GLES20.glTexParameteri(
-                GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR
-            )
-            GLES20.glTexParameteri(
-                GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR
-            )
-            GLES20.glTexParameteri(
-                GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE
-            )
-            GLES20.glTexParameteri(
-                GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE
-            )
+            var textureId = 0
+            var slot: OverlayGpuInputSlot? = null
+            try {
+                GLES20.glGenTextures(1, generatedTextureIds, 0)
+                textureId = generatedTextureIds[0]
+                check(textureId != 0) { "OES texture allocation failed" }
 
-            val slot = try {
-                OverlayGpuInputSlot(
+                GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
+                GLES20.glTexParameteri(
+                    GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR
+                )
+                GLES20.glTexParameteri(
+                    GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR
+                )
+                GLES20.glTexParameteri(
+                    GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE
+                )
+                GLES20.glTexParameteri(
+                    GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE
+                )
+
+                slot = OverlayGpuInputSlot(
                     token = token,
                     ownerHandler = handler,
                     oesTextureId = textureId,
@@ -153,13 +156,20 @@ internal class OverlayMultiInputEglRenderer(
                         }
                     }
                 )
+
+                // Publish only after every resource has been created successfully.
+                textureIds[token] = textureId
+                inputs[token] = Input(token, slot)
+                InputHandle(token, slot.decoderSurface)
             } catch (failure: Throwable) {
-                GLES20.glDeleteTextures(1, generatedTextureIds, 0)
+                inputs.remove(token)
+                textureIds.remove(token)
+                slot?.let { runCatching { it.release() } }
+                if (textureId != 0) {
+                    runCatching { GLES20.glDeleteTextures(1, intArrayOf(textureId), 0) }
+                }
                 throw failure
             }
-            inputs[token] = Input(token, slot)
-            textureIds[token] = textureId
-            InputHandle(token, slot.decoderSurface)
         }
 
     /** Set a precomputed transform; no CUPCAKE geometry is calculated here. */
