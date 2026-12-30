@@ -10956,10 +10956,18 @@ class MainActivity : AppCompatActivity() {
                         return@post
                     }
                     val expectedUs = session.expectedScrubFramePositionUs
-                    if (presentationTimeUs == C.TIME_UNSET || expectedUs == C.TIME_UNSET ||
-                        callbackNanoTime < session.scrubSeekDispatchNanoTime ||
-                        kotlin.math.abs(presentationTimeUs - expectedUs) > toleranceUs
+                    if (expectedUs == C.TIME_UNSET ||
+                        callbackNanoTime < session.scrubSeekDispatchNanoTime
                     ) {
+                        return@post
+                    }
+                    val observedUs = if (presentationTimeUs != C.TIME_UNSET) {
+                        presentationTimeUs
+                    } else {
+                        // Fallback hanya untuk renderer yang tidak menyediakan PTS.
+                        overlay.currentPosition.coerceAtLeast(0L) * 1_000L
+                    }
+                    if (kotlin.math.abs(observedUs - expectedUs) > toleranceUs) {
                         return@post
                     }
                     session.scrubSeekInFlight = false
@@ -11240,6 +11248,11 @@ class MainActivity : AppCompatActivity() {
             val localPosition = (position - clip.startTimeMs).coerceIn(0L, clip.durationMs.coerceAtLeast(0L))
             if (session.preparedClipId != clip.id || session.preparedSourceUri != clip.sourceUri) {
                 val previousSourceUri = session.preparedSourceUri
+                // Item/sumber baru membatalkan gate dan target dari sumber sebelumnya.
+                session.pendingScrubLocalPositionMs = -1L
+                session.scrubSeekInFlight = false
+                session.expectedScrubFramePositionUs = C.TIME_UNSET
+                session.scrubSeekDispatchNanoTime = 0L
                 val itemBuilder = MediaItem.Builder().setUri(Uri.parse(clip.sourceUri))
                 if (clip.isImage) {
                     itemBuilder.setImageDurationMs(clip.durationMs.coerceAtLeast(1L))
