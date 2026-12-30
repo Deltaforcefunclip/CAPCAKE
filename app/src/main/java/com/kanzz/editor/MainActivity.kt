@@ -1261,16 +1261,10 @@ class MainActivity : AppCompatActivity() {
             if (::timeLabel.isInitialized && (player.isPlaying || player.playWhenReady || isLayerTailPlaying)) updateTime()
             viewInvalidateOverlayTracks()
             overlaySelectionOverlay?.postInvalidateOnAnimation()
-            // Overlay hanya mengikuti NORMAL_DRAG/SLOW_DRAG.
-            // Momentum Fast Swipe sengaja dilewati agar decoder overlay tidak
-            // menambah beban pada jalur landing native.
-            if (isTimelineScrubbing &&
-                !runCatching { timeline.isScrubFlingActive() }.getOrDefault(false)
-            ) {
-                // Jangan gunakan scrubFastSwipeModeLatched sebagai pengunci:
-                // drag normal yang sesaat cepat dapat terklasifikasi FAST_SWIPE,
-                // padahal belum ada momentum OverScroller. Overlay tetap mengikuti
-                // drag langsung; hanya gerakan fling/momentum yang dilewati.
+            // Overlay harus mengikuti seluruh fase scrub, termasuk momentum Fast Swipe.
+            // Decoder Overlay tetap melakukan coalescing satu-seek-in-flight dan hanya
+            // menerima target terbaru, sehingga update timeline 33ms tidak menumpuk seek.
+            if (isTimelineScrubbing) {
                 syncOverlayVideoPreview()
             }
             updateGlTransitionPreview()
