@@ -432,7 +432,10 @@ internal class OverlayMultiInputEglRenderer(
         if (closed.get()) return null
         val task = java.util.concurrent.FutureTask(block)
         if (!handler.post(task)) return null
-        return task.get(3, TimeUnit.SECONDS)
+        // Do not time out after posting a resource operation: the GL task may
+        // still execute and allocate/release resources after the caller has
+        // already treated the operation as failed. Wait for its actual result.
+        return task.get()
     }
 
     // SurfaceTexture does not expose its GL texture name. Keep it alongside each slot.
