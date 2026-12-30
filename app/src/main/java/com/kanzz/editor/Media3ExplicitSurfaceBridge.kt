@@ -69,10 +69,14 @@ internal class Media3ExplicitSurfaceBridge(
         attachedSurface = surface
         attachedRenderer = renderer
         try {
-            player.createMessage(renderer)
+            val resolutionDelivered = player.createMessage(renderer)
                 .setType(Renderer.MSG_SET_VIDEO_OUTPUT_RESOLUTION)
                 .setPayload(Size(outputWidth, outputHeight))
                 .send()
+                .blockUntilDelivered(DETACH_CONFIRM_TIMEOUT_MS)
+            check(resolutionDelivered) {
+                "Media3 renderer did not confirm the explicit output resolution"
+            }
         } catch (failure: Throwable) {
             // Keep the attached state: the output change may already have
             // reached the playback thread, so releasing the Surface is unsafe.
