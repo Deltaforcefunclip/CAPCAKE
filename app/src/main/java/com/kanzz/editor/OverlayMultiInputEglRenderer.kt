@@ -79,6 +79,7 @@ internal class OverlayMultiInputEglRenderer(
     private var outputWidth = 1
     private var outputHeight = 1
     private var swapFailureCount = 0L
+    private var renderExceptionCount = 0L
 
     /**
      * Creates the EGL window output. Surface ownership remains with the caller;
@@ -146,7 +147,7 @@ internal class OverlayMultiInputEglRenderer(
                             if (updatedMatrix != null) {
                                 input.textureMatrix = updatedMatrix
                                 input.hasFrame = true
-                                renderNow()
+                                renderSafely()
                                 onFrameAvailable(currentToken)
                             }
                         }
@@ -205,8 +206,7 @@ internal class OverlayMultiInputEglRenderer(
         } ?: false
 
     fun render(): Boolean = callOnGlThread {
-        if (closed.get() || window == EGL14.EGL_NO_SURFACE) false
-        else { renderNow(); true }
+        if (closed.get()) false else renderSafely()
     } ?: false
 
     /**
@@ -477,11 +477,31 @@ internal class OverlayMultiInputEglRenderer(
             }
         } else {
             swapFailureCount = 0L
+            renderExceptionCount = 0L
+        }
+    }
+
+    /**
+     * Frame callbacks are asynchronous and must never be allowed to terminate
+     * the EGL owner thread. A transient/bad output surface is reported and the
+     * next frame may retry; this is containment, not context-loss recovery.
+     */
+    private fun renderSafely(): Boolean {
+        if (window == EGL14.EGL_NO_SURFACE || program == 0) return false
+        return try {
+            renderNow()
+            true
+        } catch (failure: Throwable) {
+            renderExceptionCount++
+            if (renderExceptionCount == 1L || renderExceptionCount % SWAP_FAILURE_LOG_INTERVAL == 0L) {
+                Log.e(TAG, "EGL render failed (consecutive=$renderExceptionCount)", failure)
+            }
+            false
         }
     }
 
     private fun postRender() {
-        handler.post { if (!closed.get()) renderNow() }
+        handler.post { if (!closed.get()) renderSafely() }
     }
 
     private fun <T> callOnGlThread(block: () -> T): T? {
