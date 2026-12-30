@@ -167,6 +167,9 @@ internal class OverlayMultiInputEglRenderer(
                 )
 
                 slot = createdSlot
+                check(registry.isCurrent(token)) {
+                    "Overlay GPU input token became stale during allocation"
+                }
 
                 // Publish only after every resource has been created successfully.
                 textureIds[token] = textureId
