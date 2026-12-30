@@ -10995,7 +10995,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val toleranceUs = (50_000L + frameDurationUs).coerceAtMost(250_000L)
                 handler.post {
-                    if (overlayPreviewSessions[clip.id] !== session || !session.scrubSeekInFlight) {
+                    if (overlayPreviewSessions[clip.id] !== session) {
                         return@post
                     }
                     if (session.wasScrubbing) {
@@ -11008,8 +11008,9 @@ class MainActivity : AppCompatActivity() {
                         }
                         session.scrubLastFrameCallbackNs = callbackNanoTime
                     }
+                    if (!session.scrubSeekInFlight) return@post
                     val expectedUs = session.expectedScrubFramePositionUs
-                    if (!session.scrubSeekInFlight || expectedUs == C.TIME_UNSET ||
+                    if (expectedUs == C.TIME_UNSET ||
                         callbackNanoTime < session.scrubSeekDispatchNanoTime
                     ) {
                         return@post
