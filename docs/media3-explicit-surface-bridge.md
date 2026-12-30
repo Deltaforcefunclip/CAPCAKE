@@ -25,7 +25,7 @@ The output-resolution message is sent after the caller has configured the Media3
 - requires calls on `ExoPlayer.applicationLooper`;
 - requires the caller to confirm effects were configured before attach;
 - validates Surface and output dimensions;
-- attaches the explicit Surface and sends the output-resolution message;
+- attaches the explicit Surface and waits up to 2 seconds for the output-resolution message to be delivered; if delivery is not confirmed, it retains the attached state so the caller can perform a safe detach;
 - records Surface ownership as soon as ExoPlayer accepts the output; if the resolution message fails, the bridge remains detachable;
 - clears the player's tracked Surface on detach, then waits up to 2 seconds for a final null-output renderer message; it reports success only when that message is confirmed delivered, otherwise it retains the attached state and the caller must not release the Surface;
 - does not own or release the supplied Surface.
