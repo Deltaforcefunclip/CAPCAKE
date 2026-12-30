@@ -1,6 +1,5 @@
 package com.kanzz.editor
 
-import android.graphics.SurfaceTexture
 import android.opengl.EGL14
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
@@ -42,8 +41,8 @@ internal class OverlayMultiInputEglRenderer(
         val opacity: Float = 1f
     ) {
         init {
-            require(outputToSource.size == 9 && outputToSource.all(Float::isFinite))
-            require(crop.size == 4 && crop.all(Float::isFinite))
+            require(outputToSource.size == 9 && outputToSource.all { it.isFinite() })
+            require(crop.size == 4 && crop.all { it.isFinite() })
             require(crop[0] in 0f..1f && crop[1] in 0f..1f)
             require(crop[2] in 0f..1f && crop[3] in 0f..1f)
             require(crop[0] <= crop[2] && crop[1] <= crop[3])
