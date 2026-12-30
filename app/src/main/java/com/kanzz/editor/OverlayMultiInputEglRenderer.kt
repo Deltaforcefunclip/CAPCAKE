@@ -195,14 +195,29 @@ internal class OverlayMultiInputEglRenderer(
     fun removeInput(token: OverlayGpuInputRegistry.Token): Boolean =
         callOnGlThread {
             val input = inputs[token] ?: return@callOnGlThread false
+            // Retire the slot even if one release operation reports failure.
             if (registry.isCurrent(token)) registry.retire(token)
-            input.slot.release()
-            val textureId = inputTextureId(input)
-            if (textureId != 0) GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
-            inputs.remove(token)
-            textureIds.remove(token)
-            renderNow()
-            true
+            var releaseFailure: Throwable? = null
+            try {
+                input.slot.release()
+            } catch (failure: Throwable) {
+                releaseFailure = failure
+            } finally {
+                val textureId = inputTextureId(input)
+                if (textureId != 0) {
+                    runCatching { GLES20.glDeleteTextures(1, intArrayOf(textureId), 0) }
+                        .onFailure { if (releaseFailure == null) releaseFailure = it }
+                }
+                inputs.remove(token)
+                textureIds.remove(token)
+            }
+            if (releaseFailure != null) {
+                Log.e(TAG, "Overlay input teardown failed after retirement: " + token.clipId, releaseFailure)
+                false
+            } else {
+                renderSafely()
+                true
+            }
         } ?: false
 
     fun render(): Boolean = callOnGlThread {
