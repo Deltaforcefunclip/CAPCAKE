@@ -35,18 +35,29 @@ internal class OverlayGpuInputSlot(
         checkOwnerThread()
         require(oesTextureId > 0) { "A valid GL_TEXTURE_EXTERNAL_OES id is required" }
 
-        surfaceTexture = SurfaceTexture(oesTextureId)
-        surfaceTexture.setOnFrameAvailableListener(
-            {
-                // A queued callback can arrive after a source replacement.
-                // Never let a stale generation schedule work for a reused slot.
-                if (!released && isCurrent(token)) {
-                    onFrameAvailable(token)
-                }
-            },
-            ownerHandler
-        )
-        decoderSurface = Surface(surfaceTexture)
+        // SurfaceTexture and Surface are created as one ownership unit.
+        // If listener setup or Surface construction fails, release the
+        // SurfaceTexture immediately instead of leaking a partially built slot.
+        val createdTexture = SurfaceTexture(oesTextureId)
+        try {
+            createdTexture.setOnFrameAvailableListener(
+                {
+                    // A queued callback can arrive after a source replacement.
+                    // Never let a stale generation schedule work for a reused slot.
+                    if (!released && isCurrent(token)) {
+                        onFrameAvailable(token)
+                    }
+                },
+                ownerHandler
+            )
+            val createdSurface = Surface(createdTexture)
+            surfaceTexture = createdTexture
+            decoderSurface = createdSurface
+        } catch (failure: Throwable) {
+            runCatching { createdTexture.setOnFrameAvailableListener(null) }
+            runCatching { createdTexture.release() }
+            throw failure
+        }
     }
 
     /** Must be called on the EGL owner thread after a current-frame callback. */
