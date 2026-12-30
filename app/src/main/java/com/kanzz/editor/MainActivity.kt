@@ -201,7 +201,19 @@ class MainActivity : AppCompatActivity() {
         var scrubSeekRunnable: Runnable? = null,
         var lastScrubSeekDispatchAtMs: Long = 0L,
         var scrubSeekInFlight: Boolean = false,
+        var expectedScrubFramePositionUs: Long = C.TIME_UNSET,
+        @Volatile var scrubSeekDispatchNanoTime: Long = 0L,
         var wasScrubbing: Boolean = false,
+        var scrubDiagnosticStartedNs: Long = 0L,
+        var scrubFrameCallbackCount: Int = 0,
+        var scrubFrameIntervalTotalNs: Long = 0L,
+        var scrubFrameIntervalSamples: Int = 0,
+        var scrubLastFrameCallbackNs: Long = 0L,
+        var scrubRequestCount: Int = 0,
+        var scrubMatchedFrameCount: Int = 0,
+        var scrubRequestLatencyTotalNs: Long = 0L,
+        var scrubRequestLatencyMaxNs: Long = 0L,
+        var scrubGateTimeoutCount: Int = 0,
         var failed: Boolean = false
     )
     private val overlayPreviewSessions = linkedMapOf<String, OverlayPreviewSession>()
@@ -613,6 +625,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun recordScrubEngineDiagnostic(message: String) { recordPlaybackDiagnostic("SCRUB_ENGINE $message") }
+
+    private fun resetPlaybackDiagnostics() {
+        synchronized(playbackDiagnosticEntries) { playbackDiagnosticEntries.clear() }
+        CapcakeGlDiagnostics.reset()
+        overlayPreviewSessions.values.forEach { session ->
+            session.scrubDiagnosticStartedNs = 0L
+            session.scrubFrameCallbackCount = 0
+            session.scrubFrameIntervalTotalNs = 0L
+            session.scrubFrameIntervalSamples = 0
+            session.scrubLastFrameCallbackNs = 0L
+            session.scrubRequestCount = 0
+            session.scrubMatchedFrameCount = 0
+            session.scrubRequestLatencyTotalNs = 0L
+            session.scrubRequestLatencyMaxNs = 0L
+            session.scrubGateTimeoutCount = 0
+        }
+        recordPlaybackDiagnostic("DIAGNOSTICS_RESET")
+    }
+
+    private fun buildPlaybackDiagnosticReport(): String {
+        val playbackReport = synchronized(playbackDiagnosticEntries) {
+            playbackDiagnosticEntries.joinToString("\n")
+        }
+        return listOf(playbackReport, CapcakeGlDiagnostics.snapshot())
+            .filter { it.isNotBlank() }
+            .joinToString("\n")
+    }
 
     private fun installScrubEngineLifecycleBridge(previewFrame: FrameLayout) {
         releaseScrubEngineLifecycleBridge()
@@ -6124,23 +6163,17 @@ class MainActivity : AppCompatActivity() {
     // =====================================
 
     private fun showPlaybackDiagnosticsDialog() {
-        val playbackReport = synchronized(playbackDiagnosticEntries) {
-            playbackDiagnosticEntries.joinToString("\n")
-        }
-        val glReport = CapcakeGlDiagnostics.snapshot()
-        val report = listOf(playbackReport, glReport)
-            .filter { it.isNotBlank() }
-            .joinToString("\n")
         val content = TextView(this).apply {
-            text = if (report.isBlank()) {
-                "Belum ada data. Putar project sampai melewati beberapa pergantian klip, lalu buka Diagnostik."
-            } else {
-                report
-            }
             setTextColor(Color.WHITE)
             textSize = 11f
             setPadding(dp(14), dp(12), dp(14), dp(12))
             typeface = android.graphics.Typeface.MONOSPACE
+        }
+        fun refreshReport() {
+            val report = buildPlaybackDiagnosticReport()
+            content.text = if (report.isBlank()) {
+                "Belum ada data. Lakukan scrubbing pada video Overlay atau putar project, lalu buka Diagnostik."
+            } else report
         }
         val scroll = ScrollView(this).apply {
             setBackgroundColor(Color.rgb(22, 22, 22))
@@ -6150,7 +6183,9 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Diagnostik Rendering")
             .setView(scroll)
             .setNegativeButton("TUTUP", null)
+            .setNeutralButton("RESET", null)
             .setPositiveButton("SALIN") { _, _ ->
+                val report = buildPlaybackDiagnosticReport()
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
                 clipboard.setPrimaryClip(
                     android.content.ClipData.newPlainText("CAPCAKE playback diagnostics", report)
@@ -6158,6 +6193,14 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Diagnostik disalin. Tempelkan di chat ini.", Toast.LENGTH_LONG).show()
             }
             .create()
+        dialog.setOnShowListener {
+            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                resetPlaybackDiagnostics()
+                refreshReport()
+                Toast.makeText(this, "Diagnostik direset.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        refreshReport()
         dialog.show()
     }
 
@@ -10903,7 +10946,18 @@ class MainActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             alpha = clip.opacity.coerceIn(0f, 1f)
         }
-        val overlay = ExoPlayer.Builder(this).build().apply { volume = 0f }
+        val overlay = ExoPlayer.Builder(this).build().apply {
+            volume = 0f
+            // Samakan kebijakan seek decoder dengan player utama: pertahankan
+            // MediaCodec saat seek kompatibel dalam GOP yang sama dan hindari
+            // flush/key-frame reset yang tidak diperlukan selama scrub Overlay.
+            setScrubbingModeParameters(
+                ScrubbingModeParameters.DEFAULT.buildUpon()
+                    .setAllowSkippingMediaCodecFlush(true)
+                    .setAllowSkippingKeyFrameReset(true)
+                    .build()
+            )
+        }
         view.player = overlay
         // Chroma key menghasilkan alpha transparan; TextureView harus mengizinkan komposisi alpha.
         (view.videoSurfaceView as? android.view.TextureView)?.isOpaque = false
@@ -10929,19 +10983,67 @@ class MainActivity : AppCompatActivity() {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 session.failed = true
                 session.scrubSeekInFlight = false
+                session.expectedScrubFramePositionUs = C.TIME_UNSET
+                session.scrubSeekDispatchNanoTime = 0L
+                session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
+                session.scrubSeekRunnable = null
                 recordPlaybackDiagnostic("OVERLAY_PLAYER_ERROR clip=${clip.id.take(8)} code=${error.errorCodeName} message=${error.message}")
                 overlay.pause()
                 view.visibility = View.GONE
             }
         })
-        // Release the next seek only after the decoder outputs a frame.
+        // Metadata PTS dari Media3 untuk item yang di-clip memakai timeline
+        // relatif terhadap awal clip. Setiap callback frame yang dimulai setelah
+        // dispatch seek aktif melepaskan gate; PTS dicatat sebagai observasi saja.
         overlay.setVideoFrameMetadataListener(
-            VideoFrameMetadataListener { _, _, _, _ ->
+            VideoFrameMetadataListener { presentationTimeUs, _, _, _ ->
+                val callbackNanoTime = System.nanoTime()
+                // Bind this renderer callback to the seek that was active when the
+                // callback began. A delayed main-thread post from an older seek must
+                // never release the gate for a newer request.
+                val callbackSeekDispatchNs = session.scrubSeekDispatchNanoTime
+                val callbackExpectedUs = session.expectedScrubFramePositionUs
                 handler.post {
-                    if (overlayPreviewSessions[clip.id] !== session || !session.scrubSeekInFlight) {
+                    if (overlayPreviewSessions[clip.id] !== session) return@post
+                    if (session.wasScrubbing) {
+                        session.scrubFrameCallbackCount++
+                        if (session.scrubLastFrameCallbackNs > 0L && callbackNanoTime > session.scrubLastFrameCallbackNs) {
+                            session.scrubFrameIntervalTotalNs += callbackNanoTime - session.scrubLastFrameCallbackNs
+                            session.scrubFrameIntervalSamples++
+                        }
+                        session.scrubLastFrameCallbackNs = callbackNanoTime
+                    }
+                    if (!session.scrubSeekInFlight ||
+                        callbackSeekDispatchNs <= 0L ||
+                        callbackSeekDispatchNs != session.scrubSeekDispatchNanoTime ||
+                        callbackExpectedUs != session.expectedScrubFramePositionUs ||
+                        callbackNanoTime < callbackSeekDispatchNs
+                    ) return@post
+
+                    // MediaItem clipping makes callback PTS and target clip-relative.
+                    // Do not let an unrelated/intermediate frame release the latest-target
+                    // queue; wait for a frame reasonably close to the requested position.
+                    val observedUs = if (presentationTimeUs != C.TIME_UNSET) presentationTimeUs
+                        else overlay.currentPosition.coerceAtLeast(0L) * 1_000L
+                    val expectedUs = session.expectedScrubFramePositionUs
+                    val ptsDeltaUs = kotlin.math.abs(observedUs - expectedUs)
+                    if (presentationTimeUs != C.TIME_UNSET && ptsDeltaUs > 80_000L) {
+                        recordPlaybackDiagnostic(
+                            "OVERLAY_SCRUB_FRAME_WAIT clip=${clip.id.take(8)} pts=${observedUs / 1000L}ms expected=${expectedUs / 1000L}ms delta=${ptsDeltaUs / 1000L}ms"
+                        )
                         return@post
                     }
+                    val requestLatencyNs = (callbackNanoTime - callbackSeekDispatchNs).coerceAtLeast(0L)
+                    session.scrubMatchedFrameCount++
+                    session.scrubRequestLatencyTotalNs += requestLatencyNs
+                    session.scrubRequestLatencyMaxNs = maxOf(session.scrubRequestLatencyMaxNs, requestLatencyNs)
+                    recordPlaybackDiagnostic(
+                        "OVERLAY_SCRUB_FRAME_RELEASE clip=${clip.id.take(8)} pts=${observedUs / 1000L}ms expected=${expectedUs / 1000L}ms delta=${ptsDeltaUs / 1000L}ms latency=${requestLatencyNs / 1_000_000L}ms"
+                    )
                     session.scrubSeekInFlight = false
+                    session.expectedScrubFramePositionUs = C.TIME_UNSET
+                    session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
+                    session.scrubSeekRunnable = null
                     dispatchOverlayScrubSeek(clip, session)
                 }
             }
@@ -10967,6 +11069,11 @@ class MainActivity : AppCompatActivity() {
         if (target < 0L) return
         session.pendingScrubLocalPositionMs = -1L
         session.scrubSeekInFlight = true
+        // Karena MediaItem memakai ClippingConfiguration, PTS callback berada
+        // pada timeline lokal clip; sourceStartMs tidak ditambahkan di sini.
+        session.expectedScrubFramePositionUs = target * 1_000L
+        session.scrubSeekDispatchNanoTime = System.nanoTime()
+        session.scrubRequestCount++
         val sourceTargetMs = clip.sourceStartMs + target
         val cachedGopStartUs = OverlayGopIndexCache.precedingSyncSampleUs(this, clip.sourceUri, sourceTargetMs)
         if (cachedGopStartUs != null) {
@@ -10974,6 +11081,25 @@ class MainActivity : AppCompatActivity() {
         }
         session.player.setSeekParameters(SeekParameters(50_000L, 50_000L))
         session.player.seekTo(target)
+        // Watchdog mencegah gate terkunci jika tidak ada PTS yang cocok.
+        session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
+        val expectedForWatchdogUs = session.expectedScrubFramePositionUs
+        val watchdog = Runnable {
+            if (overlayPreviewSessions[clip.id] !== session ||
+                !session.scrubSeekInFlight ||
+                session.expectedScrubFramePositionUs != expectedForWatchdogUs
+            ) return@Runnable
+            session.scrubSeekInFlight = false
+            session.expectedScrubFramePositionUs = C.TIME_UNSET
+            session.scrubSeekRunnable = null
+            session.scrubGateTimeoutCount++
+            recordPlaybackDiagnostic(
+                "OVERLAY_SCRUB_GATE_TIMEOUT clip=${clip.id.take(8)} target=${target}ms"
+            )
+            dispatchOverlayScrubSeek(clip, session)
+        }
+        session.scrubSeekRunnable = watchdog
+        handler.postDelayed(watchdog, 650L)
         val dispatchedAt = android.os.SystemClock.elapsedRealtime()
         session.lastScrubSeekDispatchAtMs = dispatchedAt
         session.lastHardSeekAtMs = dispatchedAt
@@ -10998,6 +11124,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun clearOverlayPreviewSessions() {
         overlayPreviewSessions.values.toList().forEach { session ->
+            session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
+            session.scrubSeekRunnable = null
             runCatching { session.player.stop() }
             session.view.player = null
             session.player.release()
@@ -11214,6 +11342,13 @@ class MainActivity : AppCompatActivity() {
             val localPosition = (position - clip.startTimeMs).coerceIn(0L, clip.durationMs.coerceAtLeast(0L))
             if (session.preparedClipId != clip.id || session.preparedSourceUri != clip.sourceUri) {
                 val previousSourceUri = session.preparedSourceUri
+                // Item/sumber baru membatalkan gate dan target dari sumber sebelumnya.
+                session.pendingScrubLocalPositionMs = -1L
+                session.scrubSeekInFlight = false
+                session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
+                session.scrubSeekRunnable = null
+                session.expectedScrubFramePositionUs = C.TIME_UNSET
+                session.scrubSeekDispatchNanoTime = 0L
                 val itemBuilder = MediaItem.Builder().setUri(Uri.parse(clip.sourceUri))
                 if (clip.isImage) {
                     itemBuilder.setImageDurationMs(clip.durationMs.coerceAtLeast(1L))
@@ -11303,6 +11438,18 @@ class MainActivity : AppCompatActivity() {
                 } else if (isTimelineScrubbing) {
                     // Jangan membanjiri decoder dengan seek baru setiap 33 ms.
                     // Simpan target terbaru dan buang target antara yang sudah usang.
+                    if (!session.wasScrubbing) {
+                        session.scrubDiagnosticStartedNs = System.nanoTime()
+                        session.scrubFrameCallbackCount = 0
+                        session.scrubFrameIntervalTotalNs = 0L
+                        session.scrubFrameIntervalSamples = 0
+                        session.scrubLastFrameCallbackNs = 0L
+                        session.scrubRequestCount = 0
+                        session.scrubMatchedFrameCount = 0
+                        session.scrubRequestLatencyTotalNs = 0L
+                        session.scrubRequestLatencyMaxNs = 0L
+                        session.scrubGateTimeoutCount = 0
+                    }
                     session.wasScrubbing = true
                     if (kotlin.math.abs(overlayPlayer.playbackParameters.speed - masterSpeed) > 0.005f) {
                         overlayPlayer.setPlaybackSpeed(masterSpeed)
@@ -11318,11 +11465,35 @@ class MainActivity : AppCompatActivity() {
                         session.scrubSeekRunnable = null
                         session.pendingScrubLocalPositionMs = -1L
                         session.scrubSeekInFlight = false
+                        session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
+                        session.scrubSeekRunnable = null
+                        session.expectedScrubFramePositionUs = C.TIME_UNSET
+                        session.scrubSeekDispatchNanoTime = 0L
                         overlayPlayer.setSeekParameters(SeekParameters.EXACT)
                         overlayPlayer.seekTo(localPosition)
                         session.lastHardSeekAtMs = now
                         session.lastScrubSeekDispatchAtMs = now
                         session.wasScrubbing = false
+                        val elapsedMs = if (session.scrubDiagnosticStartedNs > 0L) {
+                            (System.nanoTime() - session.scrubDiagnosticStartedNs) / 1_000_000L
+                        } else 0L
+                        val callbackFps = if (session.scrubFrameIntervalSamples > 0 &&
+                            session.scrubFrameIntervalTotalNs > 0L
+                        ) {
+                            session.scrubFrameIntervalSamples * 1_000_000_000.0 /
+                                session.scrubFrameIntervalTotalNs
+                        } else 0.0
+                        val avgLatencyMs = if (session.scrubMatchedFrameCount > 0) {
+                            session.scrubRequestLatencyTotalNs / session.scrubMatchedFrameCount / 1_000_000.0
+                        } else 0.0
+                        recordPlaybackDiagnostic(
+                            "OVERLAY_SCRUB_PERF clip=${clip.id.take(8)} duration=${elapsedMs}ms " +
+                                "frameCallbacks=${session.scrubFrameCallbackCount} callbackFps=${String.format(java.util.Locale.US, "%.1f", callbackFps)} " +
+                                "requests=${session.scrubRequestCount} frameReleases=${session.scrubMatchedFrameCount} " +
+                                "avgRequestToFrameMs=${String.format(java.util.Locale.US, "%.1f", avgLatencyMs)} " +
+                                "maxRequestToFrameMs=${session.scrubRequestLatencyMaxNs / 1_000_000L} " +
+                                "gateTimeouts=${session.scrubGateTimeoutCount}"
+                        )
                         recordPlaybackDiagnostic(
                             "OVERLAY_SCRUB_SETTLE clip=${clip.id.take(8)} target=${localPosition}ms exact=true"
                         )
