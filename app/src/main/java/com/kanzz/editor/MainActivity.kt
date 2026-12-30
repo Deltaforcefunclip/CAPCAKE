@@ -10996,8 +10996,13 @@ class MainActivity : AppCompatActivity() {
         // relatif terhadap awal clip. Setiap callback frame yang dimulai setelah
         // dispatch seek aktif melepaskan gate; PTS dicatat sebagai observasi saja.
         overlay.setVideoFrameMetadataListener(
-            VideoFrameMetadataListener { presentationTimeUs, _, format, _ ->
+            VideoFrameMetadataListener { presentationTimeUs, _, _, _ ->
                 val callbackNanoTime = System.nanoTime()
+                // Bind this renderer callback to the seek that was active when the
+                // callback began. A delayed main-thread post from an older seek must
+                // never release the gate for a newer request.
+                val callbackSeekDispatchNs = session.scrubSeekDispatchNanoTime
+                val callbackExpectedUs = session.expectedScrubFramePositionUs
                 handler.post {
                     if (overlayPreviewSessions[clip.id] !== session) return@post
                     if (session.wasScrubbing) {
@@ -11008,18 +11013,32 @@ class MainActivity : AppCompatActivity() {
                         }
                         session.scrubLastFrameCallbackNs = callbackNanoTime
                     }
-                    if (!session.scrubSeekInFlight || callbackNanoTime < session.scrubSeekDispatchNanoTime) return@post
-                    // Mirror main-timeline scrubbing: any decoder frame after dispatch releases
-                    // the gate. Intermediate PTS need not match every finger position.
+                    if (!session.scrubSeekInFlight ||
+                        callbackSeekDispatchNs <= 0L ||
+                        callbackSeekDispatchNs != session.scrubSeekDispatchNanoTime ||
+                        callbackExpectedUs != session.expectedScrubFramePositionUs ||
+                        callbackNanoTime < callbackSeekDispatchNs
+                    ) return@post
+
+                    // MediaItem clipping makes callback PTS and target clip-relative.
+                    // Do not let an unrelated/intermediate frame release the latest-target
+                    // queue; wait for a frame reasonably close to the requested position.
                     val observedUs = if (presentationTimeUs != C.TIME_UNSET) presentationTimeUs
                         else overlay.currentPosition.coerceAtLeast(0L) * 1_000L
                     val expectedUs = session.expectedScrubFramePositionUs
-                    val requestLatencyNs = (callbackNanoTime - session.scrubSeekDispatchNanoTime).coerceAtLeast(0L)
+                    val ptsDeltaUs = kotlin.math.abs(observedUs - expectedUs)
+                    if (presentationTimeUs != C.TIME_UNSET && ptsDeltaUs > 80_000L) {
+                        recordPlaybackDiagnostic(
+                            "OVERLAY_SCRUB_FRAME_WAIT clip=${clip.id.take(8)} pts=${observedUs / 1000L}ms expected=${expectedUs / 1000L}ms delta=${ptsDeltaUs / 1000L}ms"
+                        )
+                        return@post
+                    }
+                    val requestLatencyNs = (callbackNanoTime - callbackSeekDispatchNs).coerceAtLeast(0L)
                     session.scrubMatchedFrameCount++
                     session.scrubRequestLatencyTotalNs += requestLatencyNs
                     session.scrubRequestLatencyMaxNs = maxOf(session.scrubRequestLatencyMaxNs, requestLatencyNs)
                     recordPlaybackDiagnostic(
-                        "OVERLAY_SCRUB_FRAME_RELEASE clip=${clip.id.take(8)} pts=${observedUs / 1000L}ms expected=${expectedUs / 1000L}ms latency=${requestLatencyNs / 1_000_000L}ms"
+                        "OVERLAY_SCRUB_FRAME_RELEASE clip=${clip.id.take(8)} pts=${observedUs / 1000L}ms expected=${expectedUs / 1000L}ms delta=${ptsDeltaUs / 1000L}ms latency=${requestLatencyNs / 1_000_000L}ms"
                     )
                     session.scrubSeekInFlight = false
                     session.expectedScrubFramePositionUs = C.TIME_UNSET
