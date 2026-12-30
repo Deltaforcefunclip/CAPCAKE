@@ -27,7 +27,7 @@ The output-resolution message is sent after the caller has configured the Media3
 - validates Surface and output dimensions;
 - attaches the explicit Surface and sends the output-resolution message;
 - records Surface ownership as soon as ExoPlayer accepts the output; if the resolution message fails, the bridge remains detachable;
-- clears the player's tracked Surface on detach, then waits for a final null-output renderer message; it reports success only when that message is confirmed delivered, otherwise it retains the attached state and the caller must not release the Surface;
+- clears the player's tracked Surface on detach, then waits up to 2 seconds for a final null-output renderer message; it reports success only when that message is confirmed delivered, otherwise it retains the attached state and the caller must not release the Surface;
 - does not own or release the supplied Surface.
 
 This is an API/lifecycle adapter for a controlled test player, not a production Overlay integration. Do not route a production Overlay session away from PlayerView until a tested restoration/fallback handoff and the complete lifecycle are implemented.
