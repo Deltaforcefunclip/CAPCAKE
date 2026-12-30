@@ -6,6 +6,7 @@ import android.opengl.GLES20
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.util.Log
 import android.view.Surface
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -77,6 +78,7 @@ internal class OverlayMultiInputEglRenderer(
     private var opacityHandle = -1
     private var outputWidth = 1
     private var outputHeight = 1
+    private var swapFailureCount = 0L
 
     /**
      * Creates the EGL window output. Surface ownership remains with the caller;
@@ -420,7 +422,19 @@ internal class OverlayMultiInputEglRenderer(
         }
         GLES20.glDisableVertexAttribArray(positionHandle)
         GLES20.glDisableVertexAttribArray(texCoordHandle)
-        EGL14.eglSwapBuffers(display, window)
+        if (!EGL14.eglSwapBuffers(display, window)) {
+            // Surface loss/context errors must be observable. Do not silently
+            // treat a failed presentation as a successful rendered frame, and
+            // do not attempt unsafe automatic EGL teardown from this draw path.
+            swapFailureCount++
+            if (swapFailureCount == 1L || swapFailureCount % SWAP_FAILURE_LOG_INTERVAL == 0L) {
+                val error = EGL14.eglGetError()
+                Log.e(
+                    TAG,
+                    "eglSwapBuffers failed (count=$swapFailureCount, eglError=0x${error.toString(16)})"
+                )
+            }
+        }
     }
 
     private fun postRender() {
@@ -445,6 +459,9 @@ internal class OverlayMultiInputEglRenderer(
     private fun Input.slotTextureId(): Int = textureIds[token] ?: 0
 
     companion object {
+        private const val TAG = "OverlayMultiInputEgl"
+        private const val SWAP_FAILURE_LOG_INTERVAL = 60L
+
         private val IDENTITY_MATRIX = floatArrayOf(
             1f, 0f, 0f,
             0f, 1f, 0f,
