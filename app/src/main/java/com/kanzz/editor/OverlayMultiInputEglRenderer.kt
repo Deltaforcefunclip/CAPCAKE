@@ -111,9 +111,9 @@ internal class OverlayMultiInputEglRenderer(
                 return@callOnGlThread null
             }
             makeCurrent()
-            val textureIds = IntArray(1)
-            GLES20.glGenTextures(1, textureIds, 0)
-            val textureId = textureIds[0]
+            val generatedTextureIds = IntArray(1)
+            GLES20.glGenTextures(1, generatedTextureIds, 0)
+            val textureId = generatedTextureIds[0]
             check(textureId != 0) { "OES texture allocation failed" }
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, textureId)
             GLES20.glTexParameteri(
@@ -151,7 +151,7 @@ internal class OverlayMultiInputEglRenderer(
                     }
                 )
             } catch (failure: Throwable) {
-                GLES20.glDeleteTextures(1, textureIds, 0)
+                GLES20.glDeleteTextures(1, generatedTextureIds, 0)
                 throw failure
             }
             inputs[token] = Input(token, slot)
