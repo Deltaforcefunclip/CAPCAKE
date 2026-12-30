@@ -264,28 +264,54 @@ internal class OverlayMultiInputEglRenderer(
     }
 
     private fun ensureContext() {
-        if (display != EGL14.EGL_NO_DISPLAY) return
-        display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
-        check(display != EGL14.EGL_NO_DISPLAY)
-        val versions = IntArray(2)
-        check(EGL14.eglInitialize(display, versions, 0, versions, 1))
-        val attributes = intArrayOf(
-            EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
-            EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
-            EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
-            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
-            EGL14.EGL_NONE
-        )
-        val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
-        val count = IntArray(1)
-        check(EGL14.eglChooseConfig(display, attributes, 0, configs, 0, 1, count, 0))
-        check(count[0] > 0 && configs[0] != null) { "No compatible EGLConfig" }
-        config = configs[0]
-        context = EGL14.eglCreateContext(
-            display, config, EGL14.EGL_NO_CONTEXT,
-            intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
-        )
-        check(context != EGL14.EGL_NO_CONTEXT) { "EGL context creation failed" }
+        if (display != EGL14.EGL_NO_DISPLAY && context != EGL14.EGL_NO_CONTEXT && config != null) {
+            return
+        }
+
+        // Build EGL state in locals. A failed initialize/config/context step
+        // must not leave a half-initialized display that blocks the next start().
+        val candidateDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY)
+        check(candidateDisplay != EGL14.EGL_NO_DISPLAY) { "EGL display acquisition failed" }
+        var initialized = false
+        var candidateContext = EGL14.EGL_NO_CONTEXT
+        try {
+            val versions = IntArray(2)
+            check(EGL14.eglInitialize(candidateDisplay, versions, 0, versions, 1)) {
+                "EGL initialization failed (0x${EGL14.eglGetError().toString(16)})"
+            }
+            initialized = true
+            val attributes = intArrayOf(
+                EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
+                EGL14.EGL_NONE
+            )
+            val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
+            val count = IntArray(1)
+            check(EGL14.eglChooseConfig(candidateDisplay, attributes, 0, configs, 0, 1, count, 0)) {
+                "EGL config selection failed"
+            }
+            val candidateConfig = configs[0]
+            check(count[0] > 0 && candidateConfig != null) { "No compatible EGLConfig" }
+            candidateContext = EGL14.eglCreateContext(
+                candidateDisplay, candidateConfig, EGL14.EGL_NO_CONTEXT,
+                intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
+            )
+            check(candidateContext != EGL14.EGL_NO_CONTEXT) {
+                "EGL context creation failed (0x${EGL14.eglGetError().toString(16)})"
+            }
+
+            display = candidateDisplay
+            config = candidateConfig
+            context = candidateContext
+        } catch (failure: Throwable) {
+            if (candidateContext != EGL14.EGL_NO_CONTEXT) {
+                runCatching { EGL14.eglDestroyContext(candidateDisplay, candidateContext) }
+            }
+            if (initialized) runCatching { EGL14.eglTerminate(candidateDisplay) }
+            throw failure
+        }
     }
 
     private fun makeCurrent() {
@@ -346,25 +372,40 @@ internal class OverlayMultiInputEglRenderer(
                 gl_FragColor = vec4(color.rgb * alpha, alpha);
             }
         """.trimIndent()
-        val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertex)
-        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragment)
-        program = GLES20.glCreateProgram()
-        GLES20.glAttachShader(program, vs)
-        GLES20.glAttachShader(program, fs)
-        GLES20.glLinkProgram(program)
-        val status = IntArray(1)
-        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, status, 0)
-        val log = GLES20.glGetProgramInfoLog(program)
-        GLES20.glDeleteShader(vs)
-        GLES20.glDeleteShader(fs)
-        check(status[0] != 0) { "Overlay compositor shader link failed: $log" }
-        positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
-        texCoordHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
-        samplerHandle = GLES20.glGetUniformLocation(program, "sTexture")
-        textureMatrixHandle = GLES20.glGetUniformLocation(program, "uTextureMatrix")
-        outputToSourceHandle = GLES20.glGetUniformLocation(program, "uOutputToSource")
-        cropHandle = GLES20.glGetUniformLocation(program, "uCrop")
-        opacityHandle = GLES20.glGetUniformLocation(program, "uOpacity")
+
+        var vertexShader = 0
+        var fragmentShader = 0
+        var candidateProgram = 0
+        try {
+            vertexShader = compileShader(GLES20.GL_VERTEX_SHADER, vertex)
+            fragmentShader = compileShader(GLES20.GL_FRAGMENT_SHADER, fragment)
+            candidateProgram = GLES20.glCreateProgram()
+            check(candidateProgram != 0) { "Overlay compositor program allocation failed" }
+            GLES20.glAttachShader(candidateProgram, vertexShader)
+            GLES20.glAttachShader(candidateProgram, fragmentShader)
+            GLES20.glLinkProgram(candidateProgram)
+            val status = IntArray(1)
+            GLES20.glGetProgramiv(candidateProgram, GLES20.GL_LINK_STATUS, status, 0)
+            val log = GLES20.glGetProgramInfoLog(candidateProgram)
+            check(status[0] != 0) { "Overlay compositor shader link failed: $log" }
+
+            // Publish only a fully linked program.
+            program = candidateProgram
+            positionHandle = GLES20.glGetAttribLocation(program, "aPosition")
+            texCoordHandle = GLES20.glGetAttribLocation(program, "aTexCoord")
+            samplerHandle = GLES20.glGetUniformLocation(program, "sTexture")
+            textureMatrixHandle = GLES20.glGetUniformLocation(program, "uTextureMatrix")
+            outputToSourceHandle = GLES20.glGetUniformLocation(program, "uOutputToSource")
+            cropHandle = GLES20.glGetUniformLocation(program, "uCrop")
+            opacityHandle = GLES20.glGetUniformLocation(program, "uOpacity")
+        } catch (failure: Throwable) {
+            if (candidateProgram != 0) runCatching { GLES20.glDeleteProgram(candidateProgram) }
+            program = 0
+            throw failure
+        } finally {
+            if (vertexShader != 0) GLES20.glDeleteShader(vertexShader)
+            if (fragmentShader != 0) GLES20.glDeleteShader(fragmentShader)
+        }
     }
 
     private fun compileShader(type: Int, source: String): Int {
@@ -431,9 +472,11 @@ internal class OverlayMultiInputEglRenderer(
                 val error = EGL14.eglGetError()
                 Log.e(
                     TAG,
-                    "eglSwapBuffers failed (count=$swapFailureCount, eglError=0x${error.toString(16)})"
+                    "eglSwapBuffers failed (consecutive=$swapFailureCount, eglError=0x${error.toString(16)})"
                 )
             }
+        } else {
+            swapFailureCount = 0L
         }
     }
 
