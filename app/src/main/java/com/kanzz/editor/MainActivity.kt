@@ -10987,47 +10987,29 @@ class MainActivity : AppCompatActivity() {
         overlay.setVideoFrameMetadataListener(
             VideoFrameMetadataListener { presentationTimeUs, _, format, _ ->
                 val callbackNanoTime = System.nanoTime()
-                val frameRate = format.frameRate
-                val frameDurationUs = if (frameRate.isFinite() && frameRate > 0f) {
-                    (1_000_000f / frameRate).toLong().coerceIn(1L, 200_000L)
-                } else {
-                    100_000L
-                }
-                val toleranceUs = (50_000L + frameDurationUs).coerceAtMost(250_000L)
                 handler.post {
-                    if (overlayPreviewSessions[clip.id] !== session) {
-                        return@post
-                    }
+                    if (overlayPreviewSessions[clip.id] !== session) return@post
                     if (session.wasScrubbing) {
                         session.scrubFrameCallbackCount++
-                        if (session.scrubLastFrameCallbackNs > 0L &&
-                            callbackNanoTime > session.scrubLastFrameCallbackNs
-                        ) {
+                        if (session.scrubLastFrameCallbackNs > 0L && callbackNanoTime > session.scrubLastFrameCallbackNs) {
                             session.scrubFrameIntervalTotalNs += callbackNanoTime - session.scrubLastFrameCallbackNs
                             session.scrubFrameIntervalSamples++
                         }
                         session.scrubLastFrameCallbackNs = callbackNanoTime
                     }
-                    if (!session.scrubSeekInFlight) return@post
+                    if (!session.scrubSeekInFlight || callbackNanoTime < session.scrubSeekDispatchNanoTime) return@post
+                    // Mirror main-timeline scrubbing: any decoder frame after dispatch releases
+                    // the gate. Intermediate PTS need not match every finger position.
+                    val observedUs = if (presentationTimeUs != C.TIME_UNSET) presentationTimeUs
+                        else overlay.currentPosition.coerceAtLeast(0L) * 1_000L
                     val expectedUs = session.expectedScrubFramePositionUs
-                    if (expectedUs == C.TIME_UNSET ||
-                        callbackNanoTime < session.scrubSeekDispatchNanoTime
-                    ) {
-                        return@post
-                    }
-                    val observedUs = if (presentationTimeUs != C.TIME_UNSET) {
-                        presentationTimeUs
-                    } else {
-                        // Fallback hanya untuk renderer yang tidak menyediakan PTS.
-                        overlay.currentPosition.coerceAtLeast(0L) * 1_000L
-                    }
-                    if (kotlin.math.abs(observedUs - expectedUs) > toleranceUs) {
-                        return@post
-                    }
                     val requestLatencyNs = (callbackNanoTime - session.scrubSeekDispatchNanoTime).coerceAtLeast(0L)
                     session.scrubMatchedFrameCount++
                     session.scrubRequestLatencyTotalNs += requestLatencyNs
                     session.scrubRequestLatencyMaxNs = maxOf(session.scrubRequestLatencyMaxNs, requestLatencyNs)
+                    recordPlaybackDiagnostic(
+                        "OVERLAY_SCRUB_FRAME_RELEASE clip=${clip.id.take(8)} pts=${observedUs / 1000L}ms expected=${expectedUs / 1000L}ms latency=${requestLatencyNs / 1_000_000L}ms"
+                    )
                     session.scrubSeekInFlight = false
                     session.expectedScrubFramePositionUs = C.TIME_UNSET
                     session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
