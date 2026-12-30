@@ -81,6 +81,7 @@ internal class OverlayMultiInputEglRenderer(
     private var swapFailureCount = 0L
     private var renderExceptionCount = 0L
     private var frameCallbackExceptionCount = 0L
+    @Volatile private var contextLost = false
 
     /**
      * Creates the EGL window output. Surface ownership remains with the caller;
@@ -89,6 +90,9 @@ internal class OverlayMultiInputEglRenderer(
     fun start(outputSurface: Surface, width: Int, height: Int): Boolean =
         callOnGlThread {
             check(!closed.get()) { "Renderer is closed" }
+            check(!contextLost) {
+                "EGL context was lost; detach decoder outputs, close this renderer, and create a new instance"
+            }
             require(outputSurface.isValid) { "Output Surface is invalid" }
             require(width > 0 && height > 0)
             destroyWindow()
@@ -289,16 +293,22 @@ internal class OverlayMultiInputEglRenderer(
     }
 
     private fun releaseOnOwnerThread() {
-        makeCurrentIfPossible()
+        // Once EGL_CONTEXT_LOST is reported, do not issue further GLES deletes
+        // against the invalid context. Destroying the EGL context/display below
+        // reclaims its GL objects; Android SurfaceTexture/Surface still need
+        // their owner-thread release attempts.
+        val glContextUsable = !contextLost && makeCurrentIfPossible()
         inputs.values.toList().forEach { input ->
             runCatching { input.slot.release() }
             val id = inputTextureId(input)
-            if (id != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(id), 0) }
+            if (glContextUsable && id != 0) {
+                runCatching { GLES20.glDeleteTextures(1, intArrayOf(id), 0) }
+            }
         }
         inputs.clear()
         textureIds.clear()
         registry.clear()
-        if (program != 0) runCatching { GLES20.glDeleteProgram(program) }
+        if (glContextUsable && program != 0) runCatching { GLES20.glDeleteProgram(program) }
         program = 0
         destroyWindow()
         if (display != EGL14.EGL_NO_DISPLAY) {
@@ -367,15 +377,24 @@ internal class OverlayMultiInputEglRenderer(
     }
 
     private fun makeCurrent() {
-        check(EGL14.eglMakeCurrent(display, window, window, context)) {
-            "eglMakeCurrent failed"
+        if (contextLost) {
+            error("EGL context is already marked lost")
+        }
+        if (!EGL14.eglMakeCurrent(display, window, window, context)) {
+            val error = EGL14.eglGetError()
+            if (error == EGL14.EGL_CONTEXT_LOST) {
+                contextLost = true
+                Log.e(TAG, "EGL context lost; renderer requires coordinated shutdown")
+            }
+            error("eglMakeCurrent failed (0x${error.toString(16)})")
         }
     }
 
-    private fun makeCurrentIfPossible() {
-        if (display != EGL14.EGL_NO_DISPLAY && context != EGL14.EGL_NO_CONTEXT &&
-            window != EGL14.EGL_NO_SURFACE
-        ) runCatching { makeCurrent() }
+    private fun makeCurrentIfPossible(): Boolean {
+        if (contextLost || display == EGL14.EGL_NO_DISPLAY ||
+            context == EGL14.EGL_NO_CONTEXT || window == EGL14.EGL_NO_SURFACE
+        ) return false
+        return runCatching { makeCurrent(); true }.getOrElse { false }
     }
 
     /**
