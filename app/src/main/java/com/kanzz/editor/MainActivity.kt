@@ -10933,6 +10933,8 @@ class MainActivity : AppCompatActivity() {
                 session.scrubSeekInFlight = false
                 session.expectedScrubFramePositionUs = C.TIME_UNSET
                 session.scrubSeekDispatchNanoTime = 0L
+                session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
+                session.scrubSeekRunnable = null
                 recordPlaybackDiagnostic("OVERLAY_PLAYER_ERROR clip=${clip.id.take(8)} code=${error.errorCodeName} message=${error.message}")
                 overlay.pause()
                 view.visibility = View.GONE
@@ -10972,6 +10974,8 @@ class MainActivity : AppCompatActivity() {
                     }
                     session.scrubSeekInFlight = false
                     session.expectedScrubFramePositionUs = C.TIME_UNSET
+                    session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
+                    session.scrubSeekRunnable = null
                     dispatchOverlayScrubSeek(clip, session)
                 }
             }
@@ -11008,6 +11012,24 @@ class MainActivity : AppCompatActivity() {
         }
         session.player.setSeekParameters(SeekParameters(50_000L, 50_000L))
         session.player.seekTo(target)
+        // Watchdog mencegah gate terkunci jika tidak ada PTS yang cocok.
+        session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
+        val expectedForWatchdogUs = session.expectedScrubFramePositionUs
+        val watchdog = Runnable {
+            if (overlayPreviewSessions[clip.id] !== session ||
+                !session.scrubSeekInFlight ||
+                session.expectedScrubFramePositionUs != expectedForWatchdogUs
+            ) return@Runnable
+            session.scrubSeekInFlight = false
+            session.expectedScrubFramePositionUs = C.TIME_UNSET
+            session.scrubSeekRunnable = null
+            recordPlaybackDiagnostic(
+                "OVERLAY_SCRUB_GATE_TIMEOUT clip=${clip.id.take(8)} target=${target}ms"
+            )
+            dispatchOverlayScrubSeek(clip, session)
+        }
+        session.scrubSeekRunnable = watchdog
+        handler.postDelayed(watchdog, 650L)
         val dispatchedAt = android.os.SystemClock.elapsedRealtime()
         session.lastScrubSeekDispatchAtMs = dispatchedAt
         session.lastHardSeekAtMs = dispatchedAt
@@ -11032,6 +11054,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun clearOverlayPreviewSessions() {
         overlayPreviewSessions.values.toList().forEach { session ->
+            session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
+            session.scrubSeekRunnable = null
             runCatching { session.player.stop() }
             session.view.player = null
             session.player.release()
@@ -11251,6 +11275,8 @@ class MainActivity : AppCompatActivity() {
                 // Item/sumber baru membatalkan gate dan target dari sumber sebelumnya.
                 session.pendingScrubLocalPositionMs = -1L
                 session.scrubSeekInFlight = false
+                session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
+                session.scrubSeekRunnable = null
                 session.expectedScrubFramePositionUs = C.TIME_UNSET
                 session.scrubSeekDispatchNanoTime = 0L
                 val itemBuilder = MediaItem.Builder().setUri(Uri.parse(clip.sourceUri))
@@ -11357,6 +11383,8 @@ class MainActivity : AppCompatActivity() {
                         session.scrubSeekRunnable = null
                         session.pendingScrubLocalPositionMs = -1L
                         session.scrubSeekInFlight = false
+                        session.scrubSeekRunnable?.let { handler.removeCallbacks(it) }
+                        session.scrubSeekRunnable = null
                         session.expectedScrubFramePositionUs = C.TIME_UNSET
                         session.scrubSeekDispatchNanoTime = 0L
                         overlayPlayer.setSeekParameters(SeekParameters.EXACT)
