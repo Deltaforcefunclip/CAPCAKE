@@ -10946,7 +10946,18 @@ class MainActivity : AppCompatActivity() {
             visibility = View.VISIBLE
             alpha = clip.opacity.coerceIn(0f, 1f)
         }
-        val overlay = ExoPlayer.Builder(this).build().apply { volume = 0f }
+        val overlay = ExoPlayer.Builder(this).build().apply {
+            volume = 0f
+            // Samakan kebijakan seek decoder dengan player utama: pertahankan
+            // MediaCodec saat seek kompatibel dalam GOP yang sama dan hindari
+            // flush/key-frame reset yang tidak diperlukan selama scrub Overlay.
+            setScrubbingModeParameters(
+                ScrubbingModeParameters.DEFAULT.buildUpon()
+                    .setAllowSkippingMediaCodecFlush(true)
+                    .setAllowSkippingKeyFrameReset(true)
+                    .build()
+            )
+        }
         view.player = overlay
         // Chroma key menghasilkan alpha transparan; TextureView harus mengizinkan komposisi alpha.
         (view.videoSurfaceView as? android.view.TextureView)?.isOpaque = false
@@ -10982,8 +10993,8 @@ class MainActivity : AppCompatActivity() {
             }
         })
         // Metadata PTS dari Media3 untuk item yang di-clip memakai timeline
-        // relatif terhadap awal clip. Jangan membuka gate hanya karena ada frame:
-        // frame harus cocok dengan target seek yang sedang aktif.
+        // relatif terhadap awal clip. Setiap callback frame yang dimulai setelah
+        // dispatch seek aktif melepaskan gate; PTS dicatat sebagai observasi saja.
         overlay.setVideoFrameMetadataListener(
             VideoFrameMetadataListener { presentationTimeUs, _, format, _ ->
                 val callbackNanoTime = System.nanoTime()
