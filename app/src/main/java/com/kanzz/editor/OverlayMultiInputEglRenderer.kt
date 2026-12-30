@@ -339,7 +339,9 @@ internal class OverlayMultiInputEglRenderer(
                 vec2 texUv = (uTextureMatrix * vec4(uv, 0.0, 1.0)).xy;
                 vec4 color = texture2D(sTexture, texUv);
                 float alpha = color.a * uOpacity;
-                gl_FragColor = vec4(color.rgb * uOpacity, alpha);
+                // GL_ONE / GL_ONE_MINUS_SRC_ALPHA requires premultiplied RGB.
+                // Include source alpha so Chroma Key transparency blends correctly.
+                gl_FragColor = vec4(color.rgb * alpha, alpha);
             }
         """.trimIndent()
         val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertex)
