@@ -173,7 +173,6 @@ internal class OverlayMultiInputEglRenderer(
                 opacity = transform.opacity.coerceIn(0f, 1f)
             )
             renderNow()
-            true
         } ?: false
 
     fun updateLayerOrder(token: OverlayGpuInputRegistry.Token, trackIndex: Int, stableOrder: Long): Boolean {
@@ -438,8 +437,8 @@ internal class OverlayMultiInputEglRenderer(
         return shader
     }
 
-    private fun renderNow() {
-        if (window == EGL14.EGL_NO_SURFACE || program == 0) return
+    private fun renderNow(): Boolean {
+        if (window == EGL14.EGL_NO_SURFACE || program == 0) return false
         makeCurrent()
         GLES20.glViewport(0, 0, max(1, outputWidth), max(1, outputHeight))
         GLES20.glClearColor(0f, 0f, 0f, 0f)
@@ -478,7 +477,8 @@ internal class OverlayMultiInputEglRenderer(
         }
         GLES20.glDisableVertexAttribArray(positionHandle)
         GLES20.glDisableVertexAttribArray(texCoordHandle)
-        if (!EGL14.eglSwapBuffers(display, window)) {
+        val swapped = EGL14.eglSwapBuffers(display, window)
+        if (!swapped) {
             // Surface loss/context errors must be observable. Do not silently
             // treat a failed presentation as a successful rendered frame, and
             // do not attempt unsafe automatic EGL teardown from this draw path.
@@ -494,6 +494,7 @@ internal class OverlayMultiInputEglRenderer(
             swapFailureCount = 0L
             renderExceptionCount = 0L
         }
+        return swapped
     }
 
     /**
@@ -505,7 +506,6 @@ internal class OverlayMultiInputEglRenderer(
         if (window == EGL14.EGL_NO_SURFACE || program == 0) return false
         return try {
             renderNow()
-            true
         } catch (failure: Throwable) {
             renderExceptionCount++
             if (renderExceptionCount == 1L || renderExceptionCount % SWAP_FAILURE_LOG_INTERVAL == 0L) {
