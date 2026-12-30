@@ -42,8 +42,12 @@ internal class OverlayMultiInputEglRenderer(
         val opacity: Float = 1f
     ) {
         init {
-            require(outputToSource.size == 9)
-            require(crop.size == 4)
+            require(outputToSource.size == 9 && outputToSource.all(Float::isFinite))
+            require(crop.size == 4 && crop.all(Float::isFinite))
+            require(crop[0] in 0f..1f && crop[1] in 0f..1f)
+            require(crop[2] in 0f..1f && crop[3] in 0f..1f)
+            require(crop[0] <= crop[2] && crop[1] <= crop[3])
+            require(opacity.isFinite())
         }
     }
 
@@ -133,12 +137,17 @@ internal class OverlayMultiInputEglRenderer(
                     oesTextureId = textureId,
                     isCurrent = registry::isCurrent,
                     onFrameAvailable = { currentToken ->
-                        val input = inputs[currentToken] ?: return@OverlayGpuInputSlot
-                        if (registry.isCurrent(currentToken)) {
-                            input.hasFrame = true
-                            runCatching { input.textureMatrix = input.slot.updateTexImage() }
-                            renderNow()
-                            onFrameAvailable(currentToken)
+                        val input = inputs[currentToken]
+                        if (input != null && registry.isCurrent(currentToken)) {
+                            val updatedMatrix = runCatching {
+                                input.slot.updateTexImage()
+                            }.getOrNull()
+                            if (updatedMatrix != null) {
+                                input.textureMatrix = updatedMatrix
+                                input.hasFrame = true
+                                renderNow()
+                                onFrameAvailable(currentToken)
+                            }
                         }
                     }
                 )
