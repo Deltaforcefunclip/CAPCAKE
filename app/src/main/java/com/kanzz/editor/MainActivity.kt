@@ -202,7 +202,7 @@ class MainActivity : AppCompatActivity() {
         var lastScrubSeekDispatchAtMs: Long = 0L,
         var scrubSeekInFlight: Boolean = false,
         var expectedScrubFramePositionUs: Long = C.TIME_UNSET,
-        var scrubSeekDispatchNanoTime: Long = 0L,
+        @Volatile var scrubSeekDispatchNanoTime: Long = 0L,
         var wasScrubbing: Boolean = false,
         var scrubDiagnosticStartedNs: Long = 0L,
         var scrubFrameCallbackCount: Int = 0,
