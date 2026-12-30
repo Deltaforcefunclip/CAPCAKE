@@ -378,12 +378,43 @@ internal class OverlayMultiInputEglRenderer(
         ) runCatching { makeCurrent() }
     }
 
+    /**
+     * Destroys only the EGL window wrapper. The Android Surface remains owned
+     * by its caller. Cleanup is best-effort because this method is also used
+     * while recovering from an already-lost EGL surface/context.
+     */
     private fun destroyWindow() {
-        if (display != EGL14.EGL_NO_DISPLAY && window != EGL14.EGL_NO_SURFACE) {
-            runCatching { EGL14.eglMakeCurrent(
+        if (display == EGL14.EGL_NO_DISPLAY || window == EGL14.EGL_NO_SURFACE) {
+            window = EGL14.EGL_NO_SURFACE
+            return
+        }
+
+        val oldWindow = window
+        val unbound = runCatching {
+            EGL14.eglMakeCurrent(
                 display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
-            ) }
-            EGL14.eglDestroySurface(display, window)
+            )
+        }.getOrElse { failure ->
+            Log.w(TAG, "Unable to unbind EGL before window destruction", failure)
+            false
+        }
+        if (!unbound) {
+            val error = EGL14.eglGetError()
+            Log.w(TAG, "eglMakeCurrent(unbind) failed: 0x${error.toString(16)}")
+        }
+
+        val destroyed = runCatching {
+            EGL14.eglDestroySurface(display, oldWindow)
+        }.getOrElse { failure ->
+            Log.w(TAG, "eglDestroySurface threw during window cleanup", failure)
+            false
+        }
+        if (!destroyed) {
+            val error = EGL14.eglGetError()
+            // EGL_BAD_SURFACE / EGL_CONTEXT_LOST can occur during teardown.
+            // The handle is still retired locally; a later start() creates a
+            // fresh window surface instead of reusing a potentially stale one.
+            Log.w(TAG, "eglDestroySurface failed: 0x${error.toString(16)}")
         }
         window = EGL14.EGL_NO_SURFACE
     }
