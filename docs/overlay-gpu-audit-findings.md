@@ -55,3 +55,16 @@ The multi-input renderer's synchronous GL dispatcher must not report a timeout a
 ## Safety boundary
 
 This audit does not enable GPU rendering in MainActivity, does not alter the PlayerView production path, and does not modify export geometry, Chroma Key, playback, audio, or Overlay scrubbing.
+
+
+## EGL presentation failure visibility
+
+- `OverlayMultiInputEglRenderer.renderNow()` now checks the boolean result of
+  `eglSwapBuffers()` instead of silently treating every draw as presented.
+- Failed swaps log the EGL error code on the first failure and every 60th
+  consecutive-count milestone, avoiding per-frame log flooding.
+- The renderer deliberately does not destroy/recreate EGL resources from the
+  draw callback. A bad surface or lost context needs an explicit lifecycle
+  transition by its owner; automatic teardown here could race decoder surfaces.
+- This is diagnostic hardening, not proof of runtime recovery. Device testing
+  must still verify surface recreation and context-loss behavior.
