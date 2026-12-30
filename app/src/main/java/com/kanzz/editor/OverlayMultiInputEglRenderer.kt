@@ -95,14 +95,23 @@ internal class OverlayMultiInputEglRenderer(
             val nativeWindow = EGL14.eglCreateWindowSurface(
                 display, config, outputSurface, intArrayOf(EGL14.EGL_NONE), 0
             )
-            check(nativeWindow != EGL14.EGL_NO_SURFACE) { "EGL window surface creation failed" }
+            check(nativeWindow != EGL14.EGL_NO_SURFACE) {
+                "EGL window surface creation failed (0x${EGL14.eglGetError().toString(16)})"
+            }
             window = nativeWindow
-            outputWidth = width
-            outputHeight = height
-            makeCurrent()
-            if (program == 0) createProgram()
-            GLES20.glViewport(0, 0, width, height)
-            true
+            try {
+                outputWidth = width
+                outputHeight = height
+                makeCurrent()
+                if (program == 0) createProgram()
+                GLES20.glViewport(0, 0, width, height)
+                true
+            } catch (failure: Throwable) {
+                // Keep the context available for a later start(), but never
+                // publish a half-started EGL window as a usable output.
+                destroyWindow()
+                throw failure
+            }
         } ?: false
 
     /** Must be called after registry.reserve(); returns a decoder-facing Surface. */
