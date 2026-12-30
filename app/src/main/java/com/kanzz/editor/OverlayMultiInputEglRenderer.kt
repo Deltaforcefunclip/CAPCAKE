@@ -312,13 +312,42 @@ internal class OverlayMultiInputEglRenderer(
         program = 0
         destroyWindow()
         if (display != EGL14.EGL_NO_DISPLAY) {
-            runCatching {
+            val unbound = runCatching {
                 EGL14.eglMakeCurrent(
                     display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
                 )
+            }.getOrElse { failure ->
+                Log.w(TAG, "EGL unbind threw during renderer teardown", failure)
+                false
             }
-            if (context != EGL14.EGL_NO_CONTEXT) runCatching { EGL14.eglDestroyContext(display, context) }
-            runCatching { EGL14.eglTerminate(display) }
+            if (!unbound) {
+                val error = EGL14.eglGetError()
+                Log.w(TAG, "EGL unbind failed during renderer teardown: 0x${error.toString(16)}")
+            }
+
+            if (context != EGL14.EGL_NO_CONTEXT) {
+                val contextDestroyed = runCatching {
+                    EGL14.eglDestroyContext(display, context)
+                }.getOrElse { failure ->
+                    Log.w(TAG, "eglDestroyContext threw during renderer teardown", failure)
+                    false
+                }
+                if (!contextDestroyed) {
+                    val error = EGL14.eglGetError()
+                    Log.w(TAG, "eglDestroyContext failed during renderer teardown: 0x${error.toString(16)}")
+                }
+            }
+
+            val displayTerminated = runCatching {
+                EGL14.eglTerminate(display)
+            }.getOrElse { failure ->
+                Log.w(TAG, "eglTerminate threw during renderer teardown", failure)
+                false
+            }
+            if (!displayTerminated) {
+                val error = EGL14.eglGetError()
+                Log.w(TAG, "eglTerminate failed during renderer teardown: 0x${error.toString(16)}")
+            }
         }
         display = EGL14.EGL_NO_DISPLAY
         context = EGL14.EGL_NO_CONTEXT
