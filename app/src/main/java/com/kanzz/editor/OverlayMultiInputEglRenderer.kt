@@ -204,32 +204,17 @@ internal class OverlayMultiInputEglRenderer(
      * alive rather than releasing resources concurrently with a running owner.
      */
     fun close(timeoutMs: Long = 2_000L): Boolean {
+        if (Looper.myLooper() === thread.looper) {
+            check(closed.compareAndSet(false, true)) { "Renderer is already closing" }
+            releaseOnOwnerThread()
+            thread.quitSafely()
+            return true
+        }
         if (!closed.compareAndSet(false, true)) return !thread.isAlive
         val completed = CountDownLatch(1)
         val posted = handler.post {
             try {
-                makeCurrentIfPossible()
-                inputs.values.toList().forEach { input ->
-                    runCatching { input.slot.release() }
-                    val id = inputTextureId(input)
-                    if (id != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(id), 0) }
-                }
-                inputs.clear()
-                textureIds.clear()
-                registry.clear()
-                if (program != 0) GLES20.glDeleteProgram(program)
-                program = 0
-                destroyWindow()
-                if (display != EGL14.EGL_NO_DISPLAY) {
-                    EGL14.eglMakeCurrent(
-                        display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
-                    )
-                    if (context != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, context)
-                    EGL14.eglTerminate(display)
-                }
-                display = EGL14.EGL_NO_DISPLAY
-                context = EGL14.EGL_NO_CONTEXT
-                config = null
+                releaseOnOwnerThread()
             } finally {
                 completed.countDown()
                 thread.quitSafely()
@@ -239,6 +224,33 @@ internal class OverlayMultiInputEglRenderer(
         val done = runCatching { completed.await(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
         if (done) thread.join(250L)
         return done && !thread.isAlive
+    }
+
+    private fun releaseOnOwnerThread() {
+        makeCurrentIfPossible()
+        inputs.values.toList().forEach { input ->
+            runCatching { input.slot.release() }
+            val id = inputTextureId(input)
+            if (id != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(id), 0) }
+        }
+        inputs.clear()
+        textureIds.clear()
+        registry.clear()
+        if (program != 0) runCatching { GLES20.glDeleteProgram(program) }
+        program = 0
+        destroyWindow()
+        if (display != EGL14.EGL_NO_DISPLAY) {
+            runCatching {
+                EGL14.eglMakeCurrent(
+                    display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT
+                )
+            }
+            if (context != EGL14.EGL_NO_CONTEXT) runCatching { EGL14.eglDestroyContext(display, context) }
+            runCatching { EGL14.eglTerminate(display) }
+        }
+        display = EGL14.EGL_NO_DISPLAY
+        context = EGL14.EGL_NO_CONTEXT
+        config = null
     }
 
     private fun ensureContext() {
