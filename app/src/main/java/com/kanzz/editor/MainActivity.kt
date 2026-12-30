@@ -11387,8 +11387,9 @@ class MainActivity : AppCompatActivity() {
      */
     private fun startOverlayChromaColorSampling(clip: OverlayVideoClip, onSampled: (Int) -> Unit) {
         val session = overlayPreviewSessions[clip.id]
-        val texture = session?.view?.videoSurfaceView as? android.view.TextureView
-        if (session == null || texture == null) {
+        val previewView = session?.view
+        val texture = previewView?.videoSurfaceView as? android.view.TextureView
+        if (session == null || previewView == null || texture == null) {
             Toast.makeText(this, "Preview overlay belum siap untuk mengambil sampel.", Toast.LENGTH_SHORT).show()
             return
         }
@@ -11398,6 +11399,7 @@ class MainActivity : AppCompatActivity() {
         val oldContrast = clip.contrast
         val oldSaturation = clip.saturation
         var finished = false
+        var sampleRequestedAt = 0L
 
         fun restorePreview() {
             clip.chromaKeyEnabled = wasEnabled
@@ -11408,12 +11410,9 @@ class MainActivity : AppCompatActivity() {
                 clip.chromaKeyColor, clip.chromaKeyThreshold, clip.chromaKeySoftness,
                 clip.chromaKeyEnabled, clip.brightness, clip.contrast, clip.saturation
             )
-            // The persistent GL effect reads updated uniforms on the next frame.
-            // Do not replace effects or seek while restoring the preview.
             session.effectSignature = "persistent-gl"
         }
 
-        // Chroma key harus membaca warna sumber, bukan warna yang sudah diubah.
         clip.chromaKeyEnabled = false
         clip.brightness = 0f
         clip.contrast = 1f
@@ -11427,16 +11426,11 @@ class MainActivity : AppCompatActivity() {
             isClickable = true
             isFocusable = true
             setBackgroundColor(Color.TRANSPARENT)
+            elevation = dp(100).toFloat()
+            translationZ = dp(100).toFloat()
         }
         samplingLayer.alpha = 0f
-        // TextureView/PlayerView overlay memiliki elevation sendiri. Sampling layer
-        // harus berada di atas seluruh preview agar ketukan selalu diterima.
-        samplingLayer.elevation = dp(100).toFloat()
-        samplingLayer.translationZ = dp(100).toFloat()
-        previewFrameContainer.addView(
-            samplingLayer,
-            FrameLayout.LayoutParams(-1, -1)
-        )
+        previewFrameContainer.addView(samplingLayer, FrameLayout.LayoutParams(-1, -1))
         samplingLayer.bringToFront()
 
         fun finishSampling(restore: Boolean) {
@@ -11446,29 +11440,62 @@ class MainActivity : AppCompatActivity() {
             if (restore) restorePreview()
         }
 
-        fun captureSample(sampleX: Int, sampleY: Int, attempt: Int = 0) {
+        // Convert screen touch coordinates to the TextureView's local display coordinates,
+        // then invert TextureView's content matrix to locate the corresponding source pixel.
+        fun mapTouchToBitmap(event: MotionEvent, bitmap: android.graphics.Bitmap): Pair<Int, Int>? {
+            if (texture.width <= 0 || texture.height <= 0 || bitmap.width <= 0 || bitmap.height <= 0) return null
+            val globalMatrix = android.graphics.Matrix()
+            texture.transformMatrixToGlobal(globalMatrix)
+            val rootLocation = IntArray(2)
+            previewFrameContainer.rootView.getLocationOnScreen(rootLocation)
+            val rootX = event.rawX - rootLocation[0]
+            val rootY = event.rawY - rootLocation[1]
+            val inverseGlobal = android.graphics.Matrix()
+            if (!globalMatrix.invert(inverseGlobal)) return null
+            val point = floatArrayOf(rootX, rootY)
+            inverseGlobal.mapPoints(point)
+
+            val textureTransform = android.graphics.Matrix()
+            texture.getTransform(textureTransform)
+            val inverseTextureTransform = android.graphics.Matrix()
+            if (textureTransform.invert(inverseTextureTransform)) {
+                inverseTextureTransform.mapPoints(point)
+            }
+
+            if (point[0] < 0f || point[1] < 0f ||
+                point[0] >= texture.width || point[1] >= texture.height
+            ) return null
+
+            val px = (point[0] * bitmap.width / texture.width).toInt().coerceIn(0, bitmap.width - 1)
+            val py = (point[1] * bitmap.height / texture.height).toInt().coerceIn(0, bitmap.height - 1)
+            return px to py
+        }
+
+        fun captureSample(event: MotionEvent, attempt: Int = 0) {
             if (finished) return
-            if (sampleX !in 0 until texture.width || sampleY !in 0 until texture.height) {
-                Toast.makeText(this, "Ketuk tepat pada gambar overlay.", Toast.LENGTH_SHORT).show()
+            // Let the decoder and persistent GL effect publish a fresh un-keyed frame.
+            val elapsed = android.os.SystemClock.uptimeMillis() - sampleRequestedAt
+            if (elapsed < 280L) {
+                samplingLayer.postDelayed({ captureSample(event, attempt) }, 280L - elapsed)
                 return
             }
             val bitmap = runCatching { texture.getBitmap() }.getOrNull()
             if (bitmap == null || bitmap.width <= 0 || bitmap.height <= 0) {
                 bitmap?.recycle()
-                // Setelah efek dinonaktifkan, TextureView kadang memerlukan beberapa
-                // frame untuk memperbarui buffer. Ulangi capture tanpa meminta ketukan baru.
-                if (attempt < 10) {
-                    samplingLayer.postDelayed({ captureSample(sampleX, sampleY, attempt + 1) }, 100L)
+                if (attempt < 12) {
+                    samplingLayer.postDelayed({ captureSample(event, attempt + 1) }, 100L)
                 } else {
                     Toast.makeText(this, "Frame preview belum tersedia. Coba tekan Ambil Sample lagi.", Toast.LENGTH_LONG).show()
                 }
                 return
             }
-            val px = (sampleX.toFloat() * bitmap.width / texture.width).toInt()
-                .coerceIn(0, bitmap.width - 1)
-            val py = (sampleY.toFloat() * bitmap.height / texture.height).toInt()
-                .coerceIn(0, bitmap.height - 1)
-            val sampledColor = bitmap.getPixel(px, py)
+            val mapped = mapTouchToBitmap(event, bitmap)
+            if (mapped == null) {
+                bitmap.recycle()
+                Toast.makeText(this, "Ketuk bagian gambar overlay yang terlihat.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val sampledColor = bitmap.getPixel(mapped.first, mapped.second)
             bitmap.recycle()
 
             clip.chromaKeyColor = Color.rgb(
@@ -11496,11 +11523,8 @@ class MainActivity : AppCompatActivity() {
         samplingLayer.setOnTouchListener { _, event ->
             when (event.actionMasked) {
                 MotionEvent.ACTION_UP -> {
-                    val location = IntArray(2)
-                    texture.getLocationOnScreen(location)
-                    val sampleX = (event.rawX - location[0]).toInt()
-                    val sampleY = (event.rawY - location[1]).toInt()
-                    captureSample(sampleX, sampleY)
+                    sampleRequestedAt = android.os.SystemClock.uptimeMillis()
+                    captureSample(android.view.MotionEvent.obtain(event))
                     true
                 }
                 MotionEvent.ACTION_CANCEL -> {
@@ -11511,7 +11535,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Beri waktu GL pipeline menggambar satu frame tanpa chroma key sebelum sampling aktif.
         samplingLayer.postDelayed({
             if (!finished) {
                 samplingLayer.animate().alpha(1f).setDuration(100L).start()
