@@ -11459,7 +11459,7 @@ class MainActivity : AppCompatActivity() {
                         recordPlaybackDiagnostic(
                             "OVERLAY_SCRUB_PERF clip=${clip.id.take(8)} duration=${elapsedMs}ms " +
                                 "frameCallbacks=${session.scrubFrameCallbackCount} callbackFps=${String.format(java.util.Locale.US, "%.1f", callbackFps)} " +
-                                "requests=${session.scrubRequestCount} matched=${session.scrubMatchedFrameCount} " +
+                                "requests=${session.scrubRequestCount} frameReleases=${session.scrubMatchedFrameCount} " +
                                 "avgRequestToFrameMs=${String.format(java.util.Locale.US, "%.1f", avgLatencyMs)} " +
                                 "maxRequestToFrameMs=${session.scrubRequestLatencyMaxNs / 1_000_000L} " +
                                 "gateTimeouts=${session.scrubGateTimeoutCount}"
