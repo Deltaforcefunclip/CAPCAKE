@@ -79,9 +79,14 @@ internal class OverlayGpuInputSlot(
         checkOwnerThread()
         if (released) return
         released = true
-        surfaceTexture.setOnFrameAvailableListener(null)
-        decoderSurface.release()
-        surfaceTexture.release()
+        var firstFailure: Throwable? = null
+        runCatching { surfaceTexture.setOnFrameAvailableListener(null) }
+            .onFailure { firstFailure = it }
+        runCatching { decoderSurface.release() }
+            .onFailure { if (firstFailure == null) firstFailure = it }
+        runCatching { surfaceTexture.release() }
+            .onFailure { if (firstFailure == null) firstFailure = it }
+        firstFailure?.let { throw it }
     }
 
     private fun checkOwnerThread() {
