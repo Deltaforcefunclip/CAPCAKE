@@ -62,14 +62,22 @@ internal class Media3ExplicitSurfaceBridge(
 
         // The output resolution message is sent after the effect pipeline has
         // already been configured by the caller, as required by Media3.
+        // Record ownership immediately after ExoPlayer accepts the Surface.
+        // If the resolution message fails, callers must still be able to detach
+        // safely instead of assuming the Surface was never attached.
         player.setVideoSurface(surface)
-        player.createMessage(renderer)
-            .setType(Renderer.MSG_SET_VIDEO_OUTPUT_RESOLUTION)
-            .setPayload(Size(outputWidth, outputHeight))
-            .send()
-
         attachedSurface = surface
         attachedRenderer = renderer
+        try {
+            player.createMessage(renderer)
+                .setType(Renderer.MSG_SET_VIDEO_OUTPUT_RESOLUTION)
+                .setPayload(Size(outputWidth, outputHeight))
+                .send()
+        } catch (failure: Throwable) {
+            // Keep the attached state: the output change may already have
+            // reached the playback thread, so releasing the Surface is unsafe.
+            throw failure
+        }
         return nextGeneration
     }
 
@@ -85,11 +93,16 @@ internal class Media3ExplicitSurfaceBridge(
 
         // Clear ExoPlayer's tracked output first, then enqueue a renderer barrier.
         player.setVideoSurface(null)
-        player.createMessage(renderer)
+        val outputCleared = player.createMessage(renderer)
             .setType(Renderer.MSG_SET_VIDEO_OUTPUT)
             .setPayload(null)
             .send()
             .blockUntilDelivered()
+
+        // A canceled renderer message is not proof that the decoder has
+        // stopped referencing the Surface. Keep ownership recorded so callers
+        // cannot mistake an unconfirmed detach for a safe-to-release state.
+        if (!outputCleared) return false
 
         attachedSurface = null
         attachedRenderer = null
