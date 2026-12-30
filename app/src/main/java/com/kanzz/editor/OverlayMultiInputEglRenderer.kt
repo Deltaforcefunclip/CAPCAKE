@@ -2,7 +2,6 @@ package com.kanzz.editor
 
 import android.graphics.SurfaceTexture
 import android.opengl.EGL14
-import android.opengl.EGLExt
 import android.opengl.GLES11Ext
 import android.opengl.GLES20
 import android.os.Handler
@@ -95,6 +94,7 @@ internal class OverlayMultiInputEglRenderer(
             outputWidth = width
             outputHeight = height
             makeCurrent()
+            if (program == 0) createProgram()
             GLES20.glViewport(0, 0, width, height)
             true
         } ?: false
@@ -102,7 +102,9 @@ internal class OverlayMultiInputEglRenderer(
     /** Must be called after registry.reserve(); returns a decoder-facing Surface. */
     fun createInput(token: OverlayGpuInputRegistry.Token): InputHandle? =
         callOnGlThread {
-            if (closed.get() || !registry.isCurrent(token) || inputs.containsKey(token)) {
+            if (closed.get() || window == EGL14.EGL_NO_SURFACE ||
+                !registry.isCurrent(token) || inputs.containsKey(token)
+            ) {
                 return@callOnGlThread null
             }
             makeCurrent()
@@ -145,6 +147,7 @@ internal class OverlayMultiInputEglRenderer(
                 throw failure
             }
             inputs[token] = Input(token, slot)
+            textureIds[token] = textureId
             InputHandle(token, slot.decoderSurface)
         }
 
@@ -186,6 +189,7 @@ internal class OverlayMultiInputEglRenderer(
             val textureId = inputTextureId(input)
             if (textureId != 0) GLES20.glDeleteTextures(1, intArrayOf(textureId), 0)
             inputs.remove(token)
+            textureIds.remove(token)
             renderNow()
             true
         } ?: false
@@ -211,6 +215,7 @@ internal class OverlayMultiInputEglRenderer(
                     if (id != 0) runCatching { GLES20.glDeleteTextures(1, intArrayOf(id), 0) }
                 }
                 inputs.clear()
+                textureIds.clear()
                 registry.clear()
                 if (program != 0) GLES20.glDeleteProgram(program)
                 program = 0
@@ -246,6 +251,7 @@ internal class OverlayMultiInputEglRenderer(
             EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8,
             EGL14.EGL_BLUE_SIZE, 8, EGL14.EGL_ALPHA_SIZE, 8,
             EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+            EGL14.EGL_SURFACE_TYPE, EGL14.EGL_WINDOW_BIT,
             EGL14.EGL_NONE
         )
         val configs = arrayOfNulls<android.opengl.EGLConfig>(1)
@@ -258,7 +264,6 @@ internal class OverlayMultiInputEglRenderer(
             intArrayOf(EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE), 0
         )
         check(context != EGL14.EGL_NO_CONTEXT) { "EGL context creation failed" }
-        createProgram()
     }
 
     private fun makeCurrent() {
@@ -400,19 +405,12 @@ internal class OverlayMultiInputEglRenderer(
         handler.post { if (!closed.get()) renderNow() }
     }
 
-    private fun callOnGlThread(block: () -> Any?): Any? {
+    private fun <T> callOnGlThread(block: () -> T): T? {
         if (Looper.myLooper() === thread.looper) return block()
         if (closed.get()) return null
-        val result = arrayOfNulls<Any>(1)
-        val failure = arrayOfNulls<Throwable>(1)
-        val latch = CountDownLatch(1)
-        if (!handler.post {
-                try { result[0] = block() } catch (t: Throwable) { failure[0] = t }
-                finally { latch.countDown() }
-            }) return null
-        check(latch.await(3, TimeUnit.SECONDS)) { "Timed out waiting for EGL owner thread" }
-        failure[0]?.let { throw it }
-        return result[0]
+        val task = java.util.concurrent.FutureTask(block)
+        if (!handler.post(task)) return null
+        return task.get(3, TimeUnit.SECONDS)
     }
 
     // SurfaceTexture does not expose its GL texture name. Keep it alongside each slot.
