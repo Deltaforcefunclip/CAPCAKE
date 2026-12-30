@@ -48,6 +48,10 @@ https://developer.android.com/reference/androidx/media3/exoplayer/ExoPlayer
 5. Add an explicit Media3 Surface-output adapter that signals output resolution and proves the existing effects chain remains active.
 6. Only then run geometric/pixel parity tests against PlayerView and export. Production integration remains gated until those tests pass.
 
+## EGL owner-thread operation result safety
+
+The multi-input renderer's synchronous GL dispatcher must not report a timeout after posting a resource operation while allowing that operation to continue in the background. A caller could otherwise treat a timed-out create/remove as failed even though the GL thread later mutates resource ownership. The dispatcher now waits for the posted task's actual result; `close()` retains its separate bounded shutdown protocol and leaves the GL thread alive if teardown does not complete.
+
 ## Safety boundary
 
 This audit does not enable GPU rendering in MainActivity, does not alter the PlayerView production path, and does not modify export geometry, Chroma Key, playback, audio, or Overlay scrubbing.
