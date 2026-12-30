@@ -80,6 +80,7 @@ internal class OverlayMultiInputEglRenderer(
     private var outputHeight = 1
     private var swapFailureCount = 0L
     private var renderExceptionCount = 0L
+    private var frameCallbackExceptionCount = 0L
 
     /**
      * Creates the EGL window output. Surface ownership remains with the caller;
@@ -160,7 +161,20 @@ internal class OverlayMultiInputEglRenderer(
                                 input.textureMatrix = updatedMatrix
                                 input.hasFrame = true
                                 renderSafely()
-                                onFrameAvailable(currentToken)
+                                runCatching { onFrameAvailable(currentToken) }
+                                    .onSuccess { frameCallbackExceptionCount = 0L }
+                                    .onFailure { failure ->
+                                        frameCallbackExceptionCount++
+                                        if (frameCallbackExceptionCount == 1L ||
+                                            frameCallbackExceptionCount % SWAP_FAILURE_LOG_INTERVAL == 0L
+                                        ) {
+                                            Log.e(
+                                                TAG,
+                                                "External frame callback failed (consecutive=$frameCallbackExceptionCount)",
+                                                failure
+                                            )
+                                        }
+                                    }
                             }
                         }
                     }
@@ -436,19 +450,30 @@ internal class OverlayMultiInputEglRenderer(
             outputToSourceHandle = GLES20.glGetUniformLocation(program, "uOutputToSource")
             cropHandle = GLES20.glGetUniformLocation(program, "uCrop")
             opacityHandle = GLES20.glGetUniformLocation(program, "uOpacity")
+            check(positionHandle >= 0 && texCoordHandle >= 0 && samplerHandle >= 0 &&
+                textureMatrixHandle >= 0 && outputToSourceHandle >= 0 &&
+                cropHandle >= 0 && opacityHandle >= 0
+            ) { "Overlay compositor shader handles are incomplete" }
         } catch (failure: Throwable) {
             if (candidateProgram != 0) runCatching { GLES20.glDeleteProgram(candidateProgram) }
             program = 0
+            positionHandle = -1
+            texCoordHandle = -1
+            samplerHandle = -1
+            textureMatrixHandle = -1
+            outputToSourceHandle = -1
+            cropHandle = -1
+            opacityHandle = -1
             throw failure
         } finally {
-            if (vertexShader != 0) GLES20.glDeleteShader(vertexShader)
-            if (fragmentShader != 0) GLES20.glDeleteShader(fragmentShader)
+            if (vertexShader != 0) runCatching { GLES20.glDeleteShader(vertexShader) }
+            if (fragmentShader != 0) runCatching { GLES20.glDeleteShader(fragmentShader) }
         }
     }
 
     private fun compileShader(type: Int, source: String): Int {
         val shader = GLES20.glCreateShader(type)
-        check(shader != 0)
+        check(shader != 0) { "Shader allocation failed" }
         GLES20.glShaderSource(shader, source)
         GLES20.glCompileShader(shader)
         val status = IntArray(1)
@@ -464,29 +489,27 @@ internal class OverlayMultiInputEglRenderer(
     private fun renderNow(): Boolean {
         if (window == EGL14.EGL_NO_SURFACE || program == 0) return false
         makeCurrent()
-        GLES20.glViewport(0, 0, max(1, outputWidth), max(1, outputHeight))
+        GLES20.glViewport(0, 0, outputWidth, outputHeight)
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
+        GLES20.glUseProgram(program)
         GLES20.glEnable(GLES20.GL_BLEND)
         GLES20.glBlendFunc(GLES20.GL_ONE, GLES20.GL_ONE_MINUS_SRC_ALPHA)
-        GLES20.glUseProgram(program)
 
-        val vertices = floatArrayOf(
-            -1f, -1f, 0f, 1f,
-             1f, -1f, 1f, 1f,
-            -1f,  1f, 0f, 0f,
-             1f,  1f, 1f, 0f
-        )
-        val buffer = java.nio.ByteBuffer.allocateDirect(vertices.size * 4)
-            .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer()
-        buffer.put(vertices).position(0)
+        val positions = floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)
+        val texCoords = floatArrayOf(0f, 1f, 1f, 1f, 0f, 0f, 1f, 0f)
+        val positionBuffer = java.nio.ByteBuffer.allocateDirect(positions.size * 4)
+            .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer().put(positions).apply { position(0) }
+        val texCoordBuffer = java.nio.ByteBuffer.allocateDirect(texCoords.size * 4)
+            .order(java.nio.ByteOrder.nativeOrder()).asFloatBuffer().put(texCoords).apply { position(0) }
+
+        val layers = registry.orderedSnapshot()
         GLES20.glEnableVertexAttribArray(positionHandle)
         GLES20.glEnableVertexAttribArray(texCoordHandle)
-        GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, 16, buffer)
-        buffer.position(2)
-        GLES20.glVertexAttribPointer(texCoordHandle, 2, GLES20.GL_FLOAT, false, 16, buffer)
+        GLES20.glVertexAttribPointer(positionHandle, 2, GLES20.GL_FLOAT, false, 0, positionBuffer)
+        GLES20.glVertexAttribPointer(texCoordHandle, 2, GLES20.GL_FLOAT, false, 0, texCoordBuffer)
 
-        registry.orderedSnapshot().forEach { layer ->
+        layers.forEach { layer ->
             val input = inputs[layer.token] ?: return@forEach
             if (!registry.isCurrent(input.token) || !input.hasFrame) return@forEach
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
