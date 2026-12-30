@@ -93,11 +93,18 @@ internal class Media3ExplicitSurfaceBridge(
 
         // Clear ExoPlayer's tracked output first, then enqueue a renderer barrier.
         player.setVideoSurface(null)
-        val outputCleared = player.createMessage(renderer)
-            .setType(Renderer.MSG_SET_VIDEO_OUTPUT)
-            .setPayload(null)
-            .send()
-            .blockUntilDelivered()
+        val outputCleared = try {
+            player.createMessage(renderer)
+                .setType(Renderer.MSG_SET_VIDEO_OUTPUT)
+                .setPayload(null)
+                .send()
+                .blockUntilDelivered(DETACH_CONFIRM_TIMEOUT_MS)
+        } catch (_: java.util.concurrent.TimeoutException) {
+            false
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
 
         // A canceled renderer message is not proof that the decoder has
         // stopped referencing the Surface. Keep ownership recorded so callers
@@ -137,5 +144,9 @@ internal class Media3ExplicitSurfaceBridge(
         check(android.os.Looper.myLooper() === player.applicationLooper) {
             "Media3 explicit Surface operations must run on ExoPlayer.applicationLooper"
         }
+    }
+
+    private companion object {
+        const val DETACH_CONFIRM_TIMEOUT_MS = 2_000L
     }
 }
