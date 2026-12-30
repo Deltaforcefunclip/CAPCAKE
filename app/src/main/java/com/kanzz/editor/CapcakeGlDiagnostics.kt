@@ -43,5 +43,11 @@ object CapcakeGlDiagnostics {
     }
 
     @Synchronized
+    fun reset() {
+        windows.clear()
+        entries.clear()
+    }
+
+    @Synchronized
     fun snapshot(): String = entries.joinToString("\n")
 }
