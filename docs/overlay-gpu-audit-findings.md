@@ -68,3 +68,10 @@ This audit does not enable GPU rendering in MainActivity, does not alter the Pla
   transition by its owner; automatic teardown here could race decoder surfaces.
 - This is diagnostic hardening, not proof of runtime recovery. Device testing
   must still verify surface recreation and context-loss behavior.
+
+## EGL construction failure cleanup
+
+- EGL display initialization, config selection, and context creation now use temporary local handles. The renderer publishes them only after the complete context is valid; partial failures destroy any created context and terminate an initialized display.
+- Shader compilation/linking now releases every shader and candidate program on failure. A failed link cannot leave a nonzero, unusable program that prevents a later start from retrying initialization.
+- Swap failure logging now counts consecutive failures and resets after a successful presentation.
+- These changes harden construction and diagnostics only. They do not implement automatic context-loss recovery; decoder surfaces must still be detached before an owner-controlled renderer rebuild.
