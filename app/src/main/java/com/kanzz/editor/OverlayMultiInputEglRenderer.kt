@@ -245,9 +245,19 @@ internal class OverlayMultiInputEglRenderer(
                 releaseFailure = failure
             } finally {
                 val textureId = inputTextureId(input)
-                if (textureId != 0) {
+                // SurfaceTexture/Surface teardown is still required after context
+                // loss, but GLES calls against a lost or non-current context are
+                // unsafe. The EGL context destruction path reclaims any texture
+                // that cannot be explicitly deleted here.
+                val glContextUsable = textureId != 0 && makeCurrentIfPossible()
+                if (glContextUsable) {
                     runCatching { GLES20.glDeleteTextures(1, intArrayOf(textureId), 0) }
                         .onFailure { if (releaseFailure == null) releaseFailure = it }
+                } else if (textureId != 0) {
+                    Log.w(
+                        TAG,
+                        "Skipping OES texture deletion because EGL context is unavailable: ${token.clipId}"
+                    )
                 }
                 inputs.remove(token)
                 textureIds.remove(token)
