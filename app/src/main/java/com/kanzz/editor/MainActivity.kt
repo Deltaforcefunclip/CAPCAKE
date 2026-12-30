@@ -201,6 +201,8 @@ class MainActivity : AppCompatActivity() {
         var scrubSeekRunnable: Runnable? = null,
         var lastScrubSeekDispatchAtMs: Long = 0L,
         var scrubSeekInFlight: Boolean = false,
+        var expectedScrubFramePositionUs: Long = C.TIME_UNSET,
+        var scrubSeekDispatchNanoTime: Long = 0L,
         var wasScrubbing: Boolean = false,
         var failed: Boolean = false
     )
@@ -10929,19 +10931,39 @@ class MainActivity : AppCompatActivity() {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 session.failed = true
                 session.scrubSeekInFlight = false
+                session.expectedScrubFramePositionUs = C.TIME_UNSET
+                session.scrubSeekDispatchNanoTime = 0L
                 recordPlaybackDiagnostic("OVERLAY_PLAYER_ERROR clip=${clip.id.take(8)} code=${error.errorCodeName} message=${error.message}")
                 overlay.pause()
                 view.visibility = View.GONE
             }
         })
-        // Release the next seek only after the decoder outputs a frame.
+        // Metadata PTS dari Media3 untuk item yang di-clip memakai timeline
+        // relatif terhadap awal clip. Jangan membuka gate hanya karena ada frame:
+        // frame harus cocok dengan target seek yang sedang aktif.
         overlay.setVideoFrameMetadataListener(
-            VideoFrameMetadataListener { _, _, _, _ ->
+            VideoFrameMetadataListener { presentationTimeUs, _, format, _ ->
+                val callbackNanoTime = System.nanoTime()
+                val frameRate = format.frameRate
+                val frameDurationUs = if (frameRate.isFinite() && frameRate > 0f) {
+                    (1_000_000f / frameRate).toLong().coerceIn(1L, 200_000L)
+                } else {
+                    100_000L
+                }
+                val toleranceUs = (50_000L + frameDurationUs).coerceAtMost(250_000L)
                 handler.post {
                     if (overlayPreviewSessions[clip.id] !== session || !session.scrubSeekInFlight) {
                         return@post
                     }
+                    val expectedUs = session.expectedScrubFramePositionUs
+                    if (presentationTimeUs == C.TIME_UNSET || expectedUs == C.TIME_UNSET ||
+                        callbackNanoTime < session.scrubSeekDispatchNanoTime ||
+                        kotlin.math.abs(presentationTimeUs - expectedUs) > toleranceUs
+                    ) {
+                        return@post
+                    }
                     session.scrubSeekInFlight = false
+                    session.expectedScrubFramePositionUs = C.TIME_UNSET
                     dispatchOverlayScrubSeek(clip, session)
                 }
             }
@@ -10967,6 +10989,10 @@ class MainActivity : AppCompatActivity() {
         if (target < 0L) return
         session.pendingScrubLocalPositionMs = -1L
         session.scrubSeekInFlight = true
+        // Karena MediaItem memakai ClippingConfiguration, PTS callback berada
+        // pada timeline lokal clip; sourceStartMs tidak ditambahkan di sini.
+        session.expectedScrubFramePositionUs = target * 1_000L
+        session.scrubSeekDispatchNanoTime = System.nanoTime()
         val sourceTargetMs = clip.sourceStartMs + target
         val cachedGopStartUs = OverlayGopIndexCache.precedingSyncSampleUs(this, clip.sourceUri, sourceTargetMs)
         if (cachedGopStartUs != null) {
@@ -11318,6 +11344,8 @@ class MainActivity : AppCompatActivity() {
                         session.scrubSeekRunnable = null
                         session.pendingScrubLocalPositionMs = -1L
                         session.scrubSeekInFlight = false
+                        session.expectedScrubFramePositionUs = C.TIME_UNSET
+                        session.scrubSeekDispatchNanoTime = 0L
                         overlayPlayer.setSeekParameters(SeekParameters.EXACT)
                         overlayPlayer.seekTo(localPosition)
                         session.lastHardSeekAtMs = now
